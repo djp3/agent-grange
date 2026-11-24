@@ -11,7 +11,7 @@ As a module (used by scenario.py):
     farm.silence(); farm.resume(); farm.stop()
 
 As a command:
-    python3 tools/fake_farm.py http://127.0.0.1:7788 djp3 "proj-86-pr-98 fix tests=busy" ...
+    python3 tools/fake_farm.py http://127.0.0.1:7788 djp3 "acme-web-pr-98 fix tests=busy" ...
 """
 from __future__ import annotations
 

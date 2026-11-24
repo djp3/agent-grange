@@ -136,8 +136,8 @@ grange id. Only the owning grange ever writes it.
   "farm_stale": false,
   "leaving": false,
   "agents": [
-    {"owner": "djp3", "name": "proj-86-pr-98 fix tests", "state": "busy"},
-    {"owner": "djp3", "name": "proj-91-pr-102 review",   "state": "waiting"}
+    {"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"},
+    {"owner": "djp3", "name": "acme-web-pr-102 review",   "state": "waiting"}
   ]
 }
 ```
@@ -363,7 +363,7 @@ machine.
 `PUT /v1/farm`
 
 ```json
-{"agents": [{"owner": "djp3", "name": "proj-86-pr-98 fix tests", "state": "busy"}]}
+{"agents": [{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}]}
 ```
 
 - **R5.1** The body is the complete list of sessions farm chooses to report.
@@ -399,14 +399,14 @@ machine.
       "seen_age_s": 0.0,
       "farm_age_s": 7.2,
       "farm_stale": false,
-      "agents": [{"owner": "djp3", "name": "proj-86-pr-98 fix tests", "state": "busy"}]
+      "agents": [{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}]
     },
     {
       "grange": "alice",
       "seen_age_s": 2.4,
       "farm_age_s": 95.0,
       "farm_stale": true,
-      "agents": [{"owner": "alice", "name": "proj-12-pr-7 docs", "state": "idle"}]
+      "agents": [{"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"}]
     }
   ]
 }
@@ -1160,3 +1160,9 @@ grange port. What farm reports is farm's concern (R5.4).
   Don's request the rule now holds for both. R8.1 adds the one-shot `check`
   service, which the sidecar waits for; 6.1 step 2 and section 7 say so. The
   rule itself is unchanged.
+- **2026-11-23, sample agent names.** At Don's request the agent names in
+  the examples use the form frolic now matches on,
+  `<owner>-<repo>-pr-<number>` (`acme-web-pr-98 fix tests`), in place of the
+  earlier ticket form. The tests and the fake farm's usage text follow.
+  Grange carries a name as farm sends it and does no matching (section 1), so
+  no requirement changed.

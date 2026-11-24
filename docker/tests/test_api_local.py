@@ -55,12 +55,12 @@ class LocalApiTest(unittest.TestCase):
 
     # ---------------------------------------------------------------- farm push
     def test_push_is_204_and_shows_on_the_board(self):
-        status, body = self.push([{"owner": "djp3", "name": "proj-86-pr-98 fix tests", "state": "busy"}])
+        status, body = self.push([{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}])
         self.assertEqual((status, body), (204, None))
         status, picture = self.request("GET", "/v1/agents")
         self.assertEqual(status, 200)
         self.assertEqual(picture["grange"], "djp3")
-        self.assertEqual(picture["granges"][0]["agents"][0]["name"], "proj-86-pr-98 fix tests")
+        self.assertEqual(picture["granges"][0]["agents"][0]["name"], "acme-web-pr-98 fix tests")
         self.assertEqual(picture["granges"][0]["farm_age_s"], 0.0)
 
     def test_malformed_push_is_400(self):

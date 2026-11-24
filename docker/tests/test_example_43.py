@@ -166,7 +166,7 @@ class Mesh:
 
 
 def two_sessions(state2="busy"):
-    return [agent("proj-86-pr-98 fix tests", "busy"), agent("proj-91-pr-102 review", state2)]
+    return [agent("acme-web-pr-98 fix tests", "busy"), agent("acme-web-pr-102 review", state2)]
 
 
 def held(store, gid):
@@ -182,8 +182,8 @@ class WorkedExampleTest(unittest.TestCase):
         m = Mesh(start=-60)
         alice = m.start("alice", "alice")
         bob = m.start("bob", "bob")
-        alice.farm = [agent("proj-12-pr-7 docs", "idle", owner="alice")]
-        bob.farm = [agent("proj-40-pr-3 api", "busy", owner="bob")]
+        alice.farm = [agent("acme-web-pr-7 docs", "idle", owner="alice")]
+        bob.farm = [agent("acme-web-pr-3 api", "busy", owner="bob")]
         m.farm_push("alice"), m.farm_push("bob")
         m.repair("alice", "bob")
         m.run_to(0)

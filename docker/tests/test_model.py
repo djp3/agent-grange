@@ -8,7 +8,7 @@ from grange.model import (Agent, DigestEntry, Record, ValidationError, decode_js
 def record_json(**overrides):
     rec = {"proto": 1, "group": "default", "grange": "alice", "incarnation": 1763300000000,
            "counter": 77, "rev": 3, "farm_age_s": 20.5, "farm_stale": False, "leaving": False,
-           "agents": [{"owner": "alice", "name": "proj-12-pr-7 docs", "state": "idle"}]}
+           "agents": [{"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"}]}
     rec.update(overrides)
     return rec
 
