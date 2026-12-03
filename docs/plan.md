@@ -517,7 +517,9 @@ sidecar without the tag (R10.3). `make test-headscale` runs:
   `GRANGE_GROUP` while working ahead of the tag.
 - `.env.example` checked key by key against section 7 and `config.py`.
 - GitHub Actions: `make test`, `make test-sim`, `make test-plain`, and
-  `make test-headscale` on every push (R8.8). CI and a laptop run the same
+  `make test-headscale` on every push (R8.8). Since 2026-12-03 the five
+  simulations of `make test-sim` run as five parallel jobs, one each, at
+  Don's request: together they took 14 to 25 minutes as one job. CI and a laptop run the same
   thing, and none of the four contacts the real freshness endpoint. The first
   three need only Docker. `make test-headscale` also needs the tun device,
   which the hosted runner provides, and it keeps the sidecar on Docker

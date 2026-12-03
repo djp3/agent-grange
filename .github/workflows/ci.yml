@@ -24,15 +24,34 @@ jobs:
           fetch-depth: 0          # the Makefile reads the pushed base from history
       - run: make -C docker test
 
-  test-sim:
-    name: make test-sim
+  # The hour-long simulations are independent of each other, so each runs as a
+  # job of its own and the five finish in the time of the longest (R8.8). The
+  # list comes from the test file, so there is none here to keep in step.
+  sims:
+    name: list the simulations
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: echo "names=$(python3 docker/tools/list_sims.py)" >> "$GITHUB_OUTPUT"
+
+  test-sim:
+    name: make test-sim (${{ matrix.sim }})
+    needs: sims
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false                  # one simulation failing does not hide the others
+      matrix:
+        sim: ${{ fromJSON(needs.sims.outputs.names) }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - run: make -C docker test-sim
+      - run: make -C docker test-sim SIM=${{ matrix.sim }}
 
   test-plain:
     name: make test-plain

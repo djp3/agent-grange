@@ -1243,6 +1243,11 @@ grange port. What farm reports is farm's concern (R5.4).
   the same way. `make test-host` runs the unit tests on the host interpreter
   as an optional fast loop with no claim about version parity. CI runs
   `make test`, `make test-sim`, `make test-plain`, and `make test-headscale`.
+  The simulations of `make test-sim` do not depend on each other, so CI
+  runs each as a job of its own, in parallel, with `make test-sim
+  SIM=<name>`; the names come from the test file, so a new simulation is
+  run without a list to keep in step. On a laptop `make test-sim` runs them
+  one after another.
   The harness drivers in `tools/` run on the host, because they drive Docker,
   so `make test-plain` and `make test-headscale` need a host Python 3.9 or
   later; the drivers use the standard library only.

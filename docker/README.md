@@ -52,7 +52,8 @@ make info          # the git summary the build would bake in
 make ps            # both containers' status, and the check's exit code
 make test          # unit tests and a short simulation, inside the built image
 make test-host     # the same unit tests on your own Python, a fast loop
-make test-sim      # the hour-long simulations at 100 granges, about 10 minutes
+make test-sim      # the hour-long simulations at 100 granges, about 10 minutes;
+                   # SIM=HourLongTest.test_half_dead runs one (tools/list_sims.py names them)
 make test-plain    # five granges on a plain Docker network, scripted, several minutes
 make test-headscale  # a local headscale, three sidecar and grange pairs, an untagged device
 ```

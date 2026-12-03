@@ -78,8 +78,8 @@ test: build          ## unit tests and the short simulation, inside the image
 test-host:           ## the same unit tests on the host interpreter; optional fast loop
 	cd content && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ../tests -t ../tests
 test-sim: TEST_ENV = -e GRANGE_SIM=long
-test-sim: build      ## the hour-long simulations at design size (R10.5), inside the image
-	$(TEST_RUN) -m unittest -v sim.test_design_size
+test-sim: build      ## the hour-long simulations at design size (R10.5), inside the image; SIM=<name> runs one
+	$(TEST_RUN) -m unittest -v sim.test_design_size$(if $(SIM),.$(SIM))
 test-plain: build    ## five granges on a plain Docker network, scripted scenarios (R10.2); several minutes
 	python3 tools/scenario.py
 test-headscale: build  ## local headscale, three sidecar and grange pairs, an untagged device (R10.3)
