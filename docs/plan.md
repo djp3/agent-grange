@@ -590,14 +590,17 @@ approved.
    - Don runs `make update` on his machine alone. The image is ahead of the
      tag, which the freshness check allows. The three routes are read with
      `curl`.
-   - A grange-viz release reads the routes and keeps its present way of
-     reading the sidecar only where a route answers 404, so it still works
-     beside a grange that has not been updated.
+   - The next grange-viz release reads the three routes and stops using
+     Docker in the same step. Don decided on 2026-12-03, in grange-viz's
+     session, that the change-over need not be seamless. Until both are
+     updated the two can be out of step: grange-viz 0.1.7 beside an updated
+     grange shows the sidecar as lost, and the new grange-viz beside a
+     grange that has not been updated shows gossip and the tailnet as not
+     known.
    - Grange-viz is checked against Don's running grange, the first time it
      meets a real one. Each side fixes what that shows.
-   - Don moves `agent-grange-latest`, and the rest of the team runs
-     `make update`.
-   - A later grange-viz release stops using Docker altogether.
+   - Don moves `agent-grange-latest` when he chooses, and the rest of the
+     team runs `make update`.
 
 Not in this phase: a route of events. Hardening the sidecar's container
 follows on a branch of its own, built on this phase's work (decision 40);

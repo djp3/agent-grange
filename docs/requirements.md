@@ -669,8 +669,10 @@ shown; commit ids are shortened here.
 - **R5.24** `forgotten` lists the forget map (R6.6): for each entry the
   `id`; `why`, which is `expired` (R6.4) or `left` (R6.5); `removed_age_s`;
   `forget_left_s`, which is `FORGET_SECONDS` minus `removed_age_s`; and the
-  `incarnation` and `counter` remembered, which a body must exceed to be
-  readmitted.
+  `incarnation` and `counter` remembered. A body is readmitted only with a
+  version greater than that pair, compared as R6.6 compares them: a greater
+  incarnation, whatever its counter, or the same incarnation with a greater
+  counter.
 - **R5.25** `refusals` lists the incoming gossip requests refused and
   counted under `rejected` (R5.14), by reason and source. Each entry has the
   `source` IP; `address`, the discovered address that source is, or null
@@ -1602,3 +1604,7 @@ grange port. What farm reports is farm's concern (R5.4).
   count a refused request too. The 2 seconds a read stays current run from
   when the try ended, so a silent daemon is tried at most once every 2
   seconds. Example 7 gives `state_age_s` as well as `unreachable_for_s`.
+  One more, from a review of grange-viz's description: R5.24 now says that
+  the remembered pair is exceeded by a greater incarnation whatever its
+  counter, or by the same incarnation with a greater counter, so that it
+  cannot be read as "both numbers greater".
