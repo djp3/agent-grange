@@ -119,8 +119,9 @@ the two a Tailscale client needs, `NET_ADMIN` and `NET_RAW` (R8.10, R8.12).
 The sidecar still runs as root with the tun device, because the grange lives
 in the network interface it creates. It may write only to its two volumes and
 to `/tmp` and `/run`, which are kept in memory and start empty, and it is
-limited to 512 MiB of memory and 256 processes. Its image is named by version
-and by digest, so what runs is what was tested; a new client version changes
+limited to 512 MiB of memory and 256 processes. The grange, which holds about
+40 MiB, is limited to 256 MiB and 256 processes. The sidecar's image is named
+by version and by digest, so what runs is what was tested; a new client version changes
 both in `docker-compose.yml` and in `compose.headscale.yml`, in one commit
 (R8.11).
 

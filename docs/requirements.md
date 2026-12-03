@@ -1276,8 +1276,10 @@ grange port. What farm reports is farm's concern (R5.4).
 - **R8.12** The `grange` and `check` containers get the same first three
   settings: a read-only root filesystem, `no-new-privileges`, and every
   capability dropped. They need none: the grange runs as a non-root user
-  (R8.7) and writes nothing, and `check` has no network at all. They get no
-  memory or process limit in this change.
+  (R8.7) and writes nothing, and `check` has no network at all. The `grange`
+  container is also limited to 256 MiB of memory and 256 processes; it holds
+  about 40 MiB in about 20 threads. `check` runs for a moment and gets no
+  limit.
 - **R8.13** What this does and does not do. It limits what a process inside
   the sidecar can do if the client misbehaves or is taken over: it cannot
   change the container's files, gain privileges, or use more than its
@@ -1532,7 +1534,7 @@ grange port. What farm reports is farm's concern (R5.4).
 | 39 | access to the sidecar (Don, 2026-12-03) | only the grange reaches it; a rule on what this repository ships (R9.14), checked by a test | no rule |
 | 40 | hardening the sidecar's container (Don, 2026-12-03) | done as a separate branch built on the work of section 5.5, with its own requirement text | part of the same change; not done |
 | 41 | what hardening the sidecar includes (Don, 2026-12-03) | read-only root filesystem, `no-new-privileges`, only `NET_ADMIN` and `NET_RAW`, limits of 512 MiB and 256 processes, the image pinned by digest; still root with the tun device | userspace networking, so the client needs no root: the grange could not then share its interface; an image of our own without a shell: the stock image's start-up uses its own tools; `NET_ADMIN` alone: the client's firewall rules need `NET_RAW` too |
-| 42 | the other two containers (Don, 2026-12-03) | `grange` and `check` get the read-only filesystem, `no-new-privileges`, and no capabilities; no limits yet | leave them as they are; limits as well, which waits until the grange's memory use is understood |
+| 42 | the other two containers (Don, 2026-12-03) | `grange` and `check` get the read-only filesystem, `no-new-privileges`, and no capabilities; the grange is also limited to 256 MiB and 256 processes, added the same day once R8.15 had explained its container's memory | leave them as they are; no limit on the grange, the first choice while its memory use was not understood |
 | 43 | compiled Python files (2026-12-03) | compiled when the image is built, the standard library's included, and never written at run time | leave the base image as it comes, which recompiled on every start and filled the kernel's cache with failed saves; only tell Python not to save, which stops the cache growing but still recompiles on every healthcheck; a longer healthcheck interval, which only slows the growth |
 
 ## 12. Open items
@@ -1547,10 +1549,6 @@ grange port. What farm reports is farm's concern (R5.4).
   version.
 - The check by hand of the hardened pair on Docker Desktop for Mac, with one
   sleep and wake (R10.7), on Don's machine before the tag moves.
-- Whether the `grange` container gets a memory and a process limit, as the
-  sidecar has (R8.10). It was left without one until its memory use was
-  understood (decision 42); R8.15 explains and ends the growth. Don's to
-  decide.
 
 ## 13. Revision history
 
@@ -1703,4 +1701,5 @@ grange port. What farm reports is farm's concern (R5.4).
   when it is built and nothing is written at run time. Measured after: 0.2
   KB per run, and a healthcheck takes 28 ms where it took 125. A reviewer
   pointed out that the script a start is given is still compiled each time;
-  R8.15 says so.
+  R8.15 says so. With the growth explained, Don had the grange's container
+  limited to 256 MiB and 256 processes (R8.12, decision 42).

@@ -195,7 +195,8 @@ def compose_services(name: str) -> dict:
     return json.loads(res.stdout).get("services", {})
 
 
-LOCKED = {"read_only": True, "security_opt": ["no-new-privileges:true"], "cap_drop": ["ALL"]}        # R8.12
+LOCKED = {"read_only": True, "security_opt": ["no-new-privileges:true"], "cap_drop": ["ALL"]}        # check, R8.12
+GRANGE = dict(LOCKED, mem_limit=str(256 << 20), pids_limit=256)                                     # R8.12
 SIDECAR = dict(LOCKED, cap_add=["NET_ADMIN", "NET_RAW"], tmpfs=["/run", "/tmp"],                   # R8.10
                mem_limit=str(512 << 20), pids_limit=256)
 
@@ -220,7 +221,7 @@ def hardening_scenario() -> None:
         return record("the containers are hardened", False, f"compose config failed: {e}")
     image = deployed.get("tailscale", {}).get("image", "")
     wrong = []
-    for name, want in (("tailscale", SIDECAR), ("grange", LOCKED), ("check", LOCKED)):
+    for name, want in (("tailscale", SIDECAR), ("grange", GRANGE), ("check", LOCKED)):
         if hardening_of(deployed.get(name, {})) != want:
             wrong.append(f"{name}: {hardening_of(deployed.get(name, {}))}")
     tag, _, digest = image.partition("@")
@@ -230,7 +231,7 @@ def hardening_scenario() -> None:
         if hardening_of(lab.get(name, {})) != SIDECAR or lab.get(name, {}).get("image") != image:
             wrong.append(f"lab {name}: {lab.get(name, {}).get('image')} {hardening_of(lab.get(name, {}))}")
     for name in ("grange-a", "grange-b", "grange-c"):
-        if hardening_of(lab.get(name, {})) != LOCKED:
+        if hardening_of(lab.get(name, {})) != GRANGE:
             wrong.append(f"lab {name}: {hardening_of(lab.get(name, {}))}")
     record("the containers are hardened", not wrong,
            "; ".join(wrong) if wrong else f"sidecar, grange and check as R8.10 to R8.12; the lab's the same; {image}")
