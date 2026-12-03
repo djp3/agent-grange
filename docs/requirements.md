@@ -718,29 +718,37 @@ shown; commit ids are shortened here.
   adds nothing but ages and the one-word `state`.
   - Reading the daemon. Grange keeps the most recent status and the most
     recent traffic counters it has read from the daemon. A request is
-    answered from them when both are younger than 2 seconds. Otherwise
-    grange reads both first: one read at a time, each given at most 2
-    seconds, and requests that arrive during a read wait for it and share
-    its result. The status that discovery reads (R6.8) is kept too, so it
-    counts as the most recent. Ages in the answer include the age of what
-    it was built from.
+    answered at once from what grange holds when grange last tried to read
+    the daemon for this route less than 2 seconds ago, whether or not that
+    try was answered. Otherwise grange first reads the status and then the
+    counters, giving the two together at most 2 seconds, and leaving the
+    counters out when the status is not answered. One read runs at a time;
+    requests that arrive during it wait for it and share its result. So no
+    request waits longer than 2 seconds, and a daemon that has stopped
+    answering is tried once every 2 seconds, not once for every request.
+    The status that discovery reads (R6.8) is kept too, so it counts as the
+    most recent. Ages in the answer include the age of what it was built
+    from.
   - `reachable` is true when the daemon answered grange's most recent call
     to it, whatever the call was for: discovery, the identity check of
     R5.13, this route, or a ping. A ping that brings no pong is not an
-    unanswered call.
-  - `state` is `no-socket` when `reachable` is false. Otherwise it is
-    `logged-out` when the backend state is `NeedsLogin`, `NeedsMachineAuth`,
-    or `Stopped`; `no-control` when a health warning mentions the control or
-    coordination server, which is a best-effort reading of the daemon's
-    wording; `ok` when the backend state is `Running`; and `unknown` in any
-    other case, before the first read, and in plain mode.
+    unanswered call. It is false when the daemon did not answer that call,
+    and in plain mode, where there is no daemon to call.
+  - `state` is `unknown` in plain mode, and before grange has called the
+    daemon. Otherwise it is `no-socket` when the daemon did not answer
+    grange's most recent call; `logged-out` when the backend state is
+    `NeedsLogin`, `NeedsMachineAuth`, or `Stopped`; `no-control` when a
+    health warning mentions the control or coordination server, which is a
+    best-effort reading of the daemon's wording; `ok` when the backend state
+    is `Running`; and `unknown` in any other case.
   - When the daemon does not answer, the route still answers 200, with
     `reachable` false, `state` `no-socket`, and every other field from what
     grange last read, however old; `status_age_s` says how old. With nothing
     ever read, strings and lists are empty, `home_derp_id` is null, and the
     byte counts are 0.
-  - In plain mode there is no sidecar: `state` is `unknown`, `reachable` is
-    false, and the rest is as with nothing ever read.
+  - In plain mode there is no sidecar, and the route answers at once:
+    `state` is `unknown`, `reachable` is false, and the rest is as with
+    nothing ever read.
 
 `POST /v1/tailnet/ping?peer=<id or address>`: one ping, on demand.
 
@@ -812,13 +820,14 @@ reads.
    it appears nowhere in `peers`.
 
 5. **The sidecar is read only when someone asks.** Don opens the viewer at
-   09:00:00. The status grange holds is 14 seconds old, left by its last
-   discovery refresh, so grange reads the daemon and answers with
-   `status_age_s` 0.0. The viewer asks again at 09:00:01: what grange holds
-   is 1.0 second old, so it answers from that, with `status_age_s` 1.0, and
-   does not read. At 09:00:02.5 it is 2.5 seconds old, so grange reads
-   again. However many requests arrive, the daemon is read at most once
-   every 2 seconds. When Don closes the viewer the reads stop, and only
+   09:00:00. Grange has not yet read the daemon for this route; the status
+   it holds is 14 seconds old, left by its last discovery refresh. It reads
+   the daemon and answers with `status_age_s` 0.0. The viewer asks again at
+   09:00:01: the last read was 1.0 second ago, so grange answers at once
+   from what it holds, with `status_age_s` 1.0, and does not read. At
+   09:00:02.5 the last read was 2.5 seconds ago, so grange reads again.
+   However many requests arrive, the daemon is read at most once every 2
+   seconds. When Don closes the viewer the reads stop, and only
    discovery's read every 30 seconds remains, as before these routes
    existed.
 
@@ -835,8 +844,11 @@ reads.
 7. **The daemon stops answering.** At 10:00:00 the daemon inside Don's
    sidecar hangs. The container is still up, so the local API still works.
    The viewer's read at 10:00:01 is the first call the daemon does not
-   answer. At 10:00:15 `/v1/tailnet` still answers 200: `reachable` is
-   false, `state` is `no-socket`, and `unreachable_for_s` is 14.0. The
+   answer: grange waits the 2 seconds a read is allowed and answers at
+   10:00:03. From then on it tries the daemon once every 2 seconds, and a
+   request in between is answered at once. At 10:00:15 `/v1/tailnet` still
+   answers 200: `reachable` is false, `state` is `no-socket`, and
+   `unreachable_for_s` is 14.0. The
    devices are those of the last read that worked, at 09:59:59, so
    `status_age_s` is 16.0. A ping is answered 502. `/v1/mesh` keeps
    answering, and shows the damage: incoming gossip requests begin to fail
