@@ -5,7 +5,13 @@
   GET /health       freshness plus the mesh summary (R5.14)
   GET /version      the baked git metadata (R5.15)
 
-Every route answers 503 while the image is stale (R5.16).
+For grange-viz (5.5):
+
+  GET /v1/mesh            what this grange knows itself, from memory (R5.20 to R5.25)
+  GET /v1/tailnet         what the sidecar reports, relayed (R5.26)
+  POST /v1/tailnet/ping   one ping, on demand (R5.27)
+
+Every route answers 503 while the image is stale (R5.16, R5.19).
 """
 from __future__ import annotations
 
@@ -13,22 +19,75 @@ import math
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from .config import MAX_FARM_BODY_BYTES, WAIT_MAX_SECONDS
+from .config import MAX_FARM_BODY_BYTES, MAX_PEER_PARAM, PROTO, WAIT_MAX_SECONDS
 from .httpbase import JsonHandler
 from .model import ValidationError, decode_json, parse_farm_push
+from .tailnet import NoSidecar
 
-ROUTES = {"/v1/farm": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",), "/version": ("GET",)}
+ROUTES = {"/v1/farm": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",), "/version": ("GET",),
+          "/v1/mesh": ("GET",), "/v1/tailnet": ("GET",), "/v1/tailnet/ping": ("POST",)}
+MAX_PING_BODY_BYTES = 1 << 16          # the ping takes no body; one this small is read and dropped
+NO_CORE = {"address": "", "sent": {"push": 0, "repair": 0, "probe": 0}, "outstanding": 0, "neighbours": [],
+           "discovered": 0, "live": 0, "discovery_age_s": None, "peers": []}
 
 
 class LocalApp:
     """What the handler needs; one per process."""
 
-    def __init__(self, store, stats, build: dict, fresh_cfg=None, fresh_state=None):
+    def __init__(self, store, stats, build: dict, fresh_cfg=None, fresh_state=None,
+                 core=None, gossip_app=None, ticker=None, sidecar=None):
         self.store = store
         self.stats = stats
         self.build = build
         self.fresh_cfg = fresh_cfg
         self.fresh_state = fresh_state
+        self.core = core                  # gossip.Core: topology and the ledger
+        self.gossip_app = gossip_app      # api_gossip.GossipApp: the refusal list
+        self.ticker = ticker              # ticker.Ticker: resumes noticed
+        self.sidecar = sidecar if sidecar is not None else NoSidecar()
+
+    def mesh(self) -> dict:
+        """GET /v1/mesh (R5.20): from memory only. The Store and the core are
+        read one after the other, never one inside the other."""
+        store = self.store.mesh_view()
+        core = self.core.mesh_view() if self.core is not None else dict(NO_CORE)
+        stats = self.stats.snapshot(store_overflow=store["overflow_ids"])
+        _, fresh = self.fresh_state.snapshot() if self.fresh_state else (None, {})
+        if self.fresh_state is not None and self.fresh_cfg is not None:
+            image = self.fresh_state.image(self.fresh_cfg)
+        else:
+            image = {"commit": self.build.get("commit", "unknown"), "tag": "", "tag_commit": None,
+                     "verdict": "unknown"}
+        records = store["records"]
+        peers = [dict(p, record=records.get(p["id"]) if p["id"] is not None else None) for p in core["peers"]]
+        return {
+            "grange": self.store.grange_id, "address": core["address"], "group": self.store.cfg.group,
+            "proto": PROTO,
+            "incarnation": store["incarnation"], "rev": store["rev"], "counter": store["counter"],
+            "cursor": store["cursor"], "uptime_s": store["uptime_s"],
+            "image": image, "freshness": fresh, "farm": store["farm"],
+            "local_api": {"long_polls": store["long_polls"]},
+            "gossip": {"sent": core["sent"], "outstanding": core["outstanding"],
+                       "neighbours": core["neighbours"], "discovered": core["discovered"],
+                       "live": core["live"], "last_ok_age_s": stats["last_gossip_age_s"],
+                       "discovery_age_s": core["discovery_age_s"],
+                       "resumes": self.ticker.resumes if self.ticker is not None else 0,
+                       "corrections": store["corrections"]},
+            "duplicate_id": store["duplicate_id"], "duplicate_source": store["duplicate_source"],
+            "peers": peers, "forgotten": store["forgotten"], "rejected": stats["rejected"],
+            "refusals": self.gossip_app.refusals() if self.gossip_app is not None else [],
+        }
+
+    def ping(self, query: str) -> tuple:
+        """POST /v1/tailnet/ping (R5.27): (status, body)."""
+        values = parse_qs(query, keep_blank_values=True).get("peer")
+        peer = values[-1].strip() if values else ""
+        if not peer or len(peer) > MAX_PEER_PARAM:
+            return 400, {"error": f"peer must be a grange id or a discovered address, at most {MAX_PEER_PARAM} characters"}
+        address = self.core.find_address(peer) if self.core is not None else None
+        if address is None:
+            return 404, {"error": f"no discovered address matches {peer!r}"}
+        return self.sidecar.ping(address, self.core.bound_id(address))
 
     def health(self) -> dict:
         _, info = self.fresh_state.snapshot() if self.fresh_state else (None, {})
@@ -88,6 +147,13 @@ def make_handler(app: LocalApp):
                 self.send_json(200, app.health())
             elif path == "/version":
                 self.send_json(200, app.build)
+            elif path == "/v1/mesh":
+                self.send_json(200, app.mesh())
+            elif path == "/v1/tailnet":
+                answer = app.sidecar.tailnet()        # may wait up to 2 s on a read of the daemon
+                if self.refuse_if_stale():
+                    return
+                self.send_json(200, answer)
             elif path == "/v1/agents":
                 try:
                     after, wait = parse_long_poll(urlsplit(self.path).query)
@@ -115,8 +181,22 @@ def make_handler(app: LocalApp):
         def do_POST(self):
             if self.refuse_if_stale():
                 return
-            self._route("POST")
+            if self._route("POST") != "/v1/tailnet/ping":
+                return
+            try:
+                self.read_body(MAX_PING_BODY_BYTES) if self.headers.get("Content-Length") else b""
+            except ValidationError as e:
+                return self.send_error_json(e.status, e.message, close=True)
+            status, body = app.ping(urlsplit(self.path).query)   # may wait up to 2 s for a pong
+            if self.refuse_if_stale():
+                return
+            self.send_json(status, body)
 
-        do_DELETE = do_PATCH = do_POST
+        def _no_such_method(self):
+            if self.refuse_if_stale():
+                return
+            self._route(self.command)
+
+        do_DELETE = do_PATCH = _no_such_method
 
     return LocalHandler

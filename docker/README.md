@@ -72,6 +72,9 @@ curl -s http://127.0.0.1:7788/v1/agents | python3 -m json.tool
 curl -s 'http://127.0.0.1:7788/v1/agents?after=42&wait=30'   # long-poll: answers when the cursor moves
 curl -s http://127.0.0.1:7788/health                         # freshness, cursor, peers, rejected counts
 curl -s http://127.0.0.1:7788/version                        # the commit this image was built from
+curl -s http://127.0.0.1:7788/v1/mesh | python3 -m json.tool       # who this grange talks to, and how it went
+curl -s http://127.0.0.1:7788/v1/tailnet | python3 -m json.tool    # what the sidecar reports
+curl -s -X POST 'http://127.0.0.1:7788/v1/tailnet/ping?peer=alice'  # one ping to a peer, by id or address
 ```
 
 `/v1/agents` is always the whole picture: this grange first, then the others by
@@ -80,7 +83,7 @@ the `cursor` you last saw as `after` and the request waits, up to `wait`
 seconds (default and maximum 30), until something changes. An `after` other
 than the current cursor answers at once, which covers a grange restart.
 
-## How farm and frolic connect
+## How farm, frolic, and grange-viz connect
 
 - **agent-farm** sends `PUT /v1/farm` with `{"agents": [{"owner", "name",
   "state"}, ...]}`: the complete list it chooses to report, on every change and
@@ -90,7 +93,22 @@ than the current cursor answers at once, which covers a grange restart.
   stay on every board with `farm_stale: true`.
 - **agent-frolic** long-polls `GET /v1/agents`, compares cursors for equality
   only, and maps farm's raw states to what it draws.
-- Both use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never published.
+- **agent-grange-viz** reads three routes that show how the mesh itself is
+  doing (requirements section 5.5):
+  - `GET /v1/mesh`: what this grange knows itself. For every discovered
+    address: who it is, whether it is a neighbour, when the last exchange
+    with it worked or failed and why, how much went each way, and the record
+    held for it. Also the granges that expired or left, and who was refused.
+    Agents appear as a count only.
+  - `GET /v1/tailnet`: what the Tailscale sidecar reports, relayed: its state
+    and health, traffic by path, and each grange device's path, bytes, last
+    handshake and last ping. The grange reads its sidecar when this is asked,
+    at most once every 2 seconds, and never on a timer.
+  - `POST /v1/tailnet/ping?peer=<id or address>`: one ping to one grange
+    device, one at a time, with a 2-second limit.
+- All three use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
+  published, and nothing but the grange reaches into the sidecar (R9.14): a
+  program that wants to know what the sidecar reports reads `/v1/tailnet`.
 
 ## Configuration
 
@@ -123,7 +141,8 @@ content/freshness.py   the tag comparison, shared by the entrypoint and the serv
 content/healthcheck.py Docker HEALTHCHECK; prints the reason into the health log
 content/server.py      wires the grange package together; startup as in requirements 6.1
 content/grange/        config, model, state (the Store), ticker, gossip core, runtime,
-                       local API, gossip endpoint, discovery
+                       local API, gossip endpoint, discovery, tailnet (every call to
+                       the sidecar's daemon)
 tests/                 unittest modules, replays of the worked examples, tests/sim/
 tools/                 host-side: fake_farm.py, mock_github.py, scenario.py,
                        headscale_scenario.py, query_server.py

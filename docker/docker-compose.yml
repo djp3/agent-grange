@@ -74,7 +74,8 @@ services:
       - tailscale-state:/var/lib/tailscale
       - tailscale-socket:/var/run/tailscale
     ports:
-      # Fixed localhost port for farm and frolic (R3.3); never published beyond loopback.
+      # Fixed localhost port for farm, frolic, and grange-viz (R3.3); never published beyond
+      # loopback. It is the only port this project publishes (R9.14).
       - "127.0.0.1:${GRANGE_PORT:-7788}:8080"
     labels:
       agent-grange.service: tailscale

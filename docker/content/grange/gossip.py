@@ -203,6 +203,24 @@ class Core:
                     "neighbours": nbrs, "discovered": len(self.discovered), "live": len(live),
                     "discovery_age_s": age, "peers": peers}
 
+    def find_address(self, peer: str) -> Optional[str]:
+        """The discovered address `peer` names (R5.27): the address itself,
+        with or without its port, or the grange id bound to it."""
+        with self._lock:
+            if peer in self.discovered:
+                return peer
+            for addr in sorted(self.discovered):
+                if addr_host(addr) == peer:
+                    return addr
+            for addr in sorted(self.discovered):
+                if self.binding.get(addr) == peer:
+                    return addr
+            return None
+
+    def bound_id(self, addr: str) -> Optional[str]:
+        with self._lock:
+            return self.binding.get(addr)
+
     # ---------------------------------------------------------------- discovery
 
     def refresh_discovery(self) -> None:

@@ -111,9 +111,11 @@ def main() -> None:
     if fresh_state.is_stale():
         core.set_stale(True)
 
-    local_servers = [bind(a, cfg.api_port, make_handler(LocalApp(store, stats, build, fresh_cfg, fresh_state)),
-                          "local API") for a in local_api_addresses()]
+    ticker = Ticker(store, clock, on_resume=core.on_resume, log=log)
     app = api_gossip.GossipApp(store, core, stats, cfg, allow, identity=identity, log=log)
+    local = LocalApp(store, stats, build, fresh_cfg, fresh_state,
+                     core=core, gossip_app=app, ticker=ticker, sidecar=sidecar)
+    local_servers = [bind(a, cfg.api_port, make_handler(local), "local API") for a in local_api_addresses()]
     serve(bind(gossip_addr, cfg.gossip_port, api_gossip.make_handler(app, fresh_cfg, fresh_state),
                "gossip listener"), "gossip")       # gossip serves at once: peers' follow-ups arrive here
 
@@ -127,7 +129,7 @@ def main() -> None:
     # 6. serve
     for server in local_servers:
         serve(server, f"api-{server.server_address[0]}")
-    ticker = Ticker(store, clock, on_resume=core.on_resume, log=log).start()
+    ticker.start()
     scheduler = runtime.Scheduler(core, clock, log).start()
     where = ", ".join(f"{s.server_address[0]}:{s.server_address[1]}" for s in local_servers)
     mode = (f"plain mode as {own_address}, peers {', '.join(cfg.peers)}" if cfg.plain_mode
