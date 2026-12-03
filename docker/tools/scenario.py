@@ -28,6 +28,12 @@ and, for the views of requirements section 5.5 (R10.6, R9.14):
   a grange in another group        its refused request shows in /v1/mesh refusals
   kill one grange                  it is in the others' forgotten list as expired
   clean stop                       it is in the others' forgotten list as left
+
+and, for hardening (R10.7):
+
+  the containers are hardened      the deployment's compose file carries the settings of
+                                   R8.10 to R8.12 and an image named by digest, and the
+                                   headscale lab's carries the same
 """
 from __future__ import annotations
 
@@ -182,14 +188,61 @@ def serving(service: str) -> bool:
 
 # ------------------------------------------------------------------- scenarios
 
+def compose_services(name: str) -> dict:
+    """The services of a compose file, as compose itself reads them."""
+    res = run(["docker", "compose", "-f", str(HERE / name), "config", "--format", "json"],
+              env={"GRANGE_ID": "check"})
+    return json.loads(res.stdout).get("services", {})
+
+
+LOCKED = {"read_only": True, "security_opt": ["no-new-privileges:true"], "cap_drop": ["ALL"]}        # R8.12
+SIDECAR = dict(LOCKED, cap_add=["NET_ADMIN", "NET_RAW"], tmpfs=["/run", "/tmp"],                   # R8.10
+               mem_limit=str(512 << 20), pids_limit=256)
+
+
+def hardening_of(service: dict) -> dict:
+    """What a service has of the settings R8.10 and R8.12 speak of."""
+    out = {}
+    for key in ("read_only", "security_opt", "cap_drop", "cap_add", "tmpfs", "mem_limit", "pids_limit", "privileged"):
+        value = service.get(key)
+        if value in (None, [], False, 0, ""):
+            continue
+        out[key] = sorted(value) if isinstance(value, list) else str(value) if key == "mem_limit" else value
+    return out
+
+
+def hardening_scenario() -> None:
+    """R10.7: the deployment's compose file against R8.10 to R8.12, and the
+    headscale lab's against the deployment's."""
+    try:
+        deployed, lab = compose_services("docker-compose.yml"), compose_services("compose.headscale.yml")
+    except Exception as e:
+        return record("the containers are hardened", False, f"compose config failed: {e}")
+    image = deployed.get("tailscale", {}).get("image", "")
+    wrong = []
+    for name, want in (("tailscale", SIDECAR), ("grange", LOCKED), ("check", LOCKED)):
+        if hardening_of(deployed.get(name, {})) != want:
+            wrong.append(f"{name}: {hardening_of(deployed.get(name, {}))}")
+    tag, _, digest = image.partition("@")
+    if not (tag.startswith("tailscale/tailscale:v") and digest.startswith("sha256:") and len(digest) == 71):
+        wrong.append(f"sidecar image not by version and digest: {image}")
+    for name in ("ts-a", "ts-b", "ts-c", "ts-x"):
+        if hardening_of(lab.get(name, {})) != SIDECAR or lab.get(name, {}).get("image") != image:
+            wrong.append(f"lab {name}: {lab.get(name, {}).get('image')} {hardening_of(lab.get(name, {}))}")
+    for name in ("grange-a", "grange-b", "grange-c"):
+        if hardening_of(lab.get(name, {})) != LOCKED:
+            wrong.append(f"lab {name}: {hardening_of(lab.get(name, {}))}")
+    record("the containers are hardened", not wrong,
+           "; ".join(wrong) if wrong else f"sidecar, grange and check as R8.10 to R8.12; the lab's the same; {image}")
+
+
 def compose_scenario() -> None:
     """R9.14, against the compose file a deployment uses: one published port,
     the local API's on loopback, and the socket's volume in two services."""
-    res = run(["docker", "compose", "-f", str(HERE / "docker-compose.yml"), "config", "--format", "json"],
-              env={"GRANGE_ID": "check"}, check=False)
-    if res.returncode != 0:
-        return record("only the grange reaches the sidecar", False, f"compose config failed: {res.stderr.strip()[-200:]}")
-    services = json.loads(res.stdout).get("services", {})
+    try:
+        services = compose_services("docker-compose.yml")
+    except Exception as e:
+        return record("only the grange reaches the sidecar", False, f"compose config failed: {e}")
     ports = [(name, p.get("host_ip"), p.get("target")) for name, s in services.items() for p in s.get("ports") or []]
     socket_users = sorted(name for name, s in services.items()
                           if any(v.get("source") == "tailscale-socket" for v in s.get("volumes") or []))
@@ -363,6 +416,7 @@ def stale_scenario() -> None:
 def main() -> int:
     try:
         compose_scenario()
+        hardening_scenario()
         up()
         change_scenario("change on one grange")
         views_scenario()

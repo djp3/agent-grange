@@ -11,6 +11,10 @@ name: agent-grange-plain
 
 x-grange: &grange
   image: agent-grange:local
+  # As the grange of docker-compose.yml (R8.12).
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
   healthcheck:
     test: ["CMD", "python3", "/app/healthcheck.py"]
     interval: 2s

@@ -28,6 +28,7 @@ views of requirements section 5.5.
 | 7 | README, CI, final check of `.env.example` | S | 6 |
 | 8 | team headscale, two-machine smoke test, farm and frolic handoff, move the tag | S | 7, team server |
 | 9 | views for grange-viz: `/v1/mesh`, `/v1/tailnet`, `/v1/tailnet/ping`; only the grange reaches the sidecar | L | 8 |
+| 10 | the sidecar's container hardened, on its own branch | S | 9 |
 
 S is a sitting, M a day, L two to three days, as rough relative sizes.
 
@@ -590,18 +591,42 @@ approved.
    - Don runs `make update` on his machine alone. The image is ahead of the
      tag, which the freshness check allows. The three routes are read with
      `curl`.
-   - A grange-viz release reads the routes and keeps its present way of
-     reading the sidecar only where a route answers 404, so it still works
-     beside a grange that has not been updated.
+   - The next grange-viz release reads the three routes and stops using
+     Docker in the same step. Don decided on 2026-12-03, in grange-viz's
+     session, that the change-over need not be seamless. Until both are
+     updated the two can be out of step: grange-viz 0.1.7 beside an updated
+     grange shows the sidecar as lost, and the new grange-viz beside a
+     grange that has not been updated shows gossip and the tailnet as not
+     known.
    - Grange-viz is checked against Don's running grange, the first time it
      meets a real one. Each side fixes what that shows.
-   - Don moves `agent-grange-latest`, and the rest of the team runs
-     `make update`.
-   - A later grange-viz release stops using Docker altogether.
+   - Don moves `agent-grange-latest` when he chooses, and the rest of the
+     team runs `make update`.
 
 Not in this phase: a route of events. Hardening the sidecar's container
-follows on a branch of its own, built on this phase's work (decision 40);
-its requirement text is written and put to Don when that branch starts.
+follows on a branch of its own, built on this phase's work (decision 40):
+phase 10.
+
+## Phase 10: hardening the sidecar's container
+
+On the branch `sidecar-hardening`, started on 2026-12-03 from the end of
+phase 9's steps 1 to 5. It builds requirements R8.10 to R8.14 and R10.7. It
+reaches `develop` by fast-forward, on Don's word, once its checks pass.
+
+1. The requirement text. Don approved it on 2026-12-03; no compose file
+   changed before that.
+2. `docker-compose.yml`: the settings of R8.10 on `tailscale`, the image by
+   version and digest (R8.11), and the settings of R8.12 on `grange` and
+   `check`.
+3. `compose.headscale.yml`: the same on the lab's sidecars and granges, so
+   `make test-headscale` runs a hardened pair on every push.
+4. The checks of R10.7: the two compose files compared with each other and
+   with the requirements, in the plain driver beside the check of R9.14;
+   and, in the headscale driver, a look inside a running lab sidecar.
+5. The check by hand on Docker Desktop for Mac, on Don's machine, with one
+   sleep and wake.
+6. Any setting that fails on either runtime is removed and recorded
+   (R8.14).
 
 ## External dependencies
 
@@ -647,7 +672,8 @@ its requirement text is written and put to Don when that branch starts.
 | R8.9: no automatic restart | 0, 5.2 | the compose file has no restart policy; README note in phase 7 |
 | R9.7 to R9.13: security, privacy | 1, 2, 3, 5.2 | validation tests, negative cases |
 | R3.10, R5.19 to R5.27 and the examples in 5.5: views of the mesh and the tailnet | 9 | unit tests, replay of 5.5, field check, plain and headscale scenarios |
-| R9.14, R9.15: only the grange reaches the sidecar | 9 | compose check in `test_layout.py` |
+| R9.14, R9.15: only the grange reaches the sidecar | 9 | compose check in the plain driver |
+| R8.10 to R8.14, R10.7: hardening | 10 | compose checks, the headscale test, a hand check on the Mac |
 | R10.1 to R10.6 | 1 to 9 | they are the checks above |
 
 ## Risks and how the plan handles them

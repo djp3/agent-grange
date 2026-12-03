@@ -14,7 +14,18 @@
 #
 # No restart policy on any service: after a reboot or a Docker restart the
 # grange stays down until `make up` (R8.9).
+#
+# Every container is hardened (R8.10, R8.12): a read-only root filesystem, no
+# gain of privilege, and no capabilities, except that the sidecar keeps the two
+# a Tailscale client needs. compose.headscale.yml gives its lab the same
+# settings, and tools/scenario.py checks that the two files agree (R10.7).
 name: agent-grange
+
+# R8.10 and R8.12: what every container here gives up.
+x-locked: &locked
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
 
 # Grange keys from .env (section 7), shared by check and grange. Empty means
 # the default, which lives in content/grange/config.py and is not repeated here.
@@ -36,6 +47,7 @@ x-grange-keys: &grange-keys
 
 services:
   check:
+    <<: *locked
     # The image the grange service builds; compose builds it before starting
     # anything. Never pulled: there is nothing to pull, and on a first `make up`
     # the attempt prints a "pull access denied" that looks like a failure.
@@ -49,13 +61,24 @@ services:
     environment: *grange-keys
 
   tailscale:
-    image: tailscale/tailscale:v1.104.7
+    <<: *locked
+    # By version and by digest, so what runs is what was tested (R8.11). A new
+    # client version changes both, in one commit.
+    image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
     depends_on:
       check:
         condition: service_completed_successfully
     hostname: grange-${GRANGE_ID:-unset}
-    cap_add: [NET_ADMIN]
+    # Still root, with the tun device: the grange lives in the interface the
+    # client creates in the kernel. NET_ADMIN is for that interface, NET_RAW for
+    # the client's firewall rules; nothing else is kept (R8.10).
+    cap_add: [NET_ADMIN, NET_RAW]
     devices: ["/dev/net/tun:/dev/net/tun"]
+    # The only writable places besides the two volumes; in memory, empty at
+    # every start. The client's firewall tool keeps its lock file in /run.
+    tmpfs: [/tmp, /run]
+    mem_limit: 512m
+    pids_limit: 256
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:-}
       # The tag comes with the pre-auth key (R9.3). The sidecar must not also
@@ -88,6 +111,7 @@ services:
       start_interval: 1s
 
   grange:
+    <<: *locked
     # Named so `make test` can run the unit tests in exactly this image.
     image: agent-grange:local
     build:
