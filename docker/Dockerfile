@@ -5,7 +5,10 @@ FROM python:3.12-slim
 # installed: the image stays the standard library only (R8.2).
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin grange
 
-# Compile once, here, and never at run time (R8.15). The base image ships the
+# Compile once, here, and never write a compiled file at run time (R8.15): every
+# module a Python start imports is then loaded from its compiled file. (The
+# script named on the command line is still compiled at each start, as Python
+# always does; it is small and nothing is saved.) The base image ships the
 # standard library without its compiled files, and the grange's user cannot
 # write them. Left so, every Python start recompiles each module it imports
 # and fails to save the result under a new temporary name, and the kernel

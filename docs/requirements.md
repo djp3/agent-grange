@@ -1291,8 +1291,11 @@ grange port. What farm reports is farm's concern (R5.4).
   (R10.7). A setting that fails on either is removed, and the decision log
   says which and why.
 - **R8.15** The image's Python files are compiled when the image is built,
-  the standard library's included, and nothing is compiled or written at
-  run time (`PYTHONDONTWRITEBYTECODE`). The base image ships the standard
+  the standard library's included, so every module a Python start imports
+  is loaded from its compiled file, and no compiled file is ever written at
+  run time (`PYTHONDONTWRITEBYTECODE`). Only the one script named on the
+  command line is still compiled at each start, as Python always does; it
+  is small and nothing is saved. The base image ships the standard
   library without its compiled files, and the grange's user cannot write
   them. Without this rule every Python start recompiles each module it
   imports and fails to save the result under a new temporary name, and the
@@ -1698,4 +1701,6 @@ grange port. What farm reports is farm's concern (R5.4).
   failed to save each one, leaving the kernel about 18 KB of cache entries
   per run. New R8.15 and decision 43: the image's Python files are compiled
   when it is built and nothing is written at run time. Measured after: 0.2
-  KB per run, and a healthcheck takes 28 ms where it took 125.
+  KB per run, and a healthcheck takes 28 ms where it took 125. A reviewer
+  pointed out that the script a start is given is still compiled each time;
+  R8.15 says so.
