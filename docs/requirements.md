@@ -1192,25 +1192,25 @@ grange port. What farm reports is farm's concern (R5.4).
 
 ## 8. Deployment
 
-- **R8.1** `docker-compose.yml` defines two services in project `agent-grange`,
-  and the one-shot `check` described at the end of this item.
-  `tailscale` runs the official Tailscale client image, pinned, with `NET_ADMIN`
-  and `/dev/net/tun`, a named volume for its state so the device identity
-  survives restarts, a hostname of `grange-<GRANGE_ID>`, the login server and
-  pre-auth key from `.env`, a healthcheck, the label
-  `agent-grange.service=tailscale`, and publishes `127.0.0.1:${GRANGE_PORT}`
-  to the grange API port. The sidecar does not request the tag: the pre-auth
-  key carries it (R9.3), and headscale refuses a device that asks for a tag
-  only the admin owns (R9.1). `TS_TAG` is read by `grange` alone, to pick out
-  its peers (R6.8). `grange` uses `network_mode: service:tailscale`, starts
-  after the sidecar is healthy, carries the label
-  `agent-grange.service=grange`, mounts the sidecar's daemon socket, and has
-  a healthcheck start period of at least 75 seconds to cover the tailnet
-  wait. `check` runs the configuration check of 6.1 step 2 from the grange
-  image, on the values from `.env` as given, with no network and no freshness
-  check; an id with spaces around it is refused there, not stripped, since
-  the hostname would carry them. `tailscale` starts only after `check` exits
-  0, so a `GRANGE_ID` the grange would refuse never reaches the control
+- **R8.1** `docker-compose.yml` defines two services in project `agent-
+  grange`, and the one-shot `check` described at the end of this item.
+  `tailscale` runs the official Tailscale client image, pinned by version and
+  digest (R8.11), with `/dev/net/tun` and the two capabilities of R8.10, a
+  named volume for its state so the device identity survives restarts, a
+  hostname of `grange-<GRANGE_ID>`, the login server and pre-auth key from
+  `.env`, a healthcheck, the label `agent-grange.service=tailscale`, and
+  publishes `127.0.0.1:${GRANGE_PORT}` to the grange API port. The sidecar
+  does not request the tag: the pre-auth key carries it (R9.3), and headscale
+  refuses a device that asks for a tag only the admin owns (R9.1). `TS_TAG` is
+  read by `grange` alone, to pick out its peers (R6.8). `grange` uses
+  `network_mode: service:tailscale`, starts after the sidecar is healthy,
+  carries the label `agent-grange.service=grange`, mounts the sidecar's daemon
+  socket, and has a healthcheck start period of at least 75 seconds to cover
+  the tailnet wait. `check` runs the configuration check of 6.1 step 2 from
+  the grange image, on the values from `.env` as given, with no network and no
+  freshness check; an id with spaces around it is refused there, not stripped,
+  since the hostname would carry them. `tailscale` starts only after `check`
+  exits 0, so a `GRANGE_ID` the grange would refuse never reaches the control
   server as a device name. When `check` or `grange` refuses, `make up` shows
   the reason from its log.
 - **R8.2** The grange image stays `python:3.12-slim` with the standard library
@@ -1249,6 +1249,42 @@ grange port. What farm reports is farm's concern (R5.4).
 - **R8.9** No automatic restart. Compose sets no restart policy on any
   service. After a reboot or a restart of Docker the grange stays down until
   the developer runs `make up`.
+- **R8.10** The sidecar's container is hardened: it can do what a Tailscale
+  client needs and little else. In `docker-compose.yml` the `tailscale`
+  service has:
+  - a read-only root filesystem. What it writes goes to its state volume,
+    to the volume that holds its socket, and to two scratch directories kept
+    in memory, `/tmp` and `/run`, which are empty at every start;
+  - `no-new-privileges`, so nothing inside it can gain rights it did not
+    start with;
+  - every capability dropped except `NET_ADMIN` and `NET_RAW`, the two the
+    client needs to create its network interface and its firewall rules;
+  - a limit of 512 MiB of memory and of 256 processes.
+
+  It still runs as root with `/dev/net/tun`. The grange lives in the network
+  interface the client creates in the kernel, and a client without root
+  cannot create one.
+- **R8.11** The sidecar's image is named by its version and by its digest,
+  so a deployment runs the image that was tested, whatever is later
+  published under the same version. Moving to a new client version changes
+  both in one commit and goes out like any release (section 7).
+- **R8.12** The `grange` and `check` containers get the same first three
+  settings: a read-only root filesystem, `no-new-privileges`, and every
+  capability dropped. They need none: the grange runs as a non-root user
+  (R8.7) and writes nothing, and `check` has no network at all. They get no
+  memory or process limit in this change.
+- **R8.13** What this does and does not do. It limits what a process inside
+  the sidecar can do if the client misbehaves or is taken over: it cannot
+  change the container's files, gain privileges, or use more than its
+  limits. It does not make the client harmless: with `NET_ADMIN` it can
+  still reconfigure the network it shares with the grange. It does not bind
+  someone who controls Docker on the machine (R9.14). What may arrive over
+  the tailnet is governed by the ACL, as before (R9.2).
+- **R8.14** Each setting of R8.10 and R8.12 is kept only while the pair
+  works with it on both supported runtimes (R8.6): the headscale test on
+  Docker Engine on Linux, and a check by hand on Docker Desktop for Mac
+  (R10.7). A setting that fails on either is removed, and the decision log
+  says which and why.
 
 ## 9. Control server, security, privacy
 
@@ -1416,6 +1452,22 @@ grange port. What farm reports is farm's concern (R5.4).
     with a null `address`.
   - A check of R9.14 against the compose file: one published port, and the
     socket's volume mounted by the two services only.
+- **R10.7** Hardening (R8.10 to R8.14).
+  - The sidecars of the headscale test, the three tagged ones and the
+    untagged one, run with the settings of R8.10 and the image of R8.11,
+    and its granges with those of R8.12. So every push checks that a
+    hardened pair still registers, is discovered, gossips, serves
+    `/v1/tailnet`, and answers a ping (R10.3, R10.6).
+  - A check of the two compose files against each other and against R8.10
+    to R8.12: the deployment's services and the lab's carry the same
+    settings and the same image, and the image reference has a digest.
+  - A check inside a running lab sidecar: a file cannot be created on its
+    root filesystem, its capabilities are exactly `NET_ADMIN` and
+    `NET_RAW`, and it cannot gain privileges.
+  - By hand on Docker Desktop for Mac, before the tag moves: `make up`
+    reaches healthy, the grange gossips with a peer, `/v1/tailnet` says
+    `ok`, a ping is answered, and all of that still holds after one sleep
+    and wake of the machine.
 
 ## 11. Decision log
 
@@ -1461,6 +1513,8 @@ grange port. What farm reports is farm's concern (R5.4).
 | 38 | reading the sidecar for grange-viz (2026-12-03) | when asked, with a read reused for 2 seconds; a ping only when one is requested | a reader on a 5-second timer in every grange; grange pinging each peer in turn |
 | 39 | access to the sidecar (Don, 2026-12-03) | only the grange reaches it; a rule on what this repository ships (R9.14), checked by a test | no rule |
 | 40 | hardening the sidecar's container (Don, 2026-12-03) | done as a separate branch built on the work of section 5.5, with its own requirement text | part of the same change; not done |
+| 41 | what hardening the sidecar includes (draft, 2026-12-03) | read-only root filesystem, `no-new-privileges`, only `NET_ADMIN` and `NET_RAW`, limits of 512 MiB and 256 processes, the image pinned by digest; still root with the tun device | userspace networking, so the client needs no root: the grange could not then share its interface; an image of our own without a shell: the stock image's start-up uses its own tools; `NET_ADMIN` alone: the client's firewall rules need `NET_RAW` too |
+| 42 | the other two containers (draft, 2026-12-03) | `grange` and `check` get the read-only filesystem, `no-new-privileges`, and no capabilities; no limits yet | leave them as they are; limits as well, which waits until the grange's memory use is understood |
 
 ## 12. Open items
 
@@ -1472,9 +1526,11 @@ grange port. What farm reports is farm's concern (R5.4).
 - The exact local API paths and headers of the Tailscale daemon used for
   discovery and whois, settled by the phase 5 spike against the pinned client
   version.
-- The requirement text for hardening the sidecar's container (decision 40).
-  It is written and put to Don when that branch starts, after the views of
-  section 5.5 are built.
+- Don's approval of R8.10 to R8.14 and R10.7, drafted on the branch
+  `sidecar-hardening`. No compose file is changed before it.
+- The grange's memory use. The grange running on Don's machine held about
+  400 MiB after nine days, far more than its state needs. Until that is
+  understood the grange gets no memory limit (decision 42).
 
 ## 13. Revision history
 
@@ -1608,3 +1664,12 @@ grange port. What farm reports is farm's concern (R5.4).
   the remembered pair is exceeded by a greater incarnation whatever its
   counter, or by the same incarnation with a greater counter, so that it
   cannot be read as "both numbers greater".
+- **2026-12-03, hardening (draft, not yet approved).** On the branch
+  `sidecar-hardening`, built on the views. New R8.10 to R8.14 and R10.7:
+  the sidecar's container gets a read-only root filesystem, no gain of
+  privilege, two capabilities, limits on memory and processes, and an image
+  pinned by digest; the grange and check containers get the first three.
+  R8.1 refers to them. Decisions 41 and 42. A trial on Docker Desktop for
+  Mac showed the client starts with all of these together, given scratch
+  directories at `/tmp` and `/run`, and that it needs `NET_RAW` beside
+  `NET_ADMIN`; the trial did not log the client in.
