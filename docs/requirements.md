@@ -24,7 +24,7 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 - More than one team on the same mesh. The protocol reserves a group name;
   v1 ships one group.
 - A user interface. Grange serves JSON only. Observability is a later, separate
-  app.
+  app; what grange serves it is in section 5.5.
 - Carrying repo, branch, or folder per agent. Planned for v2.
 - Standing up the team's control server. That is outside this repo (R9.0).
 
@@ -515,6 +515,340 @@ as the sender holds it at that moment.
   the scheduler stops sending, so a stale grange drops out of the mesh and its
   record ages out at peers.
 
+### 5.5 Views of the mesh and the tailnet, localhost
+
+A viewer on the same machine shows how the communication plane itself is
+doing: which granges this one talks to, how each exchange went, and what the
+Tailscale sidecar reports. It reads three routes. Farm and frolic need none
+of them.
+
+- **R5.19** Rules for all three routes. They are served on the local API
+  only, with no authentication (R3.3, R9.9). While the image is stale they
+  answer 503 like every other route; none of them is an exception to R5.16.
+  They change nothing about gossip: no new field crosses the tailnet, `proto`
+  stays 1, and no timer in section 6 runs differently because of them.
+  Nothing they serve leaves the machine. Every field ending in `_age_s`,
+  `_for_s`, or `_left_s` is in seconds as of the moment the response is
+  built. A method a route does not accept is refused with 405. A grange whose
+  three routes are never called does nothing it would not do without them,
+  apart from keeping a few counts in memory (R5.22 to R5.25): it reads its
+  sidecar no more often, and it sends no pings.
+
+`GET /v1/mesh`: what this grange knows itself. One of the eleven `peers` is
+shown; commit ids are shortened here.
+
+```json
+{
+  "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 1,
+  "incarnation": 1763323200123, "rev": 12, "counter": 418, "cursor": 381,
+  "uptime_s": 4063.5,
+  "image": {"commit": "4f1c9a2", "tag": "agent-grange-latest",
+            "tag_commit": "4f1c9a2", "verdict": "fresh"},
+  "freshness": {"last_polled": "2026-12-03T22:19:41+00:00",
+                "last_summary": "tag 'agent-grange-latest' points at 4f1c9a2, same as this image",
+                "recheck_seconds": 30.0, "polls": 135, "consecutive_unchanged_polls": 134},
+  "farm": {"last_push_age_s": 7.2, "pushes": 147, "stale": false, "agents": 2},
+  "local_api": {"long_polls": 1},
+  "gossip": {
+    "sent": {"push": 1630, "repair": 1359, "probe": 2}, "outstanding": 0,
+    "neighbours": ["100.64.0.6:7789", "100.64.0.2:7789", "100.64.0.8:7789",
+                   "100.64.0.11:7789", "100.64.0.12:7789"],
+    "discovered": 11, "live": 10, "last_ok_age_s": 0.3, "discovery_age_s": 12.0,
+    "resumes": 0, "corrections": 0
+  },
+  "duplicate_id": false, "duplicate_source": null,
+  "peers": [
+    {
+      "address": "100.64.0.6:7789", "id": "alice", "hostname": "grange-alice",
+      "hint": true, "failed": false, "role": "successor",
+      "last_ok_age_s": 0.8, "last_status": 204,
+      "fails": 0, "last_fail_age_s": null, "last_fail_status": null, "last_error": "",
+      "sent": {"push": 96, "repair": 1, "probe": 0}, "recv": {"push": 88, "repair": 204},
+      "bytes_out": 181460, "bytes_in": 183020, "lag": 0,
+      "record": {"incarnation": 1763322000047, "rev": 9, "counter": 535,
+                 "seen_age_s": 0.8, "farm_age_s": 12.0, "farm_stale": false, "agents": 5,
+                 "held_for_s": 4061.9, "admitted": "first"}
+    }
+  ],
+  "forgotten": [
+    {"id": "frank", "why": "expired", "removed_age_s": 30.2, "forget_left_s": 569.8,
+     "incarnation": 1763322960091, "counter": 423}
+  ],
+  "rejected": {"proto": 0, "group": 0, "identity": 1, "overflow": 0},
+  "refusals": [
+    {"source": "100.64.0.40", "address": null, "kind": "identity", "status": 403,
+     "count": 1, "last_age_s": 815.0, "note": "source device does not carry the grange tag"}
+  ]
+}
+```
+
+| field | meaning |
+|---|---|
+| `grange`, `address`, `group`, `proto` | this grange's id, its own address for topology (R6.19), its `GRANGE_GROUP`, the protocol version |
+| `incarnation`, `rev`, `counter` | of this grange's own record (4.2) |
+| `cursor` | the board's cursor (R5.6) |
+| `uptime_s` | since this grange started |
+| `image` | `commit`: what the image was built from. `tag`: the kill-switch tag. `tag_commit`: the commit the tag last resolved to, null before the first poll. `verdict`: what the most recent poll found, `fresh`, `ahead`, or `unverifiable` (it could not tell, and the earlier state stands), and `unknown` before the first poll or with the check skipped |
+| `freshness` | the same block as `/health` |
+| `farm` | `last_push_age_s`: since farm's last push, null until the first. `pushes`: pushes received since start. `stale`: the flag of R6.3. `agents`: how many agents farm reports |
+| `local_api` | `long_polls`: requests held open on `/v1/agents` at this moment |
+| `gossip` | `sent`: requests this grange has sent since start, by kind (`push`, `repair`, `probe`). `outstanding`: requests in flight. `neighbours`: their addresses, the successor first (R6.10). `discovered`, `live`: as `peers_discovered` and `peers_live` in `/health`. `last_ok_age_s`: as `last_gossip_age_s` in `/health`. `discovery_age_s`: since the last discovery refresh that was answered, null until the first. `resumes`: resumes noticed (R6.22). `corrections`: incarnation corrections (R4.8) |
+| `duplicate_id`, `duplicate_source` | the flag of R4.8, and the address the second greater version came from while the flag is set, otherwise null |
+| `peers` | R5.21 to R5.23 |
+| `forgotten` | R5.24 |
+| `rejected` | the same counters as `/health` |
+| `refusals` | R5.25 |
+
+- **R5.20** `GET /v1/mesh` answers at once with what this grange knows from
+  its own state, in the fields above. It is built from memory: answering it
+  never contacts the sidecar, a peer, or GitHub. Agents appear as a count
+  only, for this grange and in every record; `/v1/agents` remains the one
+  route that serves `owner`, `name`, and `state`.
+- **R5.21** `peers` holds one entry for every discovered address (R6.8,
+  R6.9) except this grange's own, in byte order of the address, the order
+  R6.10 walks. `id` is the grange id bound to the address under R6.19, and
+  null until an exchange has bound one. `hostname` is the sidecar hostname
+  the daemon lists for the address, empty in plain mode. `hint` is the
+  online hint of the last discovery refresh and `failed` the mark of R6.20.
+  `role` is the address's place under R6.10 at this moment: `successor`, the
+  first neighbour; `neighbour`, one of the other `FANOUT` minus 1; `pool`,
+  live but not a neighbour, so a candidate for the periodic repair;
+  `outside`, not in the live set, so only the probe tries it. `record` is
+  the record held for `id` (R5.23), and null when `id` is null or no
+  unexpired record is held for it.
+- **R5.22** The exchange ledger. For each discovered address grange keeps,
+  in memory only:
+  - `last_ok_age_s`: since the last successful exchange with it in either
+    direction, as R6.19 counts one: a request this grange sent that was
+    answered 2xx, or a request from the address that this grange accepted.
+    Null when there has been none.
+  - `fails`, `last_fail_age_s`, `last_fail_status`, `last_error`: for the
+    requests this grange sent to it that failed (R6.20): how many, how long
+    since the last, its HTTP status, and its reason. A request that got no
+    answer has status null and a reason of a word or two, such as `timeout`;
+    a refusal's reason is the `error` text of its body, cut to 200
+    characters. Before any failure the age and status are null and the
+    reason is empty.
+  - `last_status`: the HTTP status of the most recent gossip request between
+    the two, whichever sent it and whatever its outcome: 204 for a push, 200
+    for a repair, or a refusal's status. Null when that request got no
+    answer, and before any.
+  - `sent`: requests this grange sent to it, failures included, by kind
+    (`push`, `repair`, `probe`). `recv`: requests from it that this grange
+    accepted, by kind (`push`, `repair`).
+  - `bytes_out`, `bytes_in`: bytes of gossip bodies sent to it and received
+    from it, requests and responses both, headers not counted.
+  - `lag`: at the most recent repair with it, in either direction, how many
+    records it lacked or held older than this grange did. That is the number
+    of bodies in the follow-up push when this grange asked (R5.10), or in
+    the response when it answered. Null before any repair.
+
+  The ledger for an address starts when a discovery refresh first lists the
+  address and is discarded when a refresh no longer lists it. Its counts
+  therefore run from when the address was last discovered, not from the
+  grange's start. An accepted request from a source that is no discovered
+  address is counted in no ledger.
+- **R5.23** A record in `peers` carries `incarnation`, `rev`, the stored
+  `counter` (R4.5), `seen_age_s` and `farm_age_s` as in R5.9, `farm_stale`,
+  `agents` as a count, and two fields about how it came to be held.
+  `admitted` is `first` when this grange remembered nothing for the id as the
+  body arrived: no record, and no forget-map entry still in force. It is
+  `restart` when a greater incarnation replaced a held record, or exceeded
+  the incarnation the forget map remembered (R6.7). It is `readmit` when the
+  remembered incarnation itself returned with a greater counter (R6.6).
+  `held_for_s` counts from that moment. An id that returns after its
+  forget-map entry has lapsed is therefore `first` again.
+- **R5.24** `forgotten` lists the forget map (R6.6): for each entry the
+  `id`; `why`, which is `expired` (R6.4) or `left` (R6.5); `removed_age_s`;
+  `forget_left_s`, which is `FORGET_SECONDS` minus `removed_age_s`; and the
+  `incarnation` and `counter` remembered, which a body must exceed to be
+  readmitted.
+- **R5.25** `refusals` lists the incoming gossip requests refused and
+  counted under `rejected` (R5.14), by reason and source. Each entry has the
+  `source` IP; `address`, the discovered address that source is, or null
+  when it is none; `kind`, the `rejected` counter it was counted under;
+  the `status` answered; `count`; `last_age_s`; and `note`, the error text
+  of the last one. The newest comes first. At most 256 pairs of reason and
+  source are kept; when a new pair would make more, the pair refused longest
+  ago is dropped. Ids ignored beyond the record cap count in
+  `rejected.overflow` but are not requests, so they are not listed.
+
+`GET /v1/tailnet`: what the sidecar reports, relayed. One of the eleven
+`devices` is shown.
+
+```json
+{
+  "state": "ok", "state_age_s": 4061.0,
+  "reachable": true, "unreachable_for_s": null, "status_age_s": 1.4,
+  "backend": "Running", "version": "1.104.7", "health": [],
+  "ip": "100.64.0.5", "home_derp": "headscale", "home_derp_id": 999,
+  "bytes": {"direct": 1882113, "derp": 20211, "peer_relay": 0},
+  "devices": [
+    {
+      "ip": "100.64.0.6", "address": "100.64.0.6:7789", "hostname": "grange-alice",
+      "online": true, "active": true,
+      "cur_addr": "192.168.1.26:41641", "relay": "headscale", "peer_relay": "",
+      "rx": 81233, "tx": 86010, "last_handshake_age_s": 61.0,
+      "ping": {"ok": true, "latency_ms": 2.9, "path": "direct",
+               "endpoint": "192.168.1.26:41641", "derp_region_id": null,
+               "derp_region_code": "", "error": "", "age_s": 3.0}
+    }
+  ]
+}
+```
+
+| field | meaning |
+|---|---|
+| `state`, `state_age_s` | the sidecar in one word (below), and how long ago this grange first saw it in that state; the age is null while the state is `unknown` |
+| `reachable`, `unreachable_for_s` | whether the daemon answered this grange's most recent call to it; when it did not, how long since the first call of the current run of unanswered ones was made, otherwise null |
+| `status_age_s` | the age of the daemon status this answer is built from; null when none has ever been read |
+| `backend`, `version`, `health` | the daemon's backend state, its client version, and its health warnings in its own words |
+| `ip` | this sidecar's tailnet IPv4 address |
+| `home_derp`, `home_derp_id` | the region code and id of this sidecar's home relay |
+| `bytes` | bytes exchanged with all peers since the sidecar started, sent plus received, by path: `direct`, `derp` (through a relay server), `peer_relay` (through another device) |
+| `devices` | one entry for each device the daemon lists that carries `TS_TAG` and has a tailnet IPv4 address, the set R6.8 discovers; not this sidecar itself |
+| device `ip`, `address`, `hostname` | its tailnet IPv4; that address with `GRANGE_GOSSIP_PORT`, the same string `/v1/mesh` uses for the peer, so the two answers join on it; its hostname |
+| device `online`, `active` | the control server's online hint; whether the daemon has a session with it now |
+| device `cur_addr`, `relay`, `peer_relay` | the device's UDP endpoint while the path is direct, otherwise empty; the region code of its home relay; the peer relay in use, empty when none |
+| device `rx`, `tx` | bytes received from it and sent to it |
+| device `last_handshake_age_s` | since the last WireGuard handshake with it; null when there has been none |
+| device `ping` | the answer to the last ping this grange sent it (R5.27) with `age_s`, how long ago; null until one has been sent |
+
+- **R5.26** `GET /v1/tailnet` relays what the sidecar's daemon reports and
+  adds nothing but ages and the one-word `state`.
+  - Reading the daemon. Grange keeps the most recent status and the most
+    recent traffic counters it has read from the daemon. A request is
+    answered from them when both are younger than 2 seconds. Otherwise
+    grange reads both first: one read at a time, each given at most 2
+    seconds, and requests that arrive during a read wait for it and share
+    its result. The status that discovery reads (R6.8) is kept too, so it
+    counts as the most recent. Ages in the answer include the age of what
+    it was built from.
+  - `reachable` is true when the daemon answered grange's most recent call
+    to it, whatever the call was for: discovery, the identity check of
+    R5.13, this route, or a ping. A ping that brings no pong is not an
+    unanswered call.
+  - `state` is `no-socket` when `reachable` is false. Otherwise it is
+    `logged-out` when the backend state is `NeedsLogin`, `NeedsMachineAuth`,
+    or `Stopped`; `no-control` when a health warning mentions the control or
+    coordination server, which is a best-effort reading of the daemon's
+    wording; `ok` when the backend state is `Running`; and `unknown` in any
+    other case, before the first read, and in plain mode.
+  - When the daemon does not answer, the route still answers 200, with
+    `reachable` false, `state` `no-socket`, and every other field from what
+    grange last read, however old; `status_age_s` says how old. With nothing
+    ever read, strings and lists are empty, `home_derp_id` is null, and the
+    byte counts are 0.
+  - In plain mode there is no sidecar: `state` is `unknown`, `reachable` is
+    false, and the rest is as with nothing ever read.
+
+`POST /v1/tailnet/ping?peer=<id or address>`: one ping, on demand.
+
+```json
+{"peer": "alice", "address": "100.64.0.6:7789", "ok": true, "latency_ms": 2.9,
+ "path": "direct", "endpoint": "192.168.1.26:41641",
+ "derp_region_id": null, "derp_region_code": "", "error": ""}
+```
+
+- **R5.27** Grange asks the daemon for one ping of the Tailscale layer to
+  one grange device and answers with the result. `peer` is a grange id bound
+  to a discovered address (R6.19), or a discovered address with or without
+  its port. The request has no body.
+  - 200 with `ok` true: a pong came back. `latency_ms` is the round trip and
+    `path` how it travelled: `direct`, with the device's `endpoint`; `derp`,
+    with the relay's `derp_region_id` and `derp_region_code`; or
+    `peer_relay`. `peer` is the id bound to the address, or null.
+  - 200 with `ok` false: no pong within 2 seconds. That is a measurement,
+    not an error; `error` says so, and `latency_ms` and `path` are null.
+  - 400: `peer` is missing, empty, or longer than 256 characters. 404: no
+    discovered address matches it. 429: another ping is still running, since
+    grange runs one at a time. 502: the daemon could not be reached, or this
+    is plain mode.
+
+  Grange keeps the last result for each device and serves it as the device's
+  `ping` in `/v1/tailnet`. Grange never pings on its own: a ping is sent only
+  for a request to this route, and only to a discovered address.
+
+**Examples.** The team of twelve from 6.4: Don is `100.64.0.5`, Alice
+`100.64.0.6`, Frank `100.64.0.9`. Don's grange has been up for 4063.5
+seconds, and Don has the viewer open. The two answers above are what it
+reads.
+
+1. **What the viewer asks.** Every second or two it reads `/v1/mesh` and
+   `/v1/tailnet`, and once a second it asks for one ping, taking the online
+   devices in turn. Each answer is whole by itself. The viewer puts a device
+   beside its peer by `address`, which is the same string in both.
+
+2. **A healthy neighbour.** Alice is Don's successor, so every change Don's
+   grange learns is pushed to her: 96 pushes so far. Its one repair to her
+   was at startup; repairs go to the granges that are not neighbours. Alice
+   does repair with Don's grange, 204 times so far, because he is not one of
+   her neighbours. The last exchange between them was 0.8 seconds ago and
+   was a push, hence `last_status` 204. At her last repair Don's answer
+   carried no bodies, so `lag` is 0: she was missing nothing. Her record has
+   been held for 4061.9 seconds, since Don's startup repairs, and was
+   `first` because his grange had just started and remembered nobody.
+
+3. **A closed laptop.** Frank shut his lid 95 seconds ago. Headscale still
+   lists his device, so `100.64.0.9:7789` is still one of the eleven
+   `peers`, bound to `frank`, but headscale now reports it offline: `hint`
+   false. It is marked `failed`, so its `role` is `outside`. Only the probe
+   tries it, once per discovery refresh. The last refresh was 12 seconds
+   ago; that probe waited the one second a connection is allowed and gave
+   up, so `last_fail_age_s` is 11.0, `last_fail_status` is null, and
+   `last_error` is `timeout`. `last_status` is null too, because the most
+   recent request between the two got no answer. Two probes have gone out in
+   all, both to Frank: at this refresh and the one before it. Frank's record
+   expired 30.2 seconds ago, so his `record` is null and `forgotten` lists
+   him: `why` is `expired`, and `forget_left_s` is 569.8, which is 600 minus
+   30.2. That leaves ten of the eleven addresses live. In `/v1/tailnet` his
+   device is listed with `online` false.
+
+4. **A stranger.** Suppose the ACL were opened by mistake and a laptop
+   without the tag, at `100.64.0.40`, posted to Don's gossip port 815
+   seconds ago. The identity check refused it with 403 (R5.13).
+   `rejected.identity` went to 1, and `refusals` names the source. Its
+   `address` is null because `100.64.0.40` is not a discovered address, so
+   it appears nowhere in `peers`.
+
+5. **The sidecar is read only when someone asks.** Don opens the viewer at
+   09:00:00. The status grange holds is 14 seconds old, left by its last
+   discovery refresh, so grange reads the daemon and answers with
+   `status_age_s` 0.0. The viewer asks again at 09:00:01: what grange holds
+   is 1.0 second old, so it answers from that, with `status_age_s` 1.0, and
+   does not read. At 09:00:02.5 it is 2.5 seconds old, so grange reads
+   again. However many requests arrive, the daemon is read at most once
+   every 2 seconds. When Don closes the viewer the reads stop, and only
+   discovery's read every 30 seconds remains, as before these routes
+   existed.
+
+6. **A ping, and a ping that is not answered.** At 09:00:03 the viewer posts
+   `/v1/tailnet/ping?peer=alice`. Her pong comes straight back from her
+   endpoint in 2.9 milliseconds, and the answer is the one shown above. At
+   09:00:06 the viewer reads `/v1/tailnet`, and Alice's `ping` has `age_s`
+   3.0. Ivan's device is listed online, but his laptop has just lost its
+   network. The viewer pings him at 09:00:10.0. No pong comes, and at
+   09:00:12.0 grange stops waiting and answers 200 with `ok` false. A second
+   ping posted at 09:00:11, while that one was still waiting, is answered
+   429.
+
+7. **The daemon stops answering.** At 10:00:00 the daemon inside Don's
+   sidecar hangs. The container is still up, so the local API still works.
+   The viewer's read at 10:00:01 is the first call the daemon does not
+   answer. At 10:00:15 `/v1/tailnet` still answers 200: `reachable` is
+   false, `state` is `no-socket`, and `unreachable_for_s` is 14.0. The
+   devices are those of the last read that worked, at 09:59:59, so
+   `status_age_s` is 16.0. A ping is answered 502. `/v1/mesh` keeps
+   answering, and shows the damage: incoming gossip requests begin to fail
+   the identity check, which needs the daemon, so `rejected.identity`
+   climbs.
+
+8. **The image goes stale.** Don moves the tag. Within about 30 seconds
+   every grange built from the older commit answers 503 on all three routes,
+   exactly as on `/health`, and the viewer shows that the image is out of
+   date and nothing else. After `make update` the routes answer again. The
+   grange is a new process, so its counts and ledgers start from zero.
+
 ## 6. Behaviour
 
 ### 6.1 Startup
@@ -824,8 +1158,10 @@ grange's `HEARTBEAT_SECONDS` must stay well under every peer's
 team-wide change is a new default in the code, which is a release and a tag
 move.
 
-The caps in R4.3 and R5.17 and the resume gap in R6.22 are constants in code,
-not configuration.
+The caps in R4.3 and R5.17, the resume gap in R6.22, and the limits of
+section 5.5 (the 2 seconds a read of the daemon stays current, the 2 seconds
+a read or a ping may take, the 256 refusals kept) are constants in code, not
+configuration.
 
 Farm-side configuration, in farm's own settings and outside this repo: the
 grange port. What farm reports is farm's concern (R5.4).
@@ -927,6 +1263,24 @@ grange port. What farm reports is farm's concern (R5.4).
   field is used (R4.3, R5.1, R5.17). A body that is not valid JSON, or whose
   known fields have the wrong type, is refused with 400. Unknown fields are
   dropped, not rejected.
+- **R9.14** Only the grange reaches the sidecar. It does so through the
+  daemon's socket in the volume the two containers share, as a non-root user
+  (R8.7). Nothing this repository ships for a deployment runs a command
+  inside the sidecar's container or reads that socket from outside the pair.
+  The one place that does is the driver of the headscale test (R10.3), which
+  asks the sidecars of its own lab for their addresses, in containers it
+  created for the test. The compose file publishes one port, the local
+  API's, and mounts the socket's volume in the sidecar and the grange only. A program on the machine that wants to know
+  what the sidecar reports reads `/v1/tailnet`. This rule covers what this
+  repository ships. It cannot bind someone who controls Docker on the
+  machine: they can run commands in any container, and nothing in a compose
+  file prevents that.
+- **R9.15** What section 5.5 exposes. Its routes show any process on the
+  machine the tailnet addresses and hostnames of the team's granges, which
+  of them this grange talks to, and how. That is the trust level R9.9
+  already accepts. The ping route lets any process on the machine make the
+  sidecar send one ping at a time, to a discovered grange address and
+  nowhere else.
 
 ### 9.3 Privacy
 
@@ -1011,6 +1365,32 @@ grange port. What farm reports is farm's concern (R5.4).
   are `make test-sim`; `make test` runs a short all-alive run, a few simulated
   minutes, as a smoke test (R8.8). No assertion is weakened to fit a time
   limit.
+- **R10.6** The views of section 5.5.
+  - Unit tests, no network: the ledger of R5.22 for requests sent and
+    received, answered and not; `admitted` and `held_for_s` for a first
+    body, a restart, and a readmission (R5.23); `why` for an expiry and a
+    leave (R5.24); the refusal list and its cap (R5.25); the tailnet answer
+    built from recorded answers of the pinned client version, including the
+    reuse of a read for 2 seconds, one read at a time, and the answer when
+    the daemon does not reply (R5.26); a ping that is answered, one that is
+    not and stops at 2 seconds, a second ping while one runs, and an unknown
+    peer (R5.27). A test fails if answering `/v1/mesh` calls the daemon.
+    Each of the three routes answers 503 while the image is stale (R5.19).
+  - A replay of the examples in 5.5, as for 4.3 and 6.4.
+  - A check of every answer against the field tables of 5.5: each field
+    present, of the stated type, null only where the table allows.
+  - The simulation of R10.5 run again: its propagation and traffic figures
+    must not change, since section 5.5 changes nothing about gossip.
+  - Plain-network scenarios (R10.2): each grange's `/v1/mesh` lists the
+    other four with their roles and rising counts; a killed grange appears
+    in `forgotten` as `expired` and a cleanly stopped one as `left`; a
+    grange in another group shows in `refusals`.
+  - Headscale scenarios (R10.3): `/v1/tailnet` lists the other two tagged
+    devices and not the untagged one; a ping between two lab sidecars is
+    answered; the untagged device's refused request shows in `refusals`
+    with a null `address`.
+  - A check of R9.14 against the compose file: one published port, and the
+    socket's volume mounted by the two services only.
 
 ## 11. Decision log
 
@@ -1050,6 +1430,11 @@ grange port. What farm reports is farm's concern (R5.4).
 | 32 | long-poll `wait` (pass 3; confirmed by Don 2026-11-18) | defaults to 30 seconds, its maximum | no default; answer immediately when `wait` is absent |
 | 33 | resume detection, R6.22 (Don, 2026-11-18) | kept; it looks for a jump in the monotonic clock only, and ages follow that clock whatever it does | strike it; also watch the wall clock |
 | 34 | `GRANGE_ID` rule (pass 3; confirmed by Don 2026-11-18) | 1 to 56 characters from lowercase letters, digits, and hyphens, no leading or trailing hyphen | any string, refusing only a missing id |
+| 35 | where a viewer gets its data (Don, 2026-12-03) | everything it shows comes through the grange's local API, and it uses no Docker access | the viewer runs commands in the sidecar through Docker; grange serves only what it alone knows and the viewer reads the sidecar itself |
+| 36 | shape of the views (Don, 2026-12-03) | three routes, split by whose knowledge it is: `/v1/mesh`, `/v1/tailnet`, `/v1/tailnet/ping` | one answer carrying everything |
+| 37 | the views while the image is stale (Don, 2026-12-03) | 503, like every route | the tailnet routes keep answering, since they relay the sidecar only |
+| 38 | reading the sidecar for a viewer (2026-12-03) | when asked, with a read reused for 2 seconds; a ping only when one is requested | a reader on a 5-second timer in every grange; grange pinging each peer in turn |
+| 39 | access to the sidecar (Don, 2026-12-03) | only the grange reaches it; a rule on what this repository ships (R9.14), checked by a test | no rule; hardening the sidecar's container as well, which is undecided (section 12) |
 
 ## 12. Open items
 
@@ -1061,6 +1446,11 @@ grange port. What farm reports is farm's concern (R5.4).
 - The exact local API paths and headers of the Tailscale daemon used for
   discovery and whois, settled by the phase 5 spike against the pinned client
   version.
+- Whether the sidecar's container is itself hardened, beyond R9.14. Don
+  asked on 2026-12-03 what that would entail and has not decided. It would
+  be a separate change.
+- Don's approval of section 5.5, R9.14, R9.15, and R10.6. No code for them
+  is written before it.
 
 ## 13. Revision history
 
@@ -1166,3 +1556,11 @@ grange port. What farm reports is farm's concern (R5.4).
   earlier ticket form. The tests and the fake farm's usage text follow.
   Grange carries a name as farm sends it and does no matching (section 1), so
   no requirement changed.
+- **2026-12-03, views for a viewer (draft, not yet approved).** Don decided
+  that a viewer of the mesh gets everything through the grange's local API
+  and that only the grange reaches the sidecar (decisions 35 to 39). New
+  section 5.5 with R5.19 to R5.27 and its examples: `/v1/mesh`,
+  `/v1/tailnet`, and `/v1/tailnet/ping`. New R9.14 and R9.15 in security,
+  new R10.6 in testing, one sentence in section 7 on the new constants, and
+  one clause in the non-goals. Nothing about gossip, the board, or farm's
+  push changed.
