@@ -58,6 +58,8 @@ class _Peer:
     farm_age_s: Optional[float]
     farm_age_at: float                # monotonic time farm_age_s was received
     seen_at: float                    # monotonic time of the last liveness refresh
+    held_at: float = 0.0              # monotonic time this incarnation was admitted (R5.23)
+    admitted: str = "first"           # first | restart | readmit (R5.23)
 
 
 def _stderr(msg: str) -> None:
@@ -86,7 +88,7 @@ class Store:
         self.last_push_at: Optional[float] = None
 
         self._peers: dict = {}                           # grange id -> _Peer
-        self._forget: dict = {}                          # grange id -> ((inc, counter), removed_at)
+        self._forget: dict = {}                          # grange id -> ((inc, counter), removed_at, why)
 
         self.duplicate_id = False                        # R4.8 damping
         self.duplicate_source: Optional[str] = None
@@ -95,6 +97,8 @@ class Store:
         self._last_foreign_at: Optional[float] = None
 
         self.overflow = 0                                # ids ignored beyond the record cap
+        self.pushes = 0                                  # farm pushes received (R5.20)
+        self.long_polls = 0                              # requests held open on the cursor now
 
     # ------------------------------------------------------------------ plumbing
 
@@ -153,6 +157,7 @@ class Store:
         with self._lock:
             now = self._now()
             self.last_push_at = now
+            self.pushes += 1
             if self.leaving:
                 return False
             list_changed = not same_agents(agents, self.agents)
@@ -244,22 +249,25 @@ class Store:
 
         peer = self._peers.get(gid)
         if peer is None:
+            admitted = "first"                            # nothing remembered for the id (R5.23)
             forgotten = self._forget.get(gid)
             if forgotten is not None:
-                remembered, removed_at = forgotten
-                if now - removed_at <= self.cfg.forget_s and rec.liveness_version() <= remembered:
-                    return IGNORED                        # R6.6: a lagging copy cannot resurrect it
+                remembered, removed_at, _ = forgotten
+                if now - removed_at <= self.cfg.forget_s:
+                    if rec.liveness_version() <= remembered:
+                        return IGNORED                    # R6.6: a lagging copy cannot resurrect it
+                    admitted = "restart" if rec.incarnation > remembered[0] else "readmit"
                 del self._forget[gid]
             if rec.leaving:
                 # Accepted under R4.5 (no body stored) and removed at once (R6.5).
-                self._forget[gid] = (rec.liveness_version(), now)
+                self._forget[gid] = (rec.liveness_version(), now, "left")
                 events.append(Event(FORWARD, self._stamp(rec, rec.counter, rec.farm_age_s, 0.0), source))
                 return ACCEPTED
             if len(self._peers) + 1 >= MAX_RECORDS:
                 self.overflow += 1
                 return OVERFLOW
             self._peers[gid] = _Peer(body=rec, counter=rec.counter, farm_age_s=rec.farm_age_s,
-                                     farm_age_at=now, seen_at=now)
+                                     farm_age_at=now, seen_at=now, held_at=now, admitted=admitted)
             self._move_cursor()                           # first body, or readmitted
             events.append(Event(FORWARD, self._stamp_peer(gid, now), source))
             return ACCEPTED
@@ -271,6 +279,7 @@ class Store:
             if rec.incarnation > stored_inc:              # a new life: liveness taken whole
                 peer.counter, peer.farm_age_s = rec.counter, rec.farm_age_s
                 peer.farm_age_at = peer.seen_at = now
+                peer.held_at, peer.admitted = now, "restart"
             outcome = ACCEPTED
         if rec.incarnation == peer.body.incarnation and rec.counter > peer.counter:
             peer.counter, peer.farm_age_s = rec.counter, rec.farm_age_s
@@ -282,7 +291,7 @@ class Store:
         stamped = self._stamp_peer(gid, now)
         if rec.leaving:                                   # R6.5
             del self._peers[gid]
-            self._forget[gid] = ((peer.body.incarnation, peer.counter), now)
+            self._forget[gid] = ((peer.body.incarnation, peer.counter), now, "left")
         self._move_cursor()
         events.append(Event(FORWARD, stamped, source))
         return ACCEPTED
@@ -320,9 +329,9 @@ class Store:
             gone = [gid for gid, p in self._peers.items() if now - p.seen_at > self.cfg.expire_s]
             for gid in gone:
                 peer = self._peers.pop(gid)
-                self._forget[gid] = ((peer.body.incarnation, peer.counter), now)
+                self._forget[gid] = ((peer.body.incarnation, peer.counter), now, "expired")
                 self._move_cursor()
-            for gid in [g for g, (_, at) in self._forget.items() if now - at > self.cfg.forget_s]:
+            for gid in [g for g, (_, at, _why) in self._forget.items() if now - at > self.cfg.forget_s]:
                 del self._forget[gid]
             if (self.duplicate_id and self._last_foreign_at is not None
                     and now - self._last_foreign_at > self.cfg.forget_s):
@@ -515,8 +524,45 @@ class Store:
         """R5.7, R5.8: only `after` equal to the cursor waits, up to `timeout`."""
         with self._lock:
             if after is not None and after == self.cursor and timeout > 0:
-                self._changed.wait_for(lambda: self.cursor != after, timeout)
+                self.long_polls += 1
+                try:
+                    self._changed.wait_for(lambda: self.cursor != after, timeout)
+                finally:
+                    self.long_polls -= 1
             return self._picture(self._now())
+
+    def mesh_view(self) -> dict:
+        """What /v1/mesh takes from the Store (R5.20, R5.23, R5.24): this
+        grange's own numbers, the record held for each id with agents as a
+        count, and the forget map. Ages are as of this call."""
+        with self._lock:
+            now = self._now()
+            own_age = self._own_farm_age(now)
+            records = {}
+            for gid, p in self._peers.items():
+                age = None if p.farm_age_s is None else p.farm_age_s + (now - p.farm_age_at)
+                records[gid] = {
+                    "incarnation": p.body.incarnation, "rev": p.body.rev, "counter": p.counter,
+                    "seen_age_s": round(now - p.seen_at, 1),
+                    "farm_age_s": None if age is None else round(age, 1),
+                    "farm_stale": p.body.farm_stale, "agents": len(p.body.agents),
+                    "held_for_s": round(now - p.held_at, 1), "admitted": p.admitted,
+                }
+            forgotten = [{
+                "id": gid, "why": why, "removed_age_s": round(now - at, 1),
+                "forget_left_s": round(max(0.0, self.cfg.forget_s - (now - at)), 1),
+                "incarnation": version[0], "counter": version[1],
+            } for gid, (version, at, why) in sorted(self._forget.items())]
+            return {
+                "incarnation": self.incarnation, "rev": self.rev, "counter": self.counter,
+                "cursor": self.cursor, "uptime_s": round(now - self.started_at, 1),
+                "farm": {"last_push_age_s": None if own_age is None else round(own_age, 1),
+                         "pushes": self.pushes, "stale": self.farm_stale, "agents": len(self.agents)},
+                "long_polls": self.long_polls,
+                "duplicate_id": self.duplicate_id, "duplicate_source": self.duplicate_source,
+                "corrections": self.corrections, "overflow_ids": self.overflow,
+                "records": records, "forgotten": forgotten,
+            }
 
     def health(self) -> dict:
         with self._lock:

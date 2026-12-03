@@ -28,6 +28,12 @@ WAIT_MAX_SECONDS = 30.0         # R5.7: long-poll wait default and maximum
 STARTUP_REPAIR_SECONDS = 5.0    # 6.1 step 5
 LEAVE_WAIT_SECONDS = 2.0        # R6.16
 TAILNET_WAIT_SECONDS = 60.0     # 6.1 step 3
+ERROR_TEXT_MAX = 200            # R5.22: a refusal's reason kept in the ledger
+MAX_REFUSALS = 256              # R5.25: pairs of reason and source kept
+TAILNET_FRESH_SECONDS = 2.0     # R5.26: how long a read of the daemon stays current
+TAILNET_READ_SECONDS = 2.0      # R5.26: the status and the counters together
+PING_SECONDS = 2.0              # R5.27: how long a ping may wait for its pong
+MAX_PEER_PARAM = 256            # R5.27: the `peer` query parameter
 TS_SOCKET_PATH = "/var/run/tailscale/tailscaled.sock"   # where compose mounts the sidecar's socket
 
 EX_CONFIG = 78                  # same exit code as the freshness refusal

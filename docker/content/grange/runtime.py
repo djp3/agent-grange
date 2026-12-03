@@ -12,6 +12,7 @@ transport, and the shutdown sequence (plan phase 3).
 from __future__ import annotations
 
 import http.client
+import json
 import socket
 import threading
 import time
@@ -44,32 +45,55 @@ class HttpTransport:
         done(result)
 
     def exchange(self, addr: str, payload: bytes, expect_reply: bool) -> Result:
+        """One request. Besides the outcome, the Result says why a request
+        failed and how many body bytes went each way, for the ledger (R5.22)."""
         host, _, port = addr.rpartition(":")
         deadline = time.monotonic() + self.cfg.exchange_timeout_s
         conn = http.client.HTTPConnection(host, int(port), timeout=self.cfg.connect_timeout_s)
+        sent = 0
         try:
             conn.connect()
             conn.sock.settimeout(max(0.05, deadline - time.monotonic()))
             conn.request("POST", "/v1/gossip", body=payload,
                          headers={"Content-Type": "application/json", "Connection": "close"})
+            sent = len(payload)
             resp = conn.getresponse()
             declared = resp.getheader("Content-Length")
             if declared is not None and declared.isdigit() and int(declared) > MAX_GOSSIP_BYTES:
-                return Result(False, resp.status)
+                return Result(False, resp.status, None, "reply too large", sent, 0)
             data = resp.read(MAX_GOSSIP_BYTES + 1)
             status = resp.status
+        except socket.timeout:
+            return Result(False, None, None, "timeout", sent, 0)
+        except ConnectionRefusedError:
+            return Result(False, None, None, "connection refused", sent, 0)
         except (OSError, http.client.HTTPException, ValueError):
-            return Result(False)
+            return Result(False, None, None, "no answer", sent, 0)
         finally:
             conn.close()
-        if not 200 <= status < 300 or time.monotonic() > deadline:
-            return Result(False, status)
+        got = len(data)
+        if not 200 <= status < 300:
+            return Result(False, status, None, refusal_reason(data, status), sent, got)
+        if time.monotonic() > deadline:
+            return Result(False, status, None, "timeout", sent, got)
         if not expect_reply:
-            return Result(True, status)
-        if len(data) > MAX_GOSSIP_BYTES:
-            return Result(False, status)
+            return Result(True, status, None, "", sent, got)
+        if got > MAX_GOSSIP_BYTES:
+            return Result(False, status, None, "reply too large", sent, got)
         reply = parse_reply(data, self.cfg)
-        return Result(reply is not None, status, reply)
+        if reply is None:
+            return Result(False, status, None, "reply not usable", sent, got)
+        return Result(True, status, reply, "", sent, got)
+
+
+def refusal_reason(data: bytes, status: int) -> str:
+    """The `error` text of a refusal's body, or the status when it has none."""
+    try:
+        obj = json.loads(data)
+    except ValueError:
+        obj = None
+    text = obj.get("error") if isinstance(obj, dict) else None
+    return text if isinstance(text, str) and text else f"HTTP {status}"
 
 
 class Scheduler:

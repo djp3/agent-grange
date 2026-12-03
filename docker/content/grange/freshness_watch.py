@@ -39,6 +39,8 @@ class FreshnessState:
         self.last_summary = f"verified at startup by entrypoint.py; first poll in {recheck_seconds:.0f}s"
         self.polls = 0
         self.unchanged_polls = 0          # consecutive 304s: free, and nothing moved
+        self.verdict = "unknown"          # what the most recent poll found (R5.20)
+        self.tag_commit: "str | None" = None   # the commit the tag last resolved to
         self._listeners: list = []
 
     def subscribe(self, fn) -> None:
@@ -56,6 +58,10 @@ class FreshnessState:
             # UNVERIFIABLE / NO_METADATA: a transient failure must not flip state either way.
             self.last_polled = now_iso()
             self.last_summary = res.summary
+            known = (freshness.Verdict.FRESH, freshness.Verdict.AHEAD, freshness.Verdict.STALE)
+            self.verdict = res.verdict.value if res.verdict in known else "unverifiable"
+            if res.tagged:
+                self.tag_commit = res.tagged
             self.polls += 1
             self.unchanged_polls = 0 if changed else self.unchanged_polls + 1
             now = self.stale is not None
@@ -67,6 +73,12 @@ class FreshnessState:
     def is_stale(self) -> bool:
         with self._lock:
             return self.stale is not None
+
+    def image(self, cfg: "freshness.Config") -> dict:
+        """The `image` block of /v1/mesh."""
+        with self._lock:
+            return {"commit": cfg.built, "tag": cfg.tag, "tag_commit": self.tag_commit,
+                    "verdict": self.verdict}
 
     def snapshot(self):
         with self._lock:

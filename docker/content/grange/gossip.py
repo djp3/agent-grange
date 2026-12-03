@@ -18,6 +18,7 @@ Rules implemented here:
   R6.20  failed marks
   R6.22  resume: bump and repair at once
   R5.16  nothing is sent while the image is stale
+  R5.22  the exchange ledger kept for each discovered address
   6.1    startup: discovery, then up to FANOUT parallel repairs
 """
 from __future__ import annotations
@@ -27,6 +28,7 @@ import random
 import threading
 from typing import Callable, NamedTuple, Optional
 
+from .config import ERROR_TEXT_MAX
 from .model import GossipMessage
 from .state import FORWARD
 
@@ -38,6 +40,40 @@ class Result(NamedTuple):
     ok: bool
     status: Optional[int] = None
     response: Optional[GossipMessage] = None
+    error: str = ""                   # why it failed, for the ledger (R5.22)
+    bytes_out: int = 0                # body bytes sent
+    bytes_in: int = 0                 # body bytes received
+
+
+class Ledger:
+    """What has passed between this grange and one discovered address (R5.22).
+    Times are on the monotonic clock; None means it has not happened."""
+
+    __slots__ = ("last_ok_at", "last_fail_at", "last_status", "last_fail_status", "last_error",
+                 "fails", "sent", "recv", "bytes_out", "bytes_in", "lag")
+
+    def __init__(self):
+        self.last_ok_at: Optional[float] = None
+        self.last_fail_at: Optional[float] = None
+        self.last_status: Optional[int] = None
+        self.last_fail_status: Optional[int] = None
+        self.last_error = ""
+        self.fails = 0
+        self.sent = {"push": 0, "repair": 0, "probe": 0}
+        self.recv = {"push": 0, "repair": 0}
+        self.bytes_out = 0
+        self.bytes_in = 0
+        self.lag: Optional[int] = None
+
+    def view(self, now: float) -> dict:
+        def age(at):
+            return None if at is None else round(max(0.0, now - at), 1)
+        return {"last_ok_age_s": age(self.last_ok_at), "last_status": self.last_status,
+                "fails": self.fails, "last_fail_age_s": age(self.last_fail_at),
+                "last_fail_status": self.last_fail_status, "last_error": self.last_error,
+                "sent": dict(self.sent), "recv": dict(self.recv),
+                "bytes_out": self.bytes_out, "bytes_in": self.bytes_in, "lag": self.lag}
+
 
 
 def hash_rank(own_id: str, addr: str) -> bytes:
@@ -80,6 +116,8 @@ class Core:
 
         self.discovered: dict = {}          # address -> online hint
         self.discovery_answered = False
+        self.discovery_at: Optional[float] = None   # the last refresh that was answered
+        self.ledger: dict = {}              # address -> Ledger, while it is discovered (R5.22)
         self.binding: dict = {}             # address -> grange id (R6.19)
         self.failed: set = set()            # R6.20
         self._live_key: Optional[tuple] = None
@@ -138,6 +176,33 @@ class Core:
         pool = [a for a in live if a not in nbrs] or live
         return self.rng.choice(pool)
 
+    def mesh_view(self) -> dict:
+        """What /v1/mesh takes from the core (R5.20 to R5.22): this grange's
+        address and totals, and one entry per discovered address in byte order,
+        with its binding, hint, mark, role, and ledger."""
+        with self._lock:
+            now = self.clock.monotonic()
+            nbrs = self.neighbours()
+            live = set(self._live())
+            names = getattr(self.discovery, "hostnames", None)
+            names = names if isinstance(names, dict) else {}
+            peers = []
+            for addr in sorted(self.discovered):
+                if nbrs and addr == nbrs[0]:
+                    role = "successor"
+                elif addr in nbrs:
+                    role = "neighbour"
+                else:
+                    role = "pool" if addr in live else "outside"
+                entry = {"address": addr, "id": self.binding.get(addr), "hostname": names.get(addr) or "",
+                         "hint": self.discovered[addr], "failed": addr in self.failed, "role": role}
+                entry.update((self.ledger.get(addr) or Ledger()).view(now))
+                peers.append(entry)
+            age = None if self.discovery_at is None else round(max(0.0, now - self.discovery_at), 1)
+            return {"address": self.own, "sent": dict(self.sent), "outstanding": self.outstanding,
+                    "neighbours": nbrs, "discovered": len(self.discovered), "live": len(live),
+                    "discovery_age_s": age, "peers": peers}
+
     # ---------------------------------------------------------------- discovery
 
     def refresh_discovery(self) -> None:
@@ -149,6 +214,11 @@ class Core:
         with self._lock:
             self.discovered = {a: bool(online) for a, online in peers.items() if a != self.own}
             self.discovery_answered = True
+            self.discovery_at = self.clock.monotonic()
+            for a in [a for a in self.ledger if a not in self.discovered]:
+                del self.ledger[a]                    # R5.22: discarded with the address
+            for a in self.discovered:
+                self.ledger.setdefault(a, Ledger())
             for a, online in self.discovered.items():
                 if online:
                     self.failed.discard(a)            # R6.20: the next refresh reporting it online
@@ -190,15 +260,40 @@ class Core:
             return name[len("grange-"):]
         return None
 
-    def on_incoming(self, addr: Optional[str], sender: str) -> None:
-        """An accepted request from `addr`: clears its mark, binds it (R6.19, R6.20)."""
+    def on_incoming(self, addr: Optional[str], sender: str, kind: Optional[str] = None,
+                    status: Optional[int] = None, bytes_in: int = 0, bytes_out: int = 0,
+                    lag: Optional[int] = None) -> None:
+        """An accepted request from `addr`: clears its mark, binds it (R6.19,
+        R6.20), and is entered in its ledger (R5.22). `lag` is the number of
+        bodies a repair's answer carried."""
         if addr is None:
             return
         with self._lock:
             self.failed.discard(addr)
             self._bind(addr, sender)
+            led = self.ledger.get(addr)
+            if led is not None:
+                led.last_ok_at = self.clock.monotonic()
+                if status is not None:
+                    led.last_status = status
+                if kind in led.recv:
+                    led.recv[kind] += 1
+                led.bytes_in += bytes_in
+                led.bytes_out += bytes_out
+                if lag is not None:
+                    led.lag = lag
         if self.stats is not None:
             self.stats.gossip_ok()
+
+    def on_refused(self, addr: Optional[str], status: int, bytes_in: int = 0, bytes_out: int = 0) -> None:
+        """A request from a discovered address that this grange refused: it is
+        the most recent request between the two (R5.22), and nothing more."""
+        with self._lock:
+            led = self.ledger.get(addr) if addr is not None else None
+            if led is not None:
+                led.last_status = status
+                led.bytes_in += bytes_in
+                led.bytes_out += bytes_out
 
     # ------------------------------------------------------------------ sending
 
@@ -209,6 +304,9 @@ class Core:
         with self._lock:
             self.outstanding += 1
             self.sent[kind] += 1
+            led = self.ledger.get(addr)
+            if led is not None:
+                led.sent[kind] += 1
 
         def done(result: Result) -> None:
             try:
@@ -223,6 +321,20 @@ class Core:
 
     def _on_result(self, addr: str, kind: str, request: GossipMessage, result: Result) -> None:
         with self._lock:
+            led = self.ledger.get(addr)
+            if led is not None:
+                now = self.clock.monotonic()
+                led.last_status = result.status
+                led.bytes_out += result.bytes_out
+                led.bytes_in += result.bytes_in
+                if result.ok:
+                    led.last_ok_at = now
+                else:
+                    led.fails += 1
+                    led.last_fail_at = now
+                    led.last_fail_status = result.status
+                    reason = result.error or ("timeout" if result.status is None else f"HTTP {result.status}")
+                    led.last_error = reason[:ERROR_TEXT_MAX]
             if not result.ok:
                 self.failed.add(addr)                 # R6.20
                 return
@@ -233,6 +345,10 @@ class Core:
             self.stats.gossip_ok()
         if kind != "push" and result.response is not None:
             followup = self.store.take_repair_response(result.response, source=addr)
+            with self._lock:
+                led = self.ledger.get(addr)
+                if led is not None:
+                    led.lag = len(followup)           # what the other side lacked or held older
             if followup and self._can_send() and not self.leaving:
                 self.push(addr, followup)
 
