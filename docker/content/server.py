@@ -38,6 +38,7 @@ from grange.httpbase import Server
 from grange.netaddr import default_route_address, in_networks, local_api_addresses, local_networks
 from grange.state import Store
 from grange.stats import Stats
+from grange.tailnet import NoSidecar, Relay
 from grange.ticker import Ticker
 
 
@@ -88,9 +89,12 @@ def main() -> None:
         discovery = StaticDiscovery(cfg.peers)
         resolve = runtime.Resolver()
         identity = None                          # R5.13 is not run in plain mode (R6.9)
+        sidecar = NoSidecar()
     else:
         # 3. tailnet mode: the sidecar's address, or refuse after 60 s
-        discovery = TailscaleDiscovery(LocalAPI(TS_SOCKET_PATH), cfg.ts_tag, cfg.gossip_port)
+        # Every call to the sidecar's daemon goes through the relay (R9.14, R5.26).
+        sidecar = Relay(LocalAPI(TS_SOCKET_PATH), cfg.ts_tag, cfg.gossip_port, clock)
+        discovery = TailscaleDiscovery(sidecar, cfg.ts_tag, cfg.gossip_port)
         gossip_addr = wait_for_tailnet(discovery, TAILNET_WAIT_SECONDS, log)
         if gossip_addr is None:
             refuse(f"the Tailscale sidecar reported no tailnet IPv4 address within "

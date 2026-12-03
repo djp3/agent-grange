@@ -8,6 +8,10 @@ the phase 5 spike confirmed against tailscale v1.104.7 (docs/headscale.md):
   GET /localapi/v0/status            Self and Peer, each with HostName,
                                      TailscaleIPs, Online, Tags
   GET /localapi/v0/whois?addr=IP     Node.Tags of the device at that address
+  GET /localapi/v0/usermetrics       Prometheus text: bytes by path, the home
+                                     relay's region id (R5.26)
+  POST /localapi/v0/ping?ip=IP&type=disco   one ping; LatencySeconds, and
+                                     Endpoint or DERPRegionID/Code (R5.27)
 
 over the daemon's Unix socket, with Host "local-tailscaled.sock" and no Origin
 or Referer header (the daemon answers 403 otherwise). Read access is enough,
@@ -52,6 +56,10 @@ class LocalAPIError(OSError):
     pass
 
 
+class LocalAPITimeout(LocalAPIError):
+    """The daemon was reached and gave no answer in the time allowed."""
+
+
 class _UnixConnection(http.client.HTTPConnection):
     def __init__(self, path: str, timeout: float):
         super().__init__(LOCALAPI_HOST, timeout=timeout)
@@ -75,30 +83,60 @@ class LocalAPI:
         self.socket_path = socket_path
         self.timeout = timeout
 
-    def get(self, path: str):
-        conn = _UnixConnection(self.socket_path, self.timeout)
+    def request(self, method: str, path: str, timeout: Optional[float] = None) -> tuple:
+        """(status, body bytes). `LocalAPITimeout` when the daemon was reached
+        and did not answer in time; `LocalAPIError` for anything else."""
+        conn = _UnixConnection(self.socket_path, self.timeout if timeout is None else max(0.05, timeout))
         try:
-            conn.request("GET", path, headers={"Accept": "application/json"})
+            conn.request(method, path, headers={"Accept": "application/json"})
             resp = conn.getresponse()
             body = resp.read(4 << 20)
-        except OSError as e:
+        except socket.timeout:
+            raise LocalAPITimeout(f"tailscaled LocalAPI {path}: no answer in time") from None
+        except (OSError, http.client.HTTPException) as e:
             raise LocalAPIError(f"tailscaled LocalAPI {path}: {e}") from None
         finally:
             conn.close()
-        if resp.status == 404:
+        return resp.status, body
+
+    def get(self, path: str, timeout: Optional[float] = None):
+        status, body = self.request("GET", path, timeout)
+        if status == 404:
             return None
-        if resp.status != 200:
-            raise LocalAPIError(f"tailscaled LocalAPI {path}: HTTP {resp.status} {body[:80]!r}")
+        if status != 200:
+            raise LocalAPIError(f"tailscaled LocalAPI {path}: HTTP {status} {body[:80]!r}")
         try:
             return json.loads(body)
         except ValueError:
             raise LocalAPIError(f"tailscaled LocalAPI {path}: not JSON") from None
 
-    def status(self) -> dict:
-        return self.get("/localapi/v0/status") or {}
+    def status(self, timeout: Optional[float] = None) -> dict:
+        return self.get("/localapi/v0/status", timeout) or {}
 
     def whois(self, ip: str) -> Optional[dict]:
         return self.get(f"/localapi/v0/whois?addr={quote(ip)}")
+
+    def usermetrics(self, timeout: Optional[float] = None) -> str:
+        """The daemon's user metrics, Prometheus text (read access is enough)."""
+        status, body = self.request("GET", "/localapi/v0/usermetrics", timeout)
+        if status != 200:
+            raise LocalAPIError(f"tailscaled LocalAPI /localapi/v0/usermetrics: HTTP {status}")
+        return body.decode("utf-8", "replace")
+
+    def ping(self, ip: str, timeout: float) -> dict:
+        """One disco ping, which a read-only caller may ask for. The daemon
+        does not bound the wait for a pong itself, so the caller's timeout does."""
+        path = f"/localapi/v0/ping?ip={quote(ip)}&type=disco"
+        status, body = self.request("POST", path, timeout)
+        if status != 200:
+            raise LocalAPIError(f"tailscaled LocalAPI /localapi/v0/ping: HTTP {status} {body[:80]!r}")
+        try:
+            answer = json.loads(body)
+        except ValueError:
+            answer = None
+        if not isinstance(answer, dict):
+            raise LocalAPIError("tailscaled LocalAPI /localapi/v0/ping: not JSON")
+        return answer
 
 
 def _ipv4(ips) -> Optional[str]:
