@@ -110,6 +110,22 @@ than the current cursor answers at once, which covers a grange restart.
   published, and nothing but the grange reaches into the sidecar (R9.14): a
   program that wants to know what the sidecar reports reads `/v1/tailnet`.
 
+## What the containers may do
+
+All three containers run with a read-only root filesystem, cannot gain
+privileges, and have every capability dropped, except that the sidecar keeps
+the two a Tailscale client needs, `NET_ADMIN` and `NET_RAW` (R8.10, R8.12).
+The sidecar still runs as root with the tun device, because the grange lives
+in the network interface it creates. It may write only to its two volumes and
+to `/tmp` and `/run`, which are kept in memory and start empty, and it is
+limited to 512 MiB of memory and 256 processes. Its image is named by version
+and by digest, so what runs is what was tested; a new client version changes
+both in `docker-compose.yml` and in `compose.headscale.yml`, in one commit
+(R8.11).
+
+This limits what a misbehaving sidecar can do. It does not stop someone who
+controls Docker on the machine (R8.13).
+
 ## Configuration
 
 Everything is in `.env`, documented key by key in `.env.example`. An empty

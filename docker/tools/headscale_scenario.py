@@ -23,6 +23,13 @@ and, for the views of requirements section 5.5 (R10.6):
   a ping between two sidecars        POST /v1/tailnet/ping is answered with a round trip
   the untagged device in refusals    its refused request is listed with a null address
 
+and, for hardening (R10.7), which every check above runs under:
+
+  hardened, seen from inside         in a running sidecar no file can be created on the
+                                     root filesystem, the capabilities are NET_ADMIN and
+                                     NET_RAW and no others, and nothing can gain
+                                     privilege; a grange has no capability at all
+
 This driver asks the lab's own sidecars for their addresses with `docker exec`.
 That is the one place this repository runs a command inside a sidecar, in
 containers it created for the test (R9.14).
@@ -149,6 +156,18 @@ def main() -> int:
                status == 200 and pong.get("ok") is True and isinstance(pong.get("latency_ms"), (int, float))
                and pong.get("path") in ("direct", "derp", "peer_relay") and pong.get("address") == f"{ips['b']}:7789",
                f"{status}: {pong}")
+
+        # hardening, seen from inside a running sidecar and a running grange (R10.7)
+        look = "touch {} 2>&1; grep -E '^(CapEff|NoNewPrivs)' /proc/1/status"
+        side = run(["docker", "exec", container("ts-a"), "sh", "-c", look.format("/usr/local/bin/probe")],
+                   check=False).stdout
+        gr = run(["docker", "exec", container("grange-a"), "sh", "-c", look.format("/app/probe")],
+                 check=False).stdout
+        net_admin_and_raw = "CapEff:\t0000000000003000"          # bits 12 and 13
+        ok = ("Read-only file system" in side and net_admin_and_raw in side and "NoNewPrivs:\t1" in side
+              and "Read-only file system" in gr and "CapEff:\t0000000000000000" in gr and "NoNewPrivs:\t1" in gr)
+        record("hardened, seen from inside", ok,
+               f"sidecar: {' | '.join(side.split(chr(10)))[:200]}; grange: {' | '.join(gr.split(chr(10)))[:200]}")
 
         # untagged device with the ACL in place
         blocked = {g: probe_from("ts-x", ip) for g, ip in ips.items()}

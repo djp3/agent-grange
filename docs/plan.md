@@ -28,7 +28,7 @@ views of requirements section 5.5.
 | 7 | README, CI, final check of `.env.example` | S | 6 |
 | 8 | team headscale, two-machine smoke test, farm and frolic handoff, move the tag | S | 7, team server |
 | 9 | views for grange-viz: `/v1/mesh`, `/v1/tailnet`, `/v1/tailnet/ping`; only the grange reaches the sidecar | L | 8 |
-| 10 | the sidecar's container hardened, on its own branch | S | 9, Don's approval of R8.10 to R8.14 |
+| 10 | the sidecar's container hardened, on its own branch | S | 9 |
 
 S is a sitting, M a day, L two to three days, as rough relative sizes.
 
@@ -613,8 +613,8 @@ On the branch `sidecar-hardening`, started on 2026-12-03 from the end of
 phase 9's steps 1 to 5. It builds requirements R8.10 to R8.14 and R10.7. It
 reaches `develop` by fast-forward, on Don's word, once its checks pass.
 
-1. The requirement text, for Don's approval. No compose file changes before
-   that.
+1. The requirement text. Don approved it on 2026-12-03; no compose file
+   changed before that.
 2. `docker-compose.yml`: the settings of R8.10 on `tailscale`, the image by
    version and digest (R8.11), and the settings of R8.12 on `grange` and
    `check`.

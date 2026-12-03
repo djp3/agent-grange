@@ -1513,8 +1513,8 @@ grange port. What farm reports is farm's concern (R5.4).
 | 38 | reading the sidecar for grange-viz (2026-12-03) | when asked, with a read reused for 2 seconds; a ping only when one is requested | a reader on a 5-second timer in every grange; grange pinging each peer in turn |
 | 39 | access to the sidecar (Don, 2026-12-03) | only the grange reaches it; a rule on what this repository ships (R9.14), checked by a test | no rule |
 | 40 | hardening the sidecar's container (Don, 2026-12-03) | done as a separate branch built on the work of section 5.5, with its own requirement text | part of the same change; not done |
-| 41 | what hardening the sidecar includes (draft, 2026-12-03) | read-only root filesystem, `no-new-privileges`, only `NET_ADMIN` and `NET_RAW`, limits of 512 MiB and 256 processes, the image pinned by digest; still root with the tun device | userspace networking, so the client needs no root: the grange could not then share its interface; an image of our own without a shell: the stock image's start-up uses its own tools; `NET_ADMIN` alone: the client's firewall rules need `NET_RAW` too |
-| 42 | the other two containers (draft, 2026-12-03) | `grange` and `check` get the read-only filesystem, `no-new-privileges`, and no capabilities; no limits yet | leave them as they are; limits as well, which waits until the grange's memory use is understood |
+| 41 | what hardening the sidecar includes (Don, 2026-12-03) | read-only root filesystem, `no-new-privileges`, only `NET_ADMIN` and `NET_RAW`, limits of 512 MiB and 256 processes, the image pinned by digest; still root with the tun device | userspace networking, so the client needs no root: the grange could not then share its interface; an image of our own without a shell: the stock image's start-up uses its own tools; `NET_ADMIN` alone: the client's firewall rules need `NET_RAW` too |
+| 42 | the other two containers (Don, 2026-12-03) | `grange` and `check` get the read-only filesystem, `no-new-privileges`, and no capabilities; no limits yet | leave them as they are; limits as well, which waits until the grange's memory use is understood |
 
 ## 12. Open items
 
@@ -1526,8 +1526,8 @@ grange port. What farm reports is farm's concern (R5.4).
 - The exact local API paths and headers of the Tailscale daemon used for
   discovery and whois, settled by the phase 5 spike against the pinned client
   version.
-- Don's approval of R8.10 to R8.14 and R10.7, drafted on the branch
-  `sidecar-hardening`. No compose file is changed before it.
+- The check by hand of the hardened pair on Docker Desktop for Mac, with one
+  sleep and wake (R10.7), on Don's machine before the tag moves.
 - The grange's memory use. The grange running on Don's machine held about
   400 MiB after nine days, far more than its state needs. Until that is
   understood the grange gets no memory limit (decision 42).
@@ -1664,12 +1664,12 @@ grange port. What farm reports is farm's concern (R5.4).
   the remembered pair is exceeded by a greater incarnation whatever its
   counter, or by the same incarnation with a greater counter, so that it
   cannot be read as "both numbers greater".
-- **2026-12-03, hardening (draft, not yet approved).** On the branch
-  `sidecar-hardening`, built on the views. New R8.10 to R8.14 and R10.7:
-  the sidecar's container gets a read-only root filesystem, no gain of
+- **2026-12-03, hardening.** Approved by Don the day it was drafted. On the
+  branch `sidecar-hardening`, built on the views. New R8.10 to R8.14 and
+  R10.7: the sidecar's container gets a read-only root filesystem, no gain of
   privilege, two capabilities, limits on memory and processes, and an image
-  pinned by digest; the grange and check containers get the first three.
-  R8.1 refers to them. Decisions 41 and 42. A trial on Docker Desktop for
-  Mac showed the client starts with all of these together, given scratch
+  pinned by digest; the grange and check containers get the first three. R8.1
+  refers to them. Decisions 41 and 42. A trial on Docker Desktop for Mac
+  showed the client starts with all of these together, given scratch
   directories at `/tmp` and `/run`, and that it needs `NET_RAW` beside
   `NET_ADMIN`; the trial did not log the client in.
