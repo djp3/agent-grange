@@ -728,9 +728,9 @@ shown; commit ids are shortened here.
     recent traffic counters it has read from the daemon. A request is
     answered at once from what grange holds when grange's last try at
     reading the daemon for this route ended less than 2 seconds ago, whether
-    or not that try was answered. Otherwise grange first reads the status and then the
-    counters, giving the two together at most 2 seconds, and leaving the
-    counters out when the status is not answered. One read runs at a time;
+    or not that try was answered. Otherwise grange first reads the status
+    and then the counters, giving the two together at most 2 seconds, and
+    leaving the counters out when the status is not answered. One read runs at a time;
     requests that arrive during it wait for it and share its result. So no
     request waits longer than 2 seconds, and a daemon that has stopped
     answering is tried at most once every 2 seconds, not once for every
@@ -1293,7 +1293,8 @@ grange port. What farm reports is farm's concern (R5.4).
   The one place that does is the driver of the headscale test (R10.3), which
   asks the sidecars of its own lab for their addresses, in containers it
   created for the test. The compose file publishes one port, the local
-  API's, and mounts the socket's volume in the sidecar and the grange only. A program on the machine that wants to know
+  API's, and mounts the socket's volume in the sidecar and the grange
+  only. A program on the machine that wants to know
   what the sidecar reports reads `/v1/tailnet`. This rule covers what this
   repository ships. It cannot bind someone who controls Docker on the
   machine: they can run commands in any container, and nothing in a compose
