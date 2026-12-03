@@ -151,7 +151,8 @@ docker-compose.yml     the tailscale sidecar and the grange in its namespace (R8
 compose.plain.yml      five granges on a plain Docker network, for make test-plain
 compose.headscale.yml  a local headscale and sidecars, for make test-headscale
 headscale/             that local headscale's config and test policies
-Dockerfile             python:3.12-slim, nothing installed, runs as uid 10001
+Dockerfile             python:3.12-slim, nothing installed, Python files compiled at build
+                       (R8.15), runs as uid 10001
 .env.example           every key, one line each
 content/entrypoint.py  launch-time freshness check: start or refuse (exit 78)
 content/freshness.py   the tag comparison, shared by the entrypoint and the server

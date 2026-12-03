@@ -5,8 +5,19 @@ FROM python:3.12-slim
 # installed: the image stays the standard library only (R8.2).
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin grange
 
+# Compile once, here, and never at run time (R8.15). The base image ships the
+# standard library without its compiled files, and the grange's user cannot
+# write them. Left so, every Python start recompiles each module it imports
+# and fails to save the result under a new temporary name, and the kernel
+# keeps an entry for every one of those names. The healthcheck is a Python
+# start every 2 seconds: in ten days it had filled about 400 MiB of kernel
+# cache charged to the container, and recompiled 118 modules each time.
+RUN python3 -m compileall -q /usr/local/lib/python3.12
+ENV PYTHONDONTWRITEBYTECODE=1
+
 WORKDIR /app
 COPY content/ ./
+RUN python3 -m compileall -q /app
 
 # Git metadata captured by the Makefile at build time (see entrypoint.py).
 # Declared after COPY so changing the commit does not invalidate the code layer.
