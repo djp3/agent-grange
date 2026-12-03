@@ -730,14 +730,13 @@ shown; commit ids are shortened here.
     reading the daemon for this route ended less than 2 seconds ago, whether
     or not that try was answered. Otherwise grange first reads the status
     and then the counters, giving the two together at most 2 seconds, and
-    leaving the counters out when the status is not answered. One read runs at a time;
-    requests that arrive during it wait for it and share its result. So no
-    request waits longer than 2 seconds, and a daemon that has stopped
-    answering is tried at most once every 2 seconds, not once for every
-    request.
-    The status that discovery reads (R6.8) is kept too, so it counts as the
-    most recent. Ages in the answer include the age of what it was built
-    from.
+    leaving the counters out when the status is not answered. One read runs
+    at a time; requests that arrive during it wait for it and share its
+    result. So no request waits longer than 2 seconds, and a daemon that has
+    stopped answering is tried at most once every 2 seconds, not once for
+    every request. The status that discovery reads (R6.8) is kept too, so it
+    counts as the most recent. Ages in the answer include the age of what it
+    was built from.
   - `reachable` is true when the daemon answered grange's most recent call
     to it, whatever the call was for: discovery, the identity check of
     R5.13, this route, or a ping. A ping that brings no pong is not an
