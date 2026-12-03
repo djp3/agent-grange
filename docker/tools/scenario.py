@@ -17,6 +17,17 @@ later, standard library only (R8.8). Run it with `make test-plain`.
   pause past EXPIRE_SECONDS        removed, then readmitted within 5 s of unpause
   stale image                      gossip answers 503 and the grange ages out
   change with FANOUT=2             visible on all five boards within 5 s
+
+and, for the views of requirements section 5.5 (R10.6, R9.14):
+
+  only the grange reaches the      the compose file publishes one port and mounts the
+  sidecar                          socket's volume in the sidecar and the grange only
+  each grange's mesh               /v1/mesh lists the other four with their roles and
+                                   rising counts; in plain mode /v1/tailnet says there is
+                                   no sidecar and a ping answers 502
+  a grange in another group        its refused request shows in /v1/mesh refusals
+  kill one grange                  it is in the others' forgotten list as expired
+  clean stop                       it is in the others' forgotten list as left
 """
 from __future__ import annotations
 
@@ -109,6 +120,17 @@ def others(service: str):
     return [s for s in PORTS if s != service]
 
 
+def mesh(service: str) -> dict:
+    """GET /v1/mesh, or {} if the grange is not answering."""
+    status, body = http_json(f"http://127.0.0.1:{PORTS[service]}/v1/mesh", timeout=2)
+    return body if status == 200 and body else {}
+
+
+def forgotten_as(service: str, on: str = "grange-a"):
+    """Why `on` says it forgot `service`, or None."""
+    return {f["id"]: f["why"] for f in mesh(on).get("forgotten", [])}.get(service)
+
+
 def visible_everywhere(service: str, state: str, among=None) -> bool:
     for s in (among or others(service)):
         b = board(s)
@@ -160,6 +182,59 @@ def serving(service: str) -> bool:
 
 # ------------------------------------------------------------------- scenarios
 
+def compose_scenario() -> None:
+    """R9.14, against the compose file a deployment uses: one published port,
+    the local API's on loopback, and the socket's volume in two services."""
+    res = run(["docker", "compose", "-f", str(HERE / "docker-compose.yml"), "config", "--format", "json"],
+              env={"GRANGE_ID": "check"}, check=False)
+    if res.returncode != 0:
+        return record("only the grange reaches the sidecar", False, f"compose config failed: {res.stderr.strip()[-200:]}")
+    services = json.loads(res.stdout).get("services", {})
+    ports = [(name, p.get("host_ip"), p.get("target")) for name, s in services.items() for p in s.get("ports") or []]
+    socket_users = sorted(name for name, s in services.items()
+                          if any(v.get("source") == "tailscale-socket" for v in s.get("volumes") or []))
+    host_paths = [(name, v.get("source")) for name, s in services.items()
+                  for v in s.get("volumes") or [] if v.get("type") == "bind"]
+    ok = ports == [("tailscale", "127.0.0.1", 8080)] and socket_users == ["grange", "tailscale"] and not host_paths
+    record("only the grange reaches the sidecar", ok,
+           f"published {ports}; socket volume in {socket_users}; host paths mounted {host_paths}")
+
+
+def views_scenario() -> None:
+    """Every grange is every other's neighbour here: FANOUT is 5 and there are four others."""
+    def whole(service: str) -> bool:
+        peers = mesh(service).get("peers", [])
+        return ({p["id"] for p in peers} == set(others(service))
+                and sorted(p["role"] for p in peers) == ["neighbour"] * 3 + ["successor"]
+                and all(p["record"] is not None and p["last_ok_age_s"] is not None for p in peers))
+    t = wait_for(lambda: all(whole(s) for s in PORTS), 40, step=0.5)
+
+    def totals():
+        return {s: sum(mesh(s).get("gossip", {}).get("sent", {}).values()) for s in PORTS}
+    before = totals()
+    time.sleep(7)                                       # two repair rounds
+    after = totals()
+    rising = all(after[s] > before[s] for s in PORTS)
+    status, tailnet = http_json(f"http://127.0.0.1:{PORTS['grange-a']}/v1/tailnet")
+    no_sidecar = status == 200 and tailnet["state"] == "unknown" and not tailnet["reachable"] and not tailnet["devices"]
+    ping = http_json(f"http://127.0.0.1:{PORTS['grange-a']}/v1/tailnet/ping?peer=grange-b", "POST")[0]
+    record("each grange's mesh", t is not None and rising and no_sidecar and ping == 502,
+           f"four bound peers with records on all five after {'never' if t is None else f'{t:.1f}s'}; "
+           f"requests sent in 7s: {[after[s] - before[s] for s in PORTS]}; "
+           f"/v1/tailnet in plain mode: {tailnet and tailnet.get('state')}; ping: {ping}")
+
+
+def other_group_scenario() -> None:
+    before = mesh("grange-a").get("rejected", {}).get("group", 0)
+    answered = gossip_status_from("grange-b", "grange-a", group="another-team")
+    m = mesh("grange-a")
+    rows = [r for r in m.get("refusals", []) if r["kind"] == "group"]
+    ok = (answered == 409 and m.get("rejected", {}).get("group", 0) == before + 1 and len(rows) == 1
+          and rows[0]["status"] == 409 and rows[0]["address"] == "grange-b:7789")
+    record("a grange in another group", ok,
+           f"answered {answered}; rejected.group {before} -> {m.get('rejected', {}).get('group')}; refusals {rows}")
+
+
 def change_scenario(name: str, service: str = "grange-a") -> None:
     farm = FARMS[service]
     new = "waiting" if farm.agents[0][1] != "waiting" else "busy"
@@ -188,8 +263,10 @@ def kill_scenario() -> None:
     docker("kill", container(service))
     bound = EXPIRE_SECONDS + 15
     t = wait_for(lambda: gone_everywhere(service), bound + 30, step=0.5)
-    record("kill one grange", t is not None and t <= bound,
-           f"gone from all boards after {'never' if t is None else f'{t:.1f}s'} (bound {bound}s)")
+    why = forgotten_as(service)
+    record("kill one grange", t is not None and t <= bound and why == "expired",
+           f"gone from all boards after {'never' if t is None else f'{t:.1f}s'} (bound {bound}s); "
+           f"forgotten on grange-a as {why}")
     docker("start", container(service))
     FARMS[service].resume()
     wait_for(lambda: all(service in (board(s) or {}) for s in others(service)), 60)
@@ -234,9 +311,10 @@ def clean_stop_scenario() -> None:
     stopped = time.monotonic() - started
     t = wait_for(lambda: gone_everywhere(service), 10, step=0.05)
     total = None if t is None else stopped + t
-    record("clean stop", total is not None and total <= 3,
+    why = forgotten_as(service)
+    record("clean stop", total is not None and total <= 3 and why == "left",
            f"gone from all boards {'never' if total is None else f'{total:.2f}s'} after SIGTERM "
-           f"(bound 3s; docker stop took {stopped:.2f}s)")
+           f"(bound 3s; docker stop took {stopped:.2f}s); forgotten on grange-a as {why}")
     docker("start", container(service))
     wait_for(lambda: all(service in (board(s) or {}) for s in others(service)), 60)
 
@@ -254,9 +332,9 @@ def pause_scenario() -> None:
            f"{'never' if t is None else f'{t:.2f}s'} after unpause (bound 5s)")
 
 
-def gossip_status_from(service: str, target: str) -> int:
+def gossip_status_from(service: str, target: str, group: str = "default") -> int:
     probe = ("import json,urllib.request,urllib.error\n"
-             "b=json.dumps({'proto':1,'group':'default','from':'probe','digest':{},'records':[]}).encode()\n"
+             f"b=json.dumps({{'proto':1,'group':'{group}','from':'probe','digest':{{}},'records':[]}}).encode()\n"
              f"r=urllib.request.Request('http://{target}:7789/v1/gossip',data=b,method='POST')\n"
              "try:\n  print(urllib.request.urlopen(r,timeout=3).status)\n"
              "except urllib.error.HTTPError as e:\n  print(e.code)\n"
@@ -284,8 +362,11 @@ def stale_scenario() -> None:
 
 def main() -> int:
     try:
+        compose_scenario()
         up()
         change_scenario("change on one grange")
+        views_scenario()
+        other_group_scenario()
         farm_silent_scenario()
         kill_scenario()
         restart_scenario()

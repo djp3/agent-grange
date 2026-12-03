@@ -580,8 +580,10 @@ approved.
    of every answer against the field tables, the replay of the examples in
    5.5, and the routes listed in `docker/README.md`.
 5. The scenarios of R10.6 in `tools/scenario.py` and
-   `tools/headscale_scenario.py`, the compose check of R9.14 in
-   `test_layout.py`, and `make test-sim` with unchanged figures.
+   `tools/headscale_scenario.py`, the compose check of R9.14 in the first of
+   them, where the compose file can be read (the unit tests run inside the
+   image, which does not hold it), and `make test-sim` with unchanged
+   figures.
 6. Rollout, each push and the tag on Don's word:
    - `develop` is pushed and the four CI jobs pass; `main` is fast-forwarded
      and pushed.
