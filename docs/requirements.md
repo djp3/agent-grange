@@ -4,15 +4,19 @@ Status: approved by Don Patterson on 2026-12-03.
 
 ## 1. Purpose
 
-agent-grange ("grange") is the communication plane.
-Initially it serves three existing programs:
+agent-grange ("grange") is the communication plane. Initially it serves
+three existing programs:
 
-- **agent-farm** ("farm") runs on each developer's machine and watches that machine's Claude Code sessions.
-- **agent-frolic** ("frolic") is a board of open GitHub pull requests. It wants to show which agents are working on which pull request, under which human.
-- **agent-grange-viz** ("grange-viz") a dashboard/visualization of the grange status.
+- **agent-farm** ("farm") runs on each developer's machine and watches that
+  machine's Claude Code sessions.
+- **agent-frolic** ("frolic") is a board of open GitHub pull requests. It wants
+  to show which agents are working on which pull request, under which human.
+- **agent-grange-viz** ("grange-viz") is a dashboard/visualization of the
+  grange status.
 
-It is evolving to support: 
-- **agent-hq** ("HQ") a game-style, team visualization
+It is evolving to support:
+
+- **agent-hq** ("HQ"), a game-style, team visualization.
 
 Grange carries each machine's agent status to every teammate's board. It holds
 no history, makes no decisions about pull requests, and stores nothing on disk.
@@ -54,6 +58,7 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
  ┌───────────────────────────────────────┐         ┌────────────────────────────┐
  │ agent-farm ──push──▶ 127.0.0.1:7788   │         │                            │
  │ agent-frolic ◀─long-poll─┐            │         │                            │
+ │ agent-grange-viz ◀─reads─┤            │         │                            │
  │                          │            │         │                            │
  │  docker compose project  ▼            │         │  docker compose project    │
  │  ┌─────────────┐  ┌──────────────┐    │ tailnet │  ┌─────────┐ ┌─────────┐   │
@@ -72,8 +77,8 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
   Tailscale client sidecar and the grange itself. The grange container shares
   the sidecar's network namespace. A one-shot configuration check runs before
   either starts (R8.1).
-- **R3.3** Farm, frolic, and grange-viz reach grange only on localhost, on a fixed port that
-  compose publishes to `127.0.0.1` and that is set in `.env`.
+- **R3.3** Farm, frolic, and grange-viz reach grange only on localhost, on a
+  fixed port that compose publishes to `127.0.0.1` and that is set in `.env`.
 - **R3.4** Granges reach each other only over the tailnet, through the sidecar.
   The gossip port is never published to the host and never reachable from the
   LAN.
@@ -91,6 +96,8 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
   in plan phase 0. The new tag is created on GitHub before the default changes,
   because a strict start refuses until its tag exists. No organization name
   appears anywhere in the repo, the documents, or the implementation.
+- **R3.10** Grange-viz reads its local grange: the views of section 5.5. It
+  reaches the sidecar through grange only, never by itself (R9.14).
 
 ## 4. Data model
 
@@ -516,10 +523,10 @@ as the sender holds it at that moment.
 
 ### 5.5 Views of the mesh and the tailnet, localhost
 
-A viewer on the same machine shows how the communication plane itself is
-doing: which granges this one talks to, how each exchange went, and what the
-Tailscale sidecar reports. It reads three routes. Farm and frolic need none
-of them.
+Grange-viz, on the same machine, shows how the communication plane itself
+is doing: which granges this one talks to, how each exchange went, and what
+the Tailscale sidecar reports. It reads three routes. Farm and frolic need
+none of them.
 
 - **R5.19** Rules for all three routes. They are served on the local API
   only, with no authentication (R3.3, R9.9). While the image is stale they
@@ -778,12 +785,12 @@ shown; commit ids are shortened here.
 
 **Examples.** The team of twelve from 6.4: Don is `100.64.0.5`, Alice
 `100.64.0.6`, Frank `100.64.0.9`. Don's grange has been up for 4063.5
-seconds, and Don has the viewer open. The two answers above are what it
+seconds, and Don has grange-viz open. The two answers above are what it
 reads.
 
-1. **What the viewer asks.** Every second or two it reads `/v1/mesh` and
+1. **What grange-viz asks.** Every second or two it reads `/v1/mesh` and
    `/v1/tailnet`, and once a second it asks for one ping, taking the online
-   devices in turn. Each answer is whole by itself. The viewer puts a device
+   devices in turn. Each answer is whole by itself. Grange-viz puts a device
    beside its peer by `address`, which is the same string in both.
 
 2. **A healthy neighbour.** Alice is Don's successor, so every change Don's
@@ -818,31 +825,31 @@ reads.
    `address` is null because `100.64.0.40` is not a discovered address, so
    it appears nowhere in `peers`.
 
-5. **The sidecar is read only when someone asks.** Don opens the viewer at
+5. **The sidecar is read only when someone asks.** Don opens grange-viz at
    09:00:00. Grange has not yet read the daemon for this route; the status
    it holds is 14 seconds old, left by its last discovery refresh. It reads
-   the daemon and answers with `status_age_s` 0.0. The viewer asks again at
+   the daemon and answers with `status_age_s` 0.0. Grange-viz asks again at
    09:00:01: the last read was 1.0 second ago, so grange answers at once
    from what it holds, with `status_age_s` 1.0, and does not read. At
    09:00:02.5 the last read was 2.5 seconds ago, so grange reads again.
    However many requests arrive, the daemon is read at most once every 2
-   seconds. When Don closes the viewer the reads stop, and only
+   seconds. When Don closes grange-viz the reads stop, and only
    discovery's read every 30 seconds remains, as before these routes
    existed.
 
-6. **A ping, and a ping that is not answered.** At 09:00:03 the viewer posts
+6. **A ping, and a ping that is not answered.** At 09:00:03 grange-viz posts
    `/v1/tailnet/ping?peer=alice`. Her pong comes straight back from her
    endpoint in 2.9 milliseconds, and the answer is the one shown above. At
-   09:00:06 the viewer reads `/v1/tailnet`, and Alice's `ping` has `age_s`
+   09:00:06 grange-viz reads `/v1/tailnet`, and Alice's `ping` has `age_s`
    3.0. Ivan's device is listed online, but his laptop has just lost its
-   network. The viewer pings him at 09:00:10.0. No pong comes, and at
+   network. Grange-viz pings him at 09:00:10.0. No pong comes, and at
    09:00:12.0 grange stops waiting and answers 200 with `ok` false. A second
    ping posted at 09:00:11, while that one was still waiting, is answered
    429.
 
 7. **The daemon stops answering.** At 10:00:00 the daemon inside Don's
    sidecar hangs. The container is still up, so the local API still works.
-   The viewer's read at 10:00:01 is the first call the daemon does not
+   Grange-viz's read at 10:00:01 is the first call the daemon does not
    answer: grange waits the 2 seconds a read is allowed and answers at
    10:00:03. From then on it tries the daemon once every 2 seconds, and a
    request in between is answered at once. At 10:00:15 `/v1/tailnet` still
@@ -856,7 +863,7 @@ reads.
 
 8. **The image goes stale.** Don moves the tag. Within about 30 seconds
    every grange built from the older commit answers 503 on all three routes,
-   exactly as on `/health`, and the viewer shows that the image is out of
+   exactly as on `/health`, and grange-viz shows that the image is out of
    date and nothing else. After `make update` the routes answer again. The
    grange is a new process, so its counts and ledgers start from zero.
 
@@ -1136,7 +1143,7 @@ into the image and never committed.
 | key | default | meaning |
 |---|---|---|
 | `GRANGE_ID` | required | this grange's id; also the sidecar's hostname suffix |
-| `GRANGE_PORT` | `7788` | localhost port farm and frolic use |
+| `GRANGE_PORT` | `7788` | localhost port farm, frolic, and grange-viz use |
 | `GRANGE_GOSSIP_PORT` | `7789` | tailnet port for `/v1/gossip` |
 | `GRANGE_GROUP` | `default` | mesh name carried in every record |
 | `TS_AUTHKEY` | required for tailnet mode | reusable tagged pre-auth key from headscale |
@@ -1441,11 +1448,12 @@ grange port. What farm reports is farm's concern (R5.4).
 | 32 | long-poll `wait` (pass 3; confirmed by Don 2026-11-18) | defaults to 30 seconds, its maximum | no default; answer immediately when `wait` is absent |
 | 33 | resume detection, R6.22 (Don, 2026-11-18) | kept; it looks for a jump in the monotonic clock only, and ages follow that clock whatever it does | strike it; also watch the wall clock |
 | 34 | `GRANGE_ID` rule (pass 3; confirmed by Don 2026-11-18) | 1 to 56 characters from lowercase letters, digits, and hyphens, no leading or trailing hyphen | any string, refusing only a missing id |
-| 35 | where a viewer gets its data (Don, 2026-12-03) | everything it shows comes through the grange's local API, and it uses no Docker access | the viewer runs commands in the sidecar through Docker; grange serves only what it alone knows and the viewer reads the sidecar itself |
+| 35 | where grange-viz gets its data (Don, 2026-12-03) | everything it shows comes through the grange's local API, and it uses no Docker access | grange-viz runs commands in the sidecar through Docker; grange serves only what it alone knows and grange-viz reads the sidecar itself |
 | 36 | shape of the views (Don, 2026-12-03) | three routes, split by whose knowledge it is: `/v1/mesh`, `/v1/tailnet`, `/v1/tailnet/ping` | one answer carrying everything |
 | 37 | the views while the image is stale (Don, 2026-12-03) | 503, like every route | the tailnet routes keep answering, since they relay the sidecar only |
-| 38 | reading the sidecar for a viewer (2026-12-03) | when asked, with a read reused for 2 seconds; a ping only when one is requested | a reader on a 5-second timer in every grange; grange pinging each peer in turn |
-| 39 | access to the sidecar (Don, 2026-12-03) | only the grange reaches it; a rule on what this repository ships (R9.14), checked by a test | no rule; hardening the sidecar's container as well, which is undecided (section 12) |
+| 38 | reading the sidecar for grange-viz (2026-12-03) | when asked, with a read reused for 2 seconds; a ping only when one is requested | a reader on a 5-second timer in every grange; grange pinging each peer in turn |
+| 39 | access to the sidecar (Don, 2026-12-03) | only the grange reaches it; a rule on what this repository ships (R9.14), checked by a test | no rule |
+| 40 | hardening the sidecar's container (Don, 2026-12-03) | done as a separate branch built on the work of section 5.5, with its own requirement text | part of the same change; not done |
 
 ## 12. Open items
 
@@ -1457,11 +1465,9 @@ grange port. What farm reports is farm's concern (R5.4).
 - The exact local API paths and headers of the Tailscale daemon used for
   discovery and whois, settled by the phase 5 spike against the pinned client
   version.
-- Whether the sidecar's container is itself hardened, beyond R9.14. Don
-  asked on 2026-12-03 what that would entail and has not decided. It would
-  be a separate change.
-- Don's approval of section 5.5, R9.14, R9.15, and R10.6. No code for them
-  is written before it.
+- The requirement text for hardening the sidecar's container (decision 40).
+  It is written and put to Don when that branch starts, after the views of
+  section 5.5 are built.
 
 ## 13. Revision history
 
@@ -1567,11 +1573,20 @@ grange port. What farm reports is farm's concern (R5.4).
   earlier ticket form. The tests and the fake farm's usage text follow.
   Grange carries a name as farm sends it and does no matching (section 1), so
   no requirement changed.
-- **2026-12-03, views for a viewer (draft, not yet approved).** Don decided
-  that a viewer of the mesh gets everything through the grange's local API
-  and that only the grange reaches the sidecar (decisions 35 to 39). New
-  section 5.5 with R5.19 to R5.27 and its examples: `/v1/mesh`,
-  `/v1/tailnet`, and `/v1/tailnet/ping`. New R9.14 and R9.15 in security,
-  new R10.6 in testing, one sentence in section 7 on the new constants, and
-  one clause in the non-goals. Nothing about gossip, the board, or farm's
-  push changed.
+- **2026-12-03, views for grange-viz, and approval.** Don decided that
+  grange-viz gets everything it shows through the grange's local API and
+  that only the grange reaches the sidecar (decisions 35 to 39), and that
+  the sidecar's container is hardened afterwards on a branch of its own
+  (decision 40). New section 5.5 with R5.19 to R5.27 and its examples:
+  `/v1/mesh`, `/v1/tailnet`, and `/v1/tailnet/ping`. New R9.14 and R9.15 in
+  security, new R10.6 in testing, and one sentence in section 7 on the new
+  constants. Don edited the document himself the same day: the purpose names
+  grange-viz as the third program grange serves and agent-hq as one it is
+  evolving to support, R3.3 names grange-viz, and the non-goal about a user
+  interface is gone. The rest was brought into line with that: the diagram
+  in section 3, new R3.10, `GRANGE_PORT` in section 7, and the name
+  grange-viz wherever section 5.5 and the decision log spoke of a viewer.
+  Don approved section 5.5, R9.14, R9.15, and R10.6 that day and set the
+  status line to it; the changes that bring the rest into line were made
+  after, at his request. Nothing about gossip, the board, or farm's push
+  changed.

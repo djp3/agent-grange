@@ -27,7 +27,7 @@ views of requirements section 5.5.
 | 6 | headscale test mode automated | S | 5 |
 | 7 | README, CI, final check of `.env.example` | S | 6 |
 | 8 | team headscale, two-machine smoke test, farm and frolic handoff, move the tag | S | 7, team server |
-| 9 | views for a viewer: `/v1/mesh`, `/v1/tailnet`, `/v1/tailnet/ping`; only the grange reaches the sidecar | L | 8, Don's approval of requirements section 5.5 |
+| 9 | views for grange-viz: `/v1/mesh`, `/v1/tailnet`, `/v1/tailnet/ping`; only the grange reaches the sidecar | L | 8 |
 
 S is a sitting, M a day, L two to three days, as rough relative sizes.
 
@@ -548,18 +548,20 @@ from `docs/headscale.md`. No date yet (R9.0).
    in their own `.env`. A team-wide change is a new default in `config.py`,
    which is a release and a tag move (section 7).
 
-## Phase 9: views for a viewer
+## Phase 9: views for grange-viz
 
-Added on 2026-12-03 at Don's direction (decisions 35 to 39): a viewer of the
-mesh gets everything through the grange's local API, and only the grange
-reaches the sidecar. It builds requirements section 5.5, R9.14, R9.15, and
-R10.6. Don approved this plan on 2026-12-03 and asked to approve the
-requirement text before any code, so nothing after step 1 starts until he
-has.
+Added on 2026-12-03 at Don's direction (decisions 35 to 39): grange-viz gets
+everything it shows through the grange's local API, and only the grange
+reaches the sidecar. It builds requirements section 5.5, R3.10, R9.14,
+R9.15, and R10.6. Don approved this plan and then the requirement text on
+2026-12-03; he had asked that no code be written before the text was
+approved.
 
-1. The requirement text and this phase. The viewer's session keeps its own
-   description of the three routes in the viewer's repository; the two are
-   compared field by field before step 2.
+1. The requirement text and this phase. Grange-viz's session read the text
+   against grange-viz's code before Don approved it. It keeps its own
+   description of the three routes in grange-viz's repository, rewritten
+   from this text; the two are compared field by field when that is done,
+   and before the routes of step 4 are built.
 2. What `/v1/mesh` needs kept (R5.22 to R5.25). The ledger goes in
    `gossip.py`, which stays free of threads and sockets so the simulation
    carries it unchanged. The transport in `runtime.py` reports each
@@ -586,17 +588,18 @@ has.
    - Don runs `make update` on his machine alone. The image is ahead of the
      tag, which the freshness check allows. The three routes are read with
      `curl`.
-   - The viewer's session releases a viewer that reads the routes and keeps
-     its present way of reading the sidecar only where a route answers 404,
-     so it still works beside a grange that has not been updated.
-   - The viewer is checked against Don's running grange, the first time it
+   - A grange-viz release reads the routes and keeps its present way of
+     reading the sidecar only where a route answers 404, so it still works
+     beside a grange that has not been updated.
+   - Grange-viz is checked against Don's running grange, the first time it
      meets a real one. Each side fixes what that shows.
    - Don moves `agent-grange-latest`, and the rest of the team runs
      `make update`.
-   - A later viewer release stops using Docker altogether.
+   - A later grange-viz release stops using Docker altogether.
 
-Not in this phase: a route of events, and any hardening of the sidecar's
-container (requirements section 12).
+Not in this phase: a route of events. Hardening the sidecar's container
+follows on a branch of its own, built on this phase's work (decision 40);
+its requirement text is written and put to Don when that branch starts.
 
 ## External dependencies
 
@@ -608,7 +611,6 @@ container (requirements section 12).
 | headscale admin | define the tag and ACL, issue a key | 8 |
 | agent-farm | push to `PUT /v1/farm` on change and every 30 s; grange port setting | 8 |
 | agent-frolic | long-poll `GET /v1/agents`, map states, draw `farm_stale` and ages | 8 |
-| Don | approve requirements section 5.5, R9.14, R9.15, and R10.6 before any code | 9 |
 | agent-grange-viz | read the three routes of section 5.5; stop using Docker | 9 |
 
 ## Where each requirement is built and checked
@@ -642,7 +644,7 @@ container (requirements section 12).
 | R8.8: test runner | 0, 3, 7 | CI runs the four targets |
 | R8.9: no automatic restart | 0, 5.2 | the compose file has no restart policy; README note in phase 7 |
 | R9.7 to R9.13: security, privacy | 1, 2, 3, 5.2 | validation tests, negative cases |
-| R5.19 to R5.27 and the examples in 5.5: views of the mesh and the tailnet | 9 | unit tests, replay of 5.5, field check, plain and headscale scenarios |
+| R3.10, R5.19 to R5.27 and the examples in 5.5: views of the mesh and the tailnet | 9 | unit tests, replay of 5.5, field check, plain and headscale scenarios |
 | R9.14, R9.15: only the grange reaches the sidecar | 9 | compose check in `test_layout.py` |
 | R10.1 to R10.6 | 1 to 9 | they are the checks above |
 
