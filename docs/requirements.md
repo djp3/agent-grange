@@ -1,17 +1,18 @@
 # agent-grange v1 requirements
 
-Status: approved by Don Patterson on 2026-11-18.
-Execution plan: `docs/plan.md`, approved the same day.
+Status: approved by Don Patterson on 2026-12-03.
 
 ## 1. Purpose
 
-agent-grange ("grange") is the communication plane between two existing
-programs:
+agent-grange ("grange") is the communication plane.
+Initially it serves three existing programs:
 
-- **agent-farm** ("farm") runs on each developer's machine and watches that
-  machine's Claude Code sessions.
-- **agent-frolic** ("frolic") is a board of open GitHub pull requests. It wants
-  to show which agents are working on which pull request, under which human.
+- **agent-farm** ("farm") runs on each developer's machine and watches that machine's Claude Code sessions.
+- **agent-frolic** ("frolic") is a board of open GitHub pull requests. It wants to show which agents are working on which pull request, under which human.
+- **agent-grange-viz** ("grange-viz") a dashboard/visualization of the grange status.
+
+It is evolving to support: 
+- **agent-hq** ("HQ") a game-style, team visualization
 
 Grange carries each machine's agent status to every teammate's board. It holds
 no history, makes no decisions about pull requests, and stores nothing on disk.
@@ -23,8 +24,6 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 - Persistence. State is disposable and rebuilt within one heartbeat.
 - More than one team on the same mesh. The protocol reserves a group name;
   v1 ships one group.
-- A user interface. Grange serves JSON only. Observability is a later, separate
-  app; what grange serves it is in section 5.5.
 - Carrying repo, branch, or folder per agent. Planned for v2.
 - Standing up the team's control server. That is outside this repo (R9.0).
 
@@ -73,7 +72,7 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
   Tailscale client sidecar and the grange itself. The grange container shares
   the sidecar's network namespace. A one-shot configuration check runs before
   either starts (R8.1).
-- **R3.3** Farm and frolic reach grange only on localhost, on a fixed port that
+- **R3.3** Farm, frolic, and grange-viz reach grange only on localhost, on a fixed port that
   compose publishes to `127.0.0.1` and that is set in `.env`.
 - **R3.4** Granges reach each other only over the tailnet, through the sidecar.
   The gossip port is never published to the host and never reachable from the
