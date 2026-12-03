@@ -643,7 +643,9 @@ shown; commit ids are shortened here.
     (`push`, `repair`, `probe`). `recv`: requests from it that this grange
     accepted, by kind (`push`, `repair`).
   - `bytes_out`, `bytes_in`: bytes of gossip bodies sent to it and received
-    from it, requests and responses both, headers not counted.
+    from it, requests and responses both, headers not counted. A request
+    this grange refused counts too: the body it read, and the refusal it
+    answered.
   - `lag`: at the most recent repair with it, in either direction, how many
     records it lacked or held older than this grange did. That is the number
     of bodies in the follow-up push when this grange asked (R5.10), or in
@@ -718,20 +720,21 @@ shown; commit ids are shortened here.
 | device `cur_addr`, `relay`, `peer_relay` | the device's UDP endpoint while the path is direct, otherwise empty; the region code of its home relay; the peer relay in use, empty when none |
 | device `rx`, `tx` | bytes received from it and sent to it |
 | device `last_handshake_age_s` | since the last WireGuard handshake with it; null when there has been none |
-| device `ping` | the answer to the last ping this grange sent it (R5.27) with `age_s`, how long ago; null until one has been sent |
+| device `ping` | the result of the last ping this grange sent it: the fields of the R5.27 answer other than `peer` and `address`, and `age_s`, how long ago; null until one has been sent |
 
 - **R5.26** `GET /v1/tailnet` relays what the sidecar's daemon reports and
   adds nothing but ages and the one-word `state`.
   - Reading the daemon. Grange keeps the most recent status and the most
     recent traffic counters it has read from the daemon. A request is
-    answered at once from what grange holds when grange last tried to read
-    the daemon for this route less than 2 seconds ago, whether or not that
-    try was answered. Otherwise grange first reads the status and then the
+    answered at once from what grange holds when grange's last try at
+    reading the daemon for this route ended less than 2 seconds ago, whether
+    or not that try was answered. Otherwise grange first reads the status and then the
     counters, giving the two together at most 2 seconds, and leaving the
     counters out when the status is not answered. One read runs at a time;
     requests that arrive during it wait for it and share its result. So no
     request waits longer than 2 seconds, and a daemon that has stopped
-    answering is tried once every 2 seconds, not once for every request.
+    answering is tried at most once every 2 seconds, not once for every
+    request.
     The status that discovery reads (R6.8) is kept too, so it counts as the
     most recent. Ages in the answer include the age of what it was built
     from.
@@ -851,10 +854,12 @@ reads.
    sidecar hangs. The container is still up, so the local API still works.
    Grange-viz's read at 10:00:01 is the first call the daemon does not
    answer: grange waits the 2 seconds a read is allowed and answers at
-   10:00:03. From then on it tries the daemon once every 2 seconds, and a
-   request in between is answered at once. At 10:00:15 `/v1/tailnet` still
-   answers 200: `reachable` is false, `state` is `no-socket`, and
-   `unreachable_for_s` is 14.0. The
+   10:00:03. From then on a request within 2 seconds of a try is answered
+   at once, and the first one after that makes grange try again. At
+   10:00:15 `/v1/tailnet` still answers 200: `reachable` is false, `state`
+   is `no-socket`, and `unreachable_for_s` is 14.0, counted from the call
+   made at 10:00:01. `state_age_s` is 12.0, because grange learned that the
+   daemon was not answering at 10:00:03. The
    devices are those of the last read that worked, at 09:59:59, so
    `status_age_s` is 16.0. A ping is answered 502. `/v1/mesh` keeps
    answering, and shows the damage: incoming gossip requests begin to fail
@@ -1590,3 +1595,10 @@ grange port. What farm reports is farm's concern (R5.4).
   status line to it; the changes that bring the rest into line were made
   after, at his request. Nothing about gossip, the board, or farm's push
   changed.
+- **2026-12-03, four clarifications in section 5.5.** Found when grange-viz's
+  description of the routes was compared with this text field by field; no
+  rule changed. A device's `ping` is the R5.27 answer without `peer` and
+  `address`, as the example already showed. `bytes_out` and `bytes_in`
+  count a refused request too. The 2 seconds a read stays current run from
+  when the try ended, so a silent daemon is tried at most once every 2
+  seconds. Example 7 gives `state_age_s` as well as `unreachable_for_s`.
