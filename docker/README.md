@@ -2,8 +2,9 @@
 
 One grange runs on each developer's machine. It takes that machine's agent
 status from **agent-farm**, gossips it to every teammate's grange over a
-Tailscale tailnet run by headscale, and serves the whole team's merged picture
-to **agent-frolic**. JSON only, nothing on disk, no history. The full design
+Tailscale tailnet run by headscale, serves the whole team's merged picture
+to **agent-frolic**, and shows **agent-grange-viz** how the mesh and the
+sidecar are doing. JSON only, nothing on disk, no history. The full design
 is in [`docs/requirements.md`](../docs/requirements.md); the control server
 runbook is [`docs/headscale.md`](../docs/headscale.md).
 
@@ -11,7 +12,8 @@ runbook is [`docs/headscale.md`](../docs/headscale.md).
  this machine                                              a teammate's machine
  ┌──────────────────────────────────────────────┐          ┌───────────────────┐
  │ agent-farm ──PUT /v1/farm──▶ 127.0.0.1:7788   │          │                   │
- │ agent-frolic ◀─GET /v1/agents──┘              │          │                   │
+ │ agent-frolic ◀─GET /v1/agents──┤              │          │                   │
+ │ agent-grange-viz ◀─/v1/mesh────┘              │          │                   │
  │   ┌──────────────┐  shares its  ┌─────────┐   │  tailnet │ ┌───────┐ ┌─────┐ │
  │   │  tailscale   │◀─ namespace ─┤ grange  │◀──┼─ :7789 ──┼▶│ ts    │ │grng │ │
  │   │  sidecar     │              │ python  │   │  gossip  │ └───────┘ └─────┘ │
@@ -164,7 +166,7 @@ content/grange/        config, model, state (the Store), ticker, gossip core, ru
                        the sidecar's daemon)
 tests/                 unittest modules, replays of the worked examples, tests/sim/
 tools/                 host-side: fake_farm.py, mock_github.py, scenario.py,
-                       headscale_scenario.py, query_server.py
+                       headscale_scenario.py, list_sims.py, query_server.py
 ```
 
 ## Freshness check
