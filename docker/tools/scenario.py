@@ -261,7 +261,10 @@ def views_scenario() -> None:
         return ({p["id"] for p in peers} == set(others(service))
                 and sorted(p["role"] for p in peers) == ["neighbour"] * 3 + ["successor"]
                 and all(p["record"] is not None and p["last_ok_age_s"] is not None for p in peers))
-    t = wait_for(lambda: all(whole(s) for s in PORTS), 40, step=0.5)
+    # A grange that started before a peer was listening marks that address failed and
+    # tries it again after its next discovery refresh, so "bound to all four" can take
+    # one DISCOVERY_SECONDS and a little more. This waits two.
+    t = wait_for(lambda: all(whole(s) for s in PORTS), 75, step=0.5)
 
     def totals():
         return {s: sum(mesh(s).get("gossip", {}).get("sent", {}).values()) for s in PORTS}
