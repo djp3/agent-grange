@@ -112,6 +112,10 @@ services:
 
   grange:
     <<: *locked
+    # R8.12. The grange holds about 40 MiB in about 20 threads; the limits are
+    # for what should never happen.
+    mem_limit: 256m
+    pids_limit: 256
     # Named so `make test` can run the unit tests in exactly this image.
     image: agent-grange:local
     build:

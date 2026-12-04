@@ -119,8 +119,9 @@ the two a Tailscale client needs, `NET_ADMIN` and `NET_RAW` (R8.10, R8.12).
 The sidecar still runs as root with the tun device, because the grange lives
 in the network interface it creates. It may write only to its two volumes and
 to `/tmp` and `/run`, which are kept in memory and start empty, and it is
-limited to 512 MiB of memory and 256 processes. Its image is named by version
-and by digest, so what runs is what was tested; a new client version changes
+limited to 512 MiB of memory and 256 processes. The grange, which holds about
+40 MiB, is limited to 256 MiB and 256 processes. The sidecar's image is named
+by version and by digest, so what runs is what was tested; a new client version changes
 both in `docker-compose.yml` and in `compose.headscale.yml`, in one commit
 (R8.11).
 
@@ -151,7 +152,8 @@ docker-compose.yml     the tailscale sidecar and the grange in its namespace (R8
 compose.plain.yml      five granges on a plain Docker network, for make test-plain
 compose.headscale.yml  a local headscale and sidecars, for make test-headscale
 headscale/             that local headscale's config and test policies
-Dockerfile             python:3.12-slim, nothing installed, runs as uid 10001
+Dockerfile             python:3.12-slim, nothing installed, Python files compiled at build
+                       (R8.15), runs as uid 10001
 .env.example           every key, one line each
 content/entrypoint.py  launch-time freshness check: start or refuse (exit 78)
 content/freshness.py   the tag comparison, shared by the entrypoint and the server
