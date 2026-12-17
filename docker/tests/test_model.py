@@ -146,7 +146,7 @@ class DigestAndMessageTest(unittest.TestCase):
         """R5.28. The refusal goes back over the wire and into a log, so it does
         not repeat what it refuses."""
         for gid in ("bob\x1b[2J", "bob\x07", "bob\n", "\nbob", "bob\x9b", "bob\u2028", "Bob", "b ob",
-                    "b\u043eb", "-bob", "bob-", "bob.", "", "b" * 57):
+                    "b\u043eb", "-bob", "bob-", "bob.", "", "\ud800", "b" * 57, "b" * 257, "\x1b" * 5000):
             for value, parse in ((record_json(grange=gid), parse_record),
                                  ({gid: [1, 1, 1, None]}, parse_digest),
                                  ({"proto": 1, "group": "default", "from": gid, "records": []}, parse_gossip)):

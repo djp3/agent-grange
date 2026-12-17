@@ -78,8 +78,10 @@ def _string(value, what: str) -> str:
 def _id(value, what: str) -> str:
     """A grange's id, held to the rule for our own (R5.28): it goes on every
     board, and one with a control character in it would reach a terminal. The
-    refusal does not repeat it."""
-    value = _string(value, what)
+    refusal does not repeat it, and is 400 however long the id is: the rule
+    has its own length, so the cap on strings is not asked."""
+    if not isinstance(value, str):
+        raise bad(f"{what} must be a string")
     if not is_grange_id(value):
         raise bad(f"{what} is not a grange id: 1 to 56 lowercase letters, digits, or hyphens, "
                   "not starting or ending with a hyphen")
