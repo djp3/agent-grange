@@ -1,6 +1,7 @@
 """Model and validation (4.1, 4.2, 5.3, R4.3, R4.4, R5.17, R9.10)."""
 import unittest
 
+from grange.config import Config
 from grange.model import (Agent, DigestEntry, Record, ValidationError, decode_json, encode_json,
                           parse_digest, parse_farm_push, parse_gossip, parse_record, same_agents)
 
@@ -140,6 +141,26 @@ class DigestAndMessageTest(unittest.TestCase):
             with self.assertRaises(ValidationError) as cm:
                 parse(value)
             self.assertEqual(cm.exception.status, 400, value)
+
+    def test_an_id_that_breaks_our_own_rule_is_400_in_each_place_a_message_has_one(self):
+        """R5.28. The refusal goes back over the wire and into a log, so it does
+        not repeat what it refuses."""
+        for gid in ("bob\x1b[2J", "bob\x07", "bob\n", "\nbob", "bob\x9b", "bob\u2028", "Bob", "b ob",
+                    "b\u043eb", "-bob", "bob-", "bob.", "", "b" * 57):
+            for value, parse in ((record_json(grange=gid), parse_record),
+                                 ({gid: [1, 1, 1, None]}, parse_digest),
+                                 ({"proto": 1, "group": "default", "from": gid, "records": []}, parse_gossip)):
+                with self.assertRaises(ValidationError) as cm:
+                    parse(value)
+                self.assertEqual(cm.exception.status, 400, (gid, parse.__name__))
+                self.assertIn("is not a grange id", cm.exception.message)
+                self.assertTrue(cm.exception.message.isprintable())
+
+    def test_every_id_a_grange_may_have_itself_is_taken_from_another(self):
+        for gid in ("a", "7", "djp3", "a-b", "a--b", "0" * 56):
+            Config.from_env({"GRANGE_ID": gid})
+            self.assertEqual(parse_record(record_json(grange=gid)).grange, gid)
+            self.assertIn(gid, parse_digest({gid: [1, 1, 1, None]}))
 
     def test_digest_cap_is_413(self):
         with self.assertRaises(ValidationError) as cm:

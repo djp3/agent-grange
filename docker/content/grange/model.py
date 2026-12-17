@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import NamedTuple, Optional
 
 from .config import (MAX_AGENTS, MAX_BODIES_PER_MESSAGE, MAX_DIGEST_ENTRIES,
-                     MAX_STRING_BYTES, PROTO)
+                     MAX_STRING_BYTES, PROTO, is_grange_id)
 
 INT_LIMIT = 1 << 63
 
@@ -76,9 +76,13 @@ def _string(value, what: str) -> str:
 
 
 def _id(value, what: str) -> str:
+    """A grange's id, held to the rule for our own (R5.28): it goes on every
+    board, and one with a control character in it would reach a terminal. The
+    refusal does not repeat it."""
     value = _string(value, what)
-    if not value:
-        raise bad(f"{what} must not be empty")
+    if not is_grange_id(value):
+        raise bad(f"{what} is not a grange id: 1 to 56 lowercase letters, digits, or hyphens, "
+                  "not starting or ending with a hyphen")
     return value
 
 
