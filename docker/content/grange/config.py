@@ -39,8 +39,15 @@ TS_SOCKET_PATH = "/var/run/tailscale/tailscaled.sock"   # where compose mounts t
 EX_CONFIG = 78                  # same exit code as the freshness refusal
 
 # 1 to 56 characters from lowercase letters, digits, and hyphens, neither
-# starting nor ending with a hyphen, so grange-<id> is a valid hostname.
-GRANGE_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?$")
+# starting nor ending with a hyphen, so grange-<id> is a valid hostname. Held to
+# it are this grange's own id at startup (section 7) and every id another grange
+# sends (R5.28).
+GRANGE_ID_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?")
+
+
+def is_grange_id(text: str) -> bool:
+    """The whole text, so that an id with a line break after it is not one."""
+    return GRANGE_ID_RE.fullmatch(text) is not None
 
 
 class ConfigError(ValueError):
@@ -121,7 +128,7 @@ class Config:
 
 
 def check_grange_id(gid: str) -> None:
-    if not GRANGE_ID_RE.match(gid):
+    if not is_grange_id(gid):
         raise ConfigError(
             f"GRANGE_ID={gid!r} is invalid: use 1 to 56 lowercase letters, digits, or hyphens, "
             f"not starting or ending with a hyphen")

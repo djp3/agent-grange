@@ -290,6 +290,29 @@ class GossipEndpointTest(unittest.TestCase):
             self.assertEqual(self.app.handle("100.64.0.2", raw)[0], 400)
         self.assertIsNone(self.store.body("bob"))
 
+    def test_an_id_that_breaks_the_rule_refuses_the_whole_message(self):
+        """R5.28: the good bodies beside it are not merged either, and no board
+        shows either of them."""
+        evil = "eve\x1b]52;c;cHduZWQ=\x07"
+        push = self.peer.push_message([self.peer.own_body()]).to_json()
+        push["records"].append({**push["records"][0], "grange": evil})
+        sender = {**self.peer.push_message([self.peer.own_body()]).to_json(), "from": evil}
+        repair = self.peer.repair_request().to_json()
+        repair["digest"][evil] = [1, 1, 1, None]
+        for msg in (push, sender, repair):
+            status, body = self.app.handle("100.64.0.2", self.raw(msg))
+            self.assertEqual(status, 400)
+            self.assertNotIn("\x1b", body["error"])
+        self.assertEqual(self.store.peer_ids(), [])
+
+    def test_a_repair_response_with_such_an_id_is_not_used(self):
+        carol = Store(Config(grange_id="carol"), self.clock, log=lambda m: None)
+        self.app.handle("100.64.0.2", self.raw(self.peer.push_message([self.peer.own_body()]).to_json()))
+        _, body = self.app.handle("100.64.0.3", self.raw(carol.repair_request().to_json()))
+        self.assertIsNotNone(parse_reply(encode_json(body), self.cfg))
+        body["records"][0]["grange"] = "eve\x07"
+        self.assertIsNone(parse_reply(encode_json(body), self.cfg))
+
     def test_repair_with_records_is_400(self):
         msg = self.peer.repair_request().to_json()
         msg["records"] = [self.peer.own_body().to_json()]
