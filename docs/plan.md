@@ -677,6 +677,7 @@ reaches `develop` by fast-forward, on Don's word, once its checks pass.
 | R9.14, R9.15: only the grange reaches the sidecar | 9 | compose check in the plain driver |
 | R8.10 to R8.14, R10.7: hardening | 10 | compose checks, the headscale test, a hand check on the Mac |
 | R8.15: Python files compiled at build | after 10 | `test_layout.py` inside the image |
+| R5.28, R9.16: ids from other granges | after 10 | `test_model.py`, `test_gossip.py` |
 | R10.1 to R10.6 | 1 to 9 | they are the checks above |
 
 ## Risks and how the plan handles them

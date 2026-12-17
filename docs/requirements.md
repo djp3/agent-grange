@@ -503,6 +503,17 @@ as the sender holds it at that moment.
   with a different incarnation, refreshes nothing; the body arrives by the
   repair response or the follow-up push. Digest entries never readmit an
   expired peer (R6.6).
+- **R5.28** Ids from other granges. Every grange id in a gossip message must
+  follow the rule for `GRANGE_ID` (section 7): the sender's in `from`, the key
+  of each digest entry, and `grange` in each record. A message with one that
+  does not is refused whole with 400, like any malformed body (R9.10), and
+  nothing in it is merged. A repair response with one is not used, and the
+  exchange counts as failed. No working grange is refused by this: each holds
+  its own id to the same rule at startup, and so never holds another's that
+  breaks it. Example: a device with the grange tag sends a record whose
+  `grange` is `bob` followed by an escape sequence. Without this rule every
+  board would list it, and a program that shows the board in a terminal could
+  pass the sequence on to it. With it the sender gets 400 and no board changes.
 
 ### 5.4 Health and version
 
@@ -1362,6 +1373,12 @@ grange port. What farm reports is farm's concern (R5.4).
   already accepts. The ping route lets any process on the machine make the
   sidecar send one ping at a time, to a discovered grange address and
   nowhere else.
+- **R9.16** Text from elsewhere is served as it came. That is an agent's
+  `owner`, `name`, and `state` (R4.1), a hostname, a health warning, and what
+  another grange said when it refused. Any of these may hold control
+  characters, and grange neither removes them nor rejects them. A program that
+  shows such text makes it safe for the place it shows it in: in a terminal, a
+  control character is an instruction. Grange ids need no such care (R5.28).
 
 ### 9.3 Privacy
 
@@ -1374,19 +1391,20 @@ grange port. What farm reports is farm's concern (R5.4).
 
 ## 10. Testing
 
-- **R10.1** Unit tests, no network: merge rule for content and liveness
-  (R4.5), including that a digest entry with a greater incarnation refreshes
-  nothing and that the stored body and liveness always share one incarnation;
-  incarnation correction, an equal version ignored as an echo, and duplicate
-  id damping, with two Stores sharing an id settling after a bounded number
-  of corrections (R4.8); cursor semantics (R5.6 to R5.8), including that
-  `after` equal to the cursor is the only case that waits; expiry and
-  flapping guard (R6.4 to R6.7), including readmission by a relayed body that
-  carries the relayer's later counter and never by a digest entry;
-  `farm_stale` transitions including the never-pushed case and the push that
-  clears it with an identical list (R5.3, R6.3); request validation, caps,
-  and trimming (R4.3, R5.17); repair request and response construction with
-  sender liveness in bodies (R5.10, 4.2); live set, failed marks, and
+- **R10.1** Unit tests, no network: merge rule for content and liveness (R4.5),
+  including that a digest entry with a greater incarnation refreshes nothing
+  and that the stored body and liveness always share one incarnation;
+  incarnation correction, an equal version ignored as an echo, and duplicate id
+  damping, with two Stores sharing an id settling after a bounded number of
+  corrections (R4.8); cursor semantics (R5.6 to R5.8), including that `after`
+  equal to the cursor is the only case that waits; expiry and flapping guard
+  (R6.4 to R6.7), including readmission by a relayed body that carries the
+  relayer's later counter and never by a digest entry; `farm_stale` transitions
+  including the never-pushed case and the push that clears it with an identical
+  list (R5.3, R6.3); request validation, caps, and trimming (R4.3, R5.17); an
+  id that breaks the rule, in each of the three places a message has one,
+  refused with nothing merged (R5.28); repair request and response construction
+  with sender liveness in bodies (R5.10, 4.2); live set, failed marks, and
   neighbour selection (R6.10, R6.20); the resume gap (R6.22).
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
   on an ordinary Docker network with `GRANGE_PEERS`, a fake farm that pushes
@@ -1536,6 +1554,7 @@ grange port. What farm reports is farm's concern (R5.4).
 | 41 | what hardening the sidecar includes (Don, 2026-12-03) | read-only root filesystem, `no-new-privileges`, only `NET_ADMIN` and `NET_RAW`, limits of 512 MiB and 256 processes, the image pinned by digest; still root with the tun device | userspace networking, so the client needs no root: the grange could not then share its interface; an image of our own without a shell: the stock image's start-up uses its own tools; `NET_ADMIN` alone: the client's firewall rules need `NET_RAW` too |
 | 42 | the other two containers (Don, 2026-12-03) | `grange` and `check` get the read-only filesystem, `no-new-privileges`, and no capabilities; the grange is also limited to 256 MiB and 256 processes, added the same day once R8.15 had explained its container's memory | leave them as they are; no limit on the grange, the first choice while its memory use was not understood |
 | 43 | compiled Python files (2026-12-03) | compiled when the image is built, the standard library's included, and never written at run time | leave the base image as it comes, which recompiled on every start and filled the kernel's cache with failed saves; only tell Python not to save, which stops the cache growing but still recompiles on every healthcheck; a longer healthcheck interval, which only slows the growth |
+| 44 | ids from other granges (2026-12-16) | held to the rule for `GRANGE_ID`, the whole message refused with 400 | any text, as before, leaving each program that shows an id to clean it; drop only the entry or record with the bad id, which hides from its sender that it was refused; the same for `owner`, `name`, and `state`, which R4.1 passes through as they come |
 
 ## 12. Open items
 
@@ -1703,3 +1722,10 @@ grange port. What farm reports is farm's concern (R5.4).
   pointed out that the script a start is given is still compiled each time;
   R8.15 says so. With the growth explained, Don had the grange's container
   limited to 256 MiB and 256 processes (R8.12, decision 42).
+- **2026-12-16, ids from other granges.** Approved by Don the day it was
+  drafted. A grange held its own id to the rule of section 7 and took any text
+  as another's. Such an id reached every board, and agent-grange-viz 0.1.8 drew
+  it in a terminal with the control characters still in it. New R5.28, which
+  refuses it, and R9.16, which says what is still served as it came. Decision
+  44, and one more unit test in R10.1. The shape of a message does not change,
+  so `proto` stays 1.
