@@ -1568,7 +1568,10 @@ grange port. What farm reports is farm's concern (R5.4).
   characters, and grange neither removes them nor rejects them. A program that
   shows such text makes it safe for the place it shows it in: in a terminal, a
   control character is an instruction. Grange ids need no such care (R5.28),
-  nor does a key entry (R4.11).
+  nor do the `grange`, `key`, and `sig` of a key entry, each of which has a
+  fixed alphabet (R4.11). The entry's `group` does need it. It is always this
+  grange's own `GRANGE_GROUP` (R4.13, R5.11), and a group may hold any
+  character.
 - **R9.17** What a key entry proves. A verified entry proves that whoever holds
   the super user's private key signed that public key for that grange id in
   that group. It proves nothing about who sent a message or a record: gossip is
