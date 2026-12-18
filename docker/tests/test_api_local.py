@@ -163,7 +163,7 @@ class LocalApiTest(unittest.TestCase):
         for key in ("freshness", "cursor", "incarnation", "peers_discovered", "peers_live",
                     "last_gossip_age_s", "rejected", "duplicate_id"):
             self.assertIn(key, body)
-        self.assertEqual(body["rejected"], {"proto": 0, "group": 0, "identity": 0, "overflow": 0})
+        self.assertEqual(body["rejected"], {"proto": 0, "group": 0, "superuser": 0, "identity": 0, "key": 0, "overflow": 0})
         self.assertIsNone(body["last_gossip_age_s"])
         self.assertEqual(body["incarnation"], self.store.incarnation)
         self.assertFalse(body["duplicate_id"])

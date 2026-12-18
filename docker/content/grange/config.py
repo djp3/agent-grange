@@ -12,13 +12,18 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, replace
+from functools import cached_property
+from typing import Optional
+
+from . import keys
 
 # ------------------------------------------------------------- protocol constants
-PROTO = 1
+PROTO = 2                       # 2: a record carries `key`, a message `superuser_public_key_hash`
 
 MAX_STRING_BYTES = 256          # R4.3: every string field
 MAX_AGENTS = 200                # R4.3: agents in one record
 MAX_FARM_BODY_BYTES = 1 << 20   # R5.1: PUT /v1/farm
+MAX_KEY_BODY_BYTES = 1 << 13    # R5.29: PUT /v1/key; an entry is about 5 KB
 MAX_GOSSIP_BYTES = 1 << 20      # R5.17: one gossip request or response
 MAX_BODIES_PER_MESSAGE = 200    # R5.17
 MAX_DIGEST_ENTRIES = 1000       # R5.17
@@ -60,6 +65,7 @@ class Config:
     port: int = 7788                    # GRANGE_PORT: published on the host's loopback
     gossip_port: int = 7789             # GRANGE_GOSSIP_PORT
     group: str = "default"              # GRANGE_GROUP
+    superuser_key: str = ""             # GRANGE_SUPERUSER_PUBLIC_KEY; empty: no super user
     ts_tag: str = "tag:grange"          # TS_TAG
     peers: tuple = ()                   # GRANGE_PEERS: ("host:port", ...); plain mode when non-empty
     heartbeat_s: float = 10.0           # HEARTBEAT_SECONDS
@@ -77,6 +83,12 @@ class Config:
     def plain_mode(self) -> bool:
         """R6.9: GRANGE_PEERS set means no tailnet, testing only."""
         return bool(self.peers)
+
+    @cached_property
+    def superuser_hash(self) -> Optional[str]:
+        """What this grange sends as `superuser_public_key_hash`, and holds
+        every other grange to (R5.34). None when it has no super user key."""
+        return keys.key_hash(self.superuser_key) if self.superuser_key else None
 
     def with_(self, **changes) -> "Config":
         return replace(self, **changes)
@@ -112,6 +124,8 @@ class Config:
                 kw[attr] = _parse_seconds(key, raw)
         if get("GRANGE_GROUP"):
             kw["group"] = _parse_name("GRANGE_GROUP", get("GRANGE_GROUP"))
+        if get("GRANGE_SUPERUSER_PUBLIC_KEY"):
+            kw["superuser_key"] = parse_superuser_key(get("GRANGE_SUPERUSER_PUBLIC_KEY"))
         if get("TS_TAG"):
             kw["ts_tag"] = _parse_name("TS_TAG", get("TS_TAG"))
         if get("GRANGE_PEERS"):
@@ -132,6 +146,27 @@ def check_grange_id(gid: str) -> None:
         raise ConfigError(
             f"GRANGE_ID={gid!r} is invalid: use 1 to 56 lowercase letters, digits, or hyphens, "
             f"not starting or ending with a hyphen")
+
+
+def parse_superuser_key(raw: str) -> str:
+    """The value is not repeated in the refusal: it is 1762 characters long."""
+    if keys.key_bytes(raw) is None:
+        raise ConfigError(
+            f"GRANGE_SUPERUSER_PUBLIC_KEY is not a key: use {keys.KEY_PREFIX} followed by the key's "
+            f"{keys.KEY_BYTES} bytes in base64, {len(keys.KEY_PREFIX) + 4 * ((keys.KEY_BYTES + 2) // 3)} "
+            f"characters in all; this value has {len(raw)}")
+    return raw
+
+
+def check_signatures(cfg: "Config") -> None:
+    """R8.2: a grange with a super user key checks one signature it knows the
+    answer to, and does not start if the library cannot do that."""
+    if not cfg.superuser_key:
+        return
+    try:
+        keys.self_test()
+    except keys.NoOpenSSL as e:
+        raise ConfigError(f"GRANGE_SUPERUSER_PUBLIC_KEY is set, but {e}") from None
 
 
 def parse_peers(raw: str) -> tuple:

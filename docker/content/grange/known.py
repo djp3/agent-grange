@@ -1,0 +1,91 @@
+"""A signature whose answer is known, for the check a grange makes of its OpenSSL
+at start (R8.2). It is the example key entry of the requirements, section 4.4,
+the same as docker/tests/key_example.json. The keys were made for the example
+and their private halves were not kept.
+"""
+
+GROUP = "default"
+GRANGE = "djp3"
+
+# The super user's public key the entry verifies against.
+SUPERUSER_PUBLIC_KEY = (
+    "ml-dsa-"
+    "44:0zupRIf+lw28W33blGqFV/uurzfwEtePPXN9FQq2qTS6ZwXAoaM8QnH6/TTmFbK5C5DBppMBiKhClS/zIBPhZQ9q3dl1iheU0"
+    "2/DUsmOt0f/UadUuCk2Our11he/e/nJUpgQQKy7rXDfdcBU7vWLHQYfRI8jxlpYYyeXdXhMXRbk0XFhBTSYvKSYTBvDVtlwF2UGn"
+    "cksD96D4Klp3l6tK4BzWEFYtjF0LXpS2l2nNtmjjEv0sNrUfKloauRgqbxXAGJCz5rgWq6ojj/CikkBGoFzkGxWjXitMdpbgr52f"
+    "p4jMesYAcZwrrcd781rWz05KihXkloe+JswdjFvtOxmqDsqsf4AaHNykeG33l2GwcF54D2iRuD9N0vjHfgktyuCcpnsbVby7hXdJ"
+    "g13w30McW1RbYoSR0MlYVIv5GqoKkxCm+AW2av3dZJEmMDRNCzA+n8CkGWmPHwhUeKEgDccdslOtUeNSqq3/3G2BdSUasJIl/9uL"
+    "+rQTK+O2m6xGnazQeSMg0xslh5ZP0ebVZKgSRNpKqv3GCduB0TWyBGJCvaYw+aCdPRQNt24JKnC+7mn6dwHbndI9GPymigSDkibK"
+    "PhfZNrLkT2JLiK+7LUfTIEteBcB7NlQKAfYn6qZv+fBBFf0kVjwHJ2HmqwnmGgojVPjTIukSu0cXJD0Opxh16bLF18rdPXRJtm2I"
+    "6kBqZ2JrQV491vrOUB+wx+DdLTfLMCfQvJ4rnhryfZitSaQWYrG4UXLEfYq11P1HMOnneYVNj9Fbn39daPgwnV6zKAzs7jv0/Hqw"
+    "fSb63+hOq+WD4kpX0FCr3DdXinYeHBTmqbAX+TYiE/FbeXGDKn3iL1LftfIkF0m5wcWBLKVWqEXzzHBkixgv82r4/fe36jfKytbi"
+    "F1o+zzYKzK476iFxrW1ESEVzhjrzBmqsr0q3Sy8jN8G0gbBhIEbKX8gyUpNjVVXv8S+rofIG66PyOYwo9NhkE3c8aiOYIvFzklme"
+    "aGxLlX0RfeXP/T8qVnLr8vXgKuK7gV6dWJODSLDFNM4D8EX/hj+jb9aoZxx8DOo8jLJHBFCOB7sr1ov403VKI3THrzAkhTr3aOms"
+    "IHofGSf3h/TX6sHD0Yy9LDxNtu2S3+JzRj/unjx5bb56EqpGvV9/euRxgmYt4tVKoBXsw6+XZN4Px4OFzOsQ6bk6re5gWli/GZ+X"
+    "XSE8doG6y/8CG/Bg0Vuwz2bRBUg+WjbEOW4R34bCBYWd9Y+9p9XbrsTd32eE9E4qp+q7EOPeEq4WwJbMvWU0AIEwgtHoCqPMVcwD"
+    "1N5pS9x4FDPF8hxTtqwqUGCp0VY0FRZrEdE9vpLMb5hVU2M/4dnIAJcmIU63b/a/pQV6/eu8yRHxzHu3yvpPt8yKOdDPamzkteEv"
+    "GzT3zE8bzq1BP0U0+hIkRmPt5SBv9RM/JIze8rZY8PAm+7Cw7XNjKYIA8MFY/KmjjFKIDBjlyuUoOjPnZvoHtMiqqLue28wt/tXc"
+    "Vnk1H5QGLuXdiHeIRXPskQsNUX7fcVI9OjvVz9BrctgiDuipYsy0ppyP/oeNXo2veOhC50Y/W8fSHTJrHPCU3x5ljul7e7xQ6YsX"
+    "0cLok4aBl2glsFZMGJzt2kv4VivPk+/LO7lBgNTQqU9XoDU+rl7jiBGTeZHLOPJ6loH8Uy6K8/GkypYRTz9umJPIf+YCbdFFUVdX"
+    "X0YJxyckYWv9O67lnuX9qD25LzWOoNFk8HSE41g7Z2h2tMQit7Q6Q=="
+)
+
+# signed.key: the grange's public key.
+KEY = (
+    "ml-dsa-"
+    "44:URqYHY4ogYHUrIdRFhSH9BPJD2XQ04iAVqkviThv/+0x8gM69JMR0Mh7iC1K/yH56qHGLFLWttDHzEIXnZd79rmIFrS5PhUfY"
+    "PBGgPdD0YpdYK/MeeF+0uGPvp0F8KvkrasTONInBYzV/ef0DSyCVs/wpNtt+GB3oZCuuG9k525i1VRw7urYDvrgN4kwete5qJqcO"
+    "YOAGsA/Zgo1EmxPlzdU+sX8cnaEdCdmYpjr/Yr0+PugJwcO+si1r/rMbA4iN9r1zhfRkQFksHkRpx/IbhPNH98Z+sK+GKCeEnLBE"
+    "AJ9WymM/4X6Jk2soR9ILv3hnPkCp532WWeOjGfMoLOUrgQEt8e07zOBZgTzH5wt2zgSlTCpiBlM45uQGnonTBPslsmhBQcg+hqfD"
+    "mcXBUkYy28c4a7FYfiuzZ55OXi6lxsxvOU/cRjv94EnHYIegYqOEDI2ii67PIRQGp39uFg27wtM7l5TuLi4yvM5p1y/s78jxcHlK"
+    "ZzLuMtRa6cc8QknSif9FwThcyw1B5p/nBkC5qFH5D3qkiznx8L90P2ahRdFsZM2KHAUwRvuhW6zfLmRhcP3Dl/ft24OKmoH7S8jB"
+    "6yKHV7fPHOjbLcbiFFWsz5HMnOVye/8WgYy8TiLK5QsULffxunQkCa9tGgb7Lccg5KYoNVosembjQfbofvH9hwhM6CY7Et26WjOD"
+    "mysRObgMfYAn+vj5Crgwsb8dh9Su8WKLewGfygnhb9l0NAhxWIgXHNUzfIKzFkCPrQi9lfr5e32YIL5KFK7Yd3HrpvuTEkCrDTcB"
+    "ZB2CO++MjayhahAqa+QWTY8C26P1lRr4sUST/LRX14Xf+siE/mLIDzs72hpviQvyoLcE5/z3K8zXmL+ldP595Tz+llqHbkQzRuCR"
+    "+JestgwMOhxG2SgKo13FM5GKiz6ebtzD8JXdq0aJ2UIwzZcEZHPyLD2Kfl3dWhJm+dkuyI02gRjLPGdXaNyvxAwwgCD4FBsZMHkd"
+    "KZ0YKFgWAgEHI/RRyFgdlfIwkdcYwBBBu5vf4S/mJBhS2rDzMYV1gkOadp0h98KkmYqCA3y1+UaXkjrueLCv/dwP6L7q3/ZFKmQF"
+    "WUZA+prkIWyVLp0TqUF5I0R9hQGlfI9NEs0XfQn9bxJulSZ3JAEx8sioBsRNiMKY1ksetBtUg5vODAf6J5KqtjhwZMqdPvu5LbNa"
+    "ly6vTzVY7CNu96QV/jievOEd5GwBAlmU6EOk0/OKj2CXPxB0FjsEIpWYkiLR0p6+m7pTxgUnCXXZMC2mJXgecakfHzfgv4s+4fDa"
+    "yCvVLFUNDAQ+ebcm2zpfXBXoAcFxUAP9ovreoNJ4E1KK4nvffayyZ0FJoW4eu4E6IAvWjTHGqCh4/OA8v0XHTmDYS/dY4zxRUCy+"
+    "zHEnly8BEmfjLKMGHjLn29/f51bpmSFAeZX2ikG9kY2W6IGAsJYnSAqovH3PaxPLQLN+xQZ9qlc/7D7nSkwPwyjBACO2xEYQHp56"
+    "lGnmRB93Y8QyD8LzlN1goKIw591fJESDjGO2xeu5Ts+Eq18D+16a1MLHHbgNT4ZqvrRp88Ttnv0+JEpIMZ1KbrnGCN0BHzx2zihx"
+    "IoO8C9VdIqSjJblOnMwAP3G62fDBC2F3jFHjvyNY/cUQY/MpweKSSXLx3ragzXiaCpuJayhhsgqaLCVKu8S46zhQIxJBx+lE7sB/"
+    "etKj9o5uajQuNv6Dy8zlFhBjKvGISak5WEnpzvFStunx2eC7UWN+A=="
+)
+
+# sig: the super user's signature.
+SIG = (
+    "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"
+    "1wAAAAAAAAAAAAAAAAAAABAgLEE="
+)

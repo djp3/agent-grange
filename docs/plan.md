@@ -678,6 +678,9 @@ reaches `develop` by fast-forward, on Don's word, once its checks pass.
 | R8.10 to R8.14, R10.7: hardening | 10 | compose checks, the headscale test, a hand check on the Mac |
 | R8.15: Python files compiled at build | after 10 | `test_layout.py` inside the image |
 | R5.28, R9.16: ids from other granges | after 10 | `test_model.py`, `test_gossip.py` |
+| R4.10 to R4.13, R8.2: key entries and the check of a signature | after 10 | `test_keys.py`, inside the image for its OpenSSL |
+| R5.29 to R5.31, R5.33: `PUT /v1/key` and where an entry shows | after 10 | `test_key_route.py`, the plain driver |
+| R5.32, R5.34: one super user key for a mesh, and entries from other granges | after 10 | `test_key_gossip.py`, the plain driver |
 | R10.1 to R10.6 | 1 to 9 | they are the checks above |
 
 ## Risks and how the plan handles them

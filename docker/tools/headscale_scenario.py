@@ -55,7 +55,8 @@ RESULTS: list = []
 # Run inside a sidecar's namespace: one gossip repair request to target:7789.
 GOSSIP_PROBE = (
     "import json,sys,urllib.request,urllib.error\n"
-    "b=json.dumps({'proto':1,'group':'default','from':'probe','digest':{},'records':[]}).encode()\n"
+    "b=json.dumps({'proto':2,'group':'default','superuser_public_key_hash':None,'from':'probe',"
+    "'digest':{},'records':[]}).encode()\n"
     "r=urllib.request.Request('http://'+sys.argv[1]+':7789/v1/gossip',data=b,method='POST')\n"
     "try:\n  print(urllib.request.urlopen(r,timeout=4).status)\n"
     "except urllib.error.HTTPError as e:\n  print(e.code)\n"

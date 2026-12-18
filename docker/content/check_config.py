@@ -15,13 +15,14 @@ from __future__ import annotations
 import os
 import sys
 
-from grange.config import EX_CONFIG, Config, ConfigError, check_grange_id
+from grange.config import EX_CONFIG, Config, ConfigError, check_grange_id, check_signatures
 
 
 def main() -> None:
     try:
         cfg = Config.from_env()
         check_grange_id(os.environ.get("GRANGE_ID", ""))
+        check_signatures(cfg)
     except ConfigError as e:
         print(f"REFUSING TO START: {e}", file=sys.stderr, flush=True)
         sys.exit(EX_CONFIG)

@@ -44,10 +44,12 @@ class OneOf:
 INT, NUM, STR, BOOL = "integer", "number", "string", "boolean"
 SENT = {"push": INT, "repair": INT, "probe": INT}
 RECORD = {"incarnation": INT, "rev": INT, "counter": INT, "seen_age_s": NUM, "farm_age_s": Null(NUM),
-          "farm_stale": BOOL, "agents": INT, "held_for_s": NUM, "admitted": OneOf("first", "restart", "readmit")}
+          "farm_stale": BOOL, "agents": INT, "held_for_s": NUM, "admitted": OneOf("first", "restart", "readmit"),
+          "key": BOOL}
 MESH = {
     "grange": STR, "address": STR, "group": STR, "proto": INT,
     "incarnation": INT, "rev": INT, "counter": INT, "cursor": INT, "uptime_s": NUM,
+    "key": BOOL, "superuser_public_key_hash": Null(STR),
     "image": {"commit": STR, "tag": STR, "tag_commit": Null(STR),
               "verdict": OneOf("fresh", "ahead", "unverifiable", "unknown")},
     "freshness": {"last_polled": Null(STR), "last_summary": STR, "recheck_seconds": NUM, "polls": INT,
@@ -67,8 +69,9 @@ MESH = {
     }],
     "forgotten": [{"id": STR, "why": OneOf("expired", "left"), "removed_age_s": NUM, "forget_left_s": NUM,
                    "incarnation": INT, "counter": INT}],
-    "rejected": {"proto": INT, "group": INT, "identity": INT, "overflow": INT},
-    "refusals": [{"source": STR, "address": Null(STR), "kind": OneOf("proto", "group", "identity", "overflow"),
+    "rejected": {"proto": INT, "group": INT, "superuser": INT, "identity": INT, "key": INT, "overflow": INT},
+    "refusals": [{"source": STR, "address": Null(STR),
+                  "kind": OneOf("proto", "group", "superuser", "identity", "key", "overflow"),
                   "status": OneOf(403, 409, 413), "count": INT, "last_age_s": NUM, "note": STR}],
 }
 PING_RESULT = {"ok": BOOL, "latency_ms": Null(NUM), "path": OneOf("direct", "derp", "peer_relay", None),
@@ -193,7 +196,7 @@ class ViewsTest(unittest.TestCase):
         mesh = self.get("/v1/mesh")
         self.assertEqual(mismatches(mesh, MESH), [])
         self.assertEqual((mesh["grange"], mesh["address"], mesh["group"], mesh["proto"]),
-                         ("djp3", "100.64.0.5:7789", "default", 1))
+                         ("djp3", "100.64.0.5:7789", "default", 2))
         self.assertEqual([p["address"] for p in mesh["peers"]], [IVAN, ALICE, FRANK])     # byte order
         self.assertEqual(mesh["image"], {"commit": "a" * 40, "tag": "agent-grange-latest",
                                          "tag_commit": None, "verdict": "unknown"})

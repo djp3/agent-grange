@@ -109,7 +109,15 @@ than the current cursor answers at once, which covers a grange restart.
     at most once every 2 seconds, and never on a timer.
   - `POST /v1/tailnet/ping?peer=<id or address>`: one ping to one grange
     device, one at a time, with a 2-second limit.
-- All three use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
+- **A key entry** is put with `PUT /v1/key`: this grange's own public key,
+  signed by the mesh's super user (requirements sections 4.4 and 5.6). The
+  grange takes it only if it is for this grange's id and group and the
+  signature checks against `GRANGE_SUPERUSER_PUBLIC_KEY`, then carries it in
+  its record, so every board shows it as that grange's `key`. It is held in
+  memory: after a restart it is put again. Keys and signatures are ML-DSA-44
+  (FIPS 204), a post-quantum signature scheme; the tailnet's encryption is not
+  post-quantum (R9.18).
+- All of these use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
   published, and nothing but the grange reaches into the sidecar (R9.14): a
   program that wants to know what the sidecar reports reads `/v1/tailnet`.
 
@@ -134,8 +142,12 @@ controls Docker on the machine (R8.13).
 
 Everything is in `.env`, documented key by key in `.env.example`. An empty
 value means the default, and the defaults live in `content/grange/config.py`.
-Three keys must be equal on every grange in a mesh: `GRANGE_GOSSIP_PORT`,
-`GRANGE_GROUP`, and `TS_TAG`. Timing keys are local: you may try a value in
+Four keys must be equal on every grange in a mesh: `GRANGE_GOSSIP_PORT`,
+`GRANGE_GROUP`, `TS_TAG`, and `GRANGE_SUPERUSER_PUBLIC_KEY`. The last is the
+super user's public key, and a team sets it together: a grange with a
+different value, or with none where the others have one, is refused by the
+rest with 409 and counted in `/health` under `rejected.superuser` (R5.34).
+Timing keys are local: you may try a value in
 your own `.env`; a team-wide change is a new default in the code.
 
 ### Working ahead of the tag
@@ -290,5 +302,6 @@ python3 tools/query_server.py /health
 - Any restart policy: a refusal would become a crash loop, and the grange is
   meant to stay down until `make up` (R8.9). Compose sets none.
 - Building with plain `docker compose` instead of `make`: metadata is `unknown`.
-- Different `GRANGE_GOSSIP_PORT`, `GRANGE_GROUP`, or `TS_TAG` on one teammate:
-  that grange silently forms a mesh of one.
+- Different `GRANGE_GOSSIP_PORT`, `GRANGE_GROUP`, `TS_TAG`, or
+  `GRANGE_SUPERUSER_PUBLIC_KEY` on one teammate: that grange forms a mesh of
+  one.

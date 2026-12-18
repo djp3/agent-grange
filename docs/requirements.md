@@ -44,6 +44,8 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 | rev | the content version of a record; moves only when its content changes |
 | counter | the liveness version of a record; moves on every heartbeat and every content change |
 | digest | one line per grange: its id and the versions the sender holds for it |
+| super user | the person whose key signs each grange's key; one for a mesh |
+| key entry | a grange's public key together with the super user's signature over it (4.4) |
 | discovered peer | a device carrying the grange tag in the sidecar's peer list |
 | live peer | a discovered peer in the live set of R6.10: unexpired record, or online hint and no failed mark |
 | mesh | all granges that gossip with each other |
@@ -119,7 +121,9 @@ The v1 unit of status is a triple reported by farm:
   entries. Grange does not deduplicate. `owner` stays on every agent entry, as
   farm reports it; it is not lifted to the record.
 - **R4.3** Every string field is limited to 256 bytes; a record carries at most
-  200 agents. Pushes that exceed either limit are rejected with 413.
+  200 agents. Pushes that exceed either limit are rejected with 413. The two
+  long strings of a key entry are not under this cap: each has one length it
+  must be (R4.11).
 - **R4.4** No other field about a session leaves the machine: no transcripts,
   prompts, tokens, paths, hostnames, or timestamps from farm. If farm sends
   any other field on an agent entry, grange drops it, does not reject the
@@ -132,7 +136,7 @@ grange id. Only the owning grange ever writes it.
 
 ```json
 {
-  "proto": 1,
+  "proto": 2,
   "group": "default",
   "grange": "djp3",
   "incarnation": 1763323200123,
@@ -141,6 +145,7 @@ grange id. Only the owning grange ever writes it.
   "farm_age_s": 7.2,
   "farm_stale": false,
   "leaving": false,
+  "key": { "...": "a key entry as in 4.4, or null" },
   "agents": [
     {"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"},
     {"owner": "djp3", "name": "acme-web-pr-102 review",   "state": "waiting"}
@@ -155,19 +160,20 @@ grange id. Only the owning grange ever writes it.
 | `grange` | grange, from `.env` | the grange id |
 | `incarnation` | grange | chosen at start from the local clock in milliseconds, corrected per R4.8 |
 | `counter` | grange | liveness version: increases on every heartbeat and every content change |
-| `rev` | grange | content version: increases only when `agents`, `farm_stale`, or `leaving` change |
+| `rev` | grange | content version: increases only when `agents`, `farm_stale`, `leaving`, or `key` change |
 | `farm_age_s` | grange | seconds since farm last pushed; `null` until the first push |
 | `farm_stale` | grange | true when farm has been silent too long (R6.3); owned by the origin |
 | `leaving` | grange | true on the final record sent during clean shutdown |
+| `key` | whoever holds the entry, through `PUT /v1/key`; relayed by grange | this grange's key entry (4.4), or `null` |
 | `agents` | farm, relayed by grange | the sessions farm reports, full list, replaces the previous list |
 
-The content fields are `agents`, `farm_stale`, and `leaving`; `rev` versions
-them. `counter` and `farm_age_s` are liveness fields: every sender writes its
-own stored liveness for that grange into a body it sends, `counter` as last
-refreshed (R4.5) and `farm_age_s` aged by the time the sender has held it. A
-digest entry carries the same two values. So a relayed body may carry a later
-`counter` than the origin put in it, and a body is never older, in liveness,
-than its sender's knowledge.
+The content fields are `agents`, `farm_stale`, `leaving`, and `key`; `rev`
+versions them. `counter` and `farm_age_s` are liveness fields: every sender
+writes its own stored liveness for that grange into a body it sends, `counter`
+as last refreshed (R4.5) and `farm_age_s` aged by the time the sender has held
+it. A digest entry carries the same two values. So a relayed body may carry a
+later `counter` than the origin put in it, and a body is never older, in
+liveness, than its sender's knowledge.
 
 - **R4.5** Merge rule, two parts.
   *Content:* a body replaces the stored body for the same grange id when its
@@ -358,6 +364,86 @@ on, it moves when everyone on his board expires and again when the repair
 refills it. If the stopwatch stood still, it moves only for what really
 changed while he slept.
 
+### 4.4 Key entry
+
+A grange may carry a public key that the mesh's super user has signed. The
+super user is a person. The signing is done somewhere else, and grange never
+holds a private key, the super user's or its own. What grange carries is the
+result, a key entry. Keys and signatures are ML-DSA-44, the post-quantum
+signature scheme of FIPS 204 (R9.18), and they are long, so the two long
+strings are cut short here:
+
+```json
+{
+  "signed": {
+    "v": 1,
+    "group": "default",
+    "grange": "djp3",
+    "key": "ml-dsa-44:URqYHY4ogYHUrIdRFhSH9BPJ…"
+  },
+  "sig": "01TKkLWfy3K2ImSwK7W0fGHM…"
+}
+```
+
+The whole entry, with the super user key it verifies against, is in
+`docker/tests/key_example.json`. As compact JSON it is 5060 bytes.
+
+| field | meaning |
+|---|---|
+| `signed` | everything the signature covers, and nothing else |
+| `signed.v` | which form of signed text this is; 1 |
+| `signed.group` | the mesh the key is for |
+| `signed.grange` | the grange the key is for |
+| `signed.key` | the grange's public key: `ml-dsa-44:` and the key's 1312 bytes in base64 |
+| `sig` | the super user's ML-DSA-44 signature over the signed text (R4.10): 2420 bytes in base64 |
+
+- **R4.10** The signed text. The signature is over four lines of UTF-8, each
+  ended by a line feed: `agent-grange key v1`, then the group, the grange id,
+  and the key exactly as `signed.key` writes it. Grange builds this text from
+  the fields. It does not take it from the JSON as it arrived, so the order of
+  the fields and the spacing of the JSON do not matter. The group and the id
+  are in the text so that an entry cannot be moved to another grange or to
+  another mesh. The signature is ML-DSA-44 as FIPS 204 gives it, over the text
+  itself and not over a hash of it (the standard's pure form), with an empty
+  context string. That is what OpenSSL does when it is asked for nothing else.
+  For the example entry the text is 1796 bytes, its last line cut short here as
+  above:
+
+  ```
+  agent-grange key v1
+  default
+  djp3
+  ml-dsa-44:URqYHY4ogYHUrIdRFhSH9BPJ…
+  ```
+
+- **R4.11** A well-formed entry. `signed` and `sig` are present. `v` is the
+  integer 1. `group` is a string within the cap of R4.3. `grange` follows the
+  rule for `GRANGE_ID` (section 7). `key` is `ml-dsa-44:` followed by the 1752
+  characters of base64 that 1312 bytes make. `sig` is the 3228 characters of
+  base64 that 2420 bytes make. Base64 here uses the standard alphabet with
+  padding, in the one spelling that decoding and encoding again gives back. Any
+  other field is dropped (R9.10). Being well formed says nothing about who
+  signed the entry.
+- **R4.12** A verified entry. An entry is verified when it is well formed and
+  its signature checks against `GRANGE_SUPERUSER_PUBLIC_KEY` (section 7) over
+  the text of R4.10. Every grange in a mesh has the same key (R5.34), so every
+  grange reaches the same answer. A grange with no super user key verifies
+  nothing. Example: the entry in `docker/tests/key_example.json` verifies
+  against the super user key in that file, which begins
+  `ml-dsa-44:0zupRIf+lw28W33blGqFV/uu…`. Change `djp3` to `bob` in the entry,
+  or one character of its key, and it no longer does.
+- **R4.13** The entry in a record. A record's `key` is the origin's key entry,
+  or `null`. The entry is for that record: its `signed.grange` equals the
+  record's `grange` and its `signed.group` the record's `group`. It is a
+  content field, so a new entry is a new `rev`, and every grange holds the same
+  entry for one `(incarnation, rev)` (R4.9). A grange never holds or relays an
+  entry that is not verified (R5.29, R5.32). An entry adds about 5 KB to a
+  body: a record with ten agents is about 1 KB without one and about 6 KB with
+  one. A body travels when its content changes and when a peer lacks it, so the
+  idle traffic of R6.15, which is digests, does not grow. At the design size a
+  repair response that carries every body is about 600 KB, inside the 1 MiB of
+  R5.17; 174 such bodies fit, and beyond that the sender trims as R5.17 says.
+
 ## 5. Interfaces
 
 All bodies are JSON. All timing fields are relative ages in seconds computed by
@@ -405,6 +491,7 @@ machine.
       "seen_age_s": 0.0,
       "farm_age_s": 7.2,
       "farm_stale": false,
+      "key": { "...": "the key entry of 4.4" },
       "agents": [{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}]
     },
     {
@@ -412,6 +499,7 @@ machine.
       "seen_age_s": 2.4,
       "farm_age_s": 95.0,
       "farm_stale": true,
+      "key": null,
       "agents": [{"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"}]
     }
   ]
@@ -423,7 +511,8 @@ machine.
   first and the others follow in order of grange id.
 - **R5.6** `cursor` is a local integer that increases, by at least one,
   whenever one or more of these events occur: the local agent list changes;
-  the local `farm_stale` flips; a peer body is accepted with a new
+  the local `farm_stale` flips; the local key entry changes (R5.30); a peer
+  body is accepted with a new
   `(incarnation, rev)`, including the first body from a peer; a peer expires,
   leaves, or is readmitted. Several events at once may move it by one or by
   more, so clients compare cursors for equality only. Heartbeats, digest
@@ -445,7 +534,8 @@ machine.
 - **R5.9** `seen_age_s` is how long since this grange last refreshed that
   peer's liveness (R4.5), by body or digest. `farm_age_s` is the last relayed
   value plus the time since it was received. `farm_stale` is the origin's flag
-  (R6.3), relayed unchanged.
+  (R6.3), relayed unchanged. `key` is that grange's key entry, or `null`
+  (R5.33).
 
 ### 5.3 Grange to grange, tailnet
 
@@ -453,8 +543,9 @@ machine.
 
 ```json
 {
-  "proto": 1,
+  "proto": 2,
   "group": "default",
+  "superuser_public_key_hash": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
   "from": "djp3",
   "digest": {
     "djp3":  [1763323200123, 418, 12, 7.2],
@@ -514,19 +605,44 @@ as the sender holds it at that moment.
   `grange` is `bob` followed by an escape sequence. Without this rule every
   board would list it, and a program that shows the board in a terminal could
   pass the sequence on to it. With it the sender gets 400 and no board changes.
+- **R5.34** One super user for a mesh. `superuser_public_key_hash` in the top
+  section of every gossip message says which super user key its sender has:
+  `sha256:` and the SHA-256 of the key's 1312 bytes in 64 hexadecimal digits,
+  or `null` when the sender has none. A grange whose own value differs refuses
+  the message with 409 and merges nothing, as for another `group` (R5.11): it
+  is logged once per peer and counted in `/health` as `rejected.superuser`. A
+  repair response that differs is not used, and the exchange counts as failed.
+  The two granges are then shut out of each other's gossip. Each refuses what
+  the other sends, each marks the other's address failed (R6.20) and tries it
+  again only as R6.10 and R6.20 allow, and each drops the other's record from
+  its board within about `EXPIRE_SECONDS`. No list of refused granges is kept:
+  when the `.env` is corrected and the grange starts again, its next message is
+  taken. `null` equals `null`, so a mesh in which no grange has a super user
+  key runs as it did. The hash is for comparing and not for trust: a grange
+  verifies entries only against the key in its own `.env` (R4.12). Example: the
+  key of R4.12 gives
+  `sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d`.
+  Bob mistypes one character of the key in his `.env`. His grange starts, and
+  every exchange with the others is refused in both directions: he never
+  appears on their boards and they never appear on his. `/health` on each side
+  shows `rejected.superuser` climbing, and `/v1/mesh` lists the refusals
+  (R5.25). He corrects the line and starts again, and within the 5 seconds of
+  R6.14 he is on every board.
 
 ### 5.4 Health and version
 
 - **R5.14** `GET /health` returns 200 while the image is current with: the
   freshness block as today; `cursor`; `incarnation`; `peers_discovered`,
   `peers_live`; `last_gossip_age_s`; `rejected` counts for `proto`, `group`,
-  `identity`, and `overflow`; `duplicate_id`. `last_gossip_age_s` is the time
-  since the last successful gossip exchange in either direction, and `null`
-  until the first. `rejected.proto` and `rejected.group` count incoming
-  messages refused under R5.11; `rejected.identity` counts those refused
-  under R5.12 or R5.13; `rejected.overflow` counts messages refused with 413
-  and ids ignored beyond the record cap (R5.17). It returns 503 while the
-  image is stale, as the existing freshness design specifies.
+  `superuser`, `identity`, `key`, and `overflow`; `duplicate_id`.
+  `last_gossip_age_s` is the time since the last successful gossip exchange in
+  either direction, and `null` until the first. `rejected.proto` and
+  `rejected.group` count incoming messages refused under R5.11, and
+  `rejected.superuser` those refused under R5.34; `rejected.identity` counts
+  those refused under R5.12 or R5.13; `rejected.key` counts those refused for a
+  key entry that is not verified (R5.32); `rejected.overflow` counts messages
+  refused with 413 and ids ignored beyond the record cap (R5.17). It returns
+  503 while the image is stale, as the existing freshness design specifies.
 - **R5.15** `GET /version` returns the baked git metadata.
 - **R5.16** While stale, every route including `/v1/gossip` returns 503 and
   the scheduler stops sending, so a stale grange drops out of the mesh and its
@@ -543,7 +659,7 @@ none of them.
   only, with no authentication (R3.3, R9.9). While the image is stale they
   answer 503 like every other route; none of them is an exception to R5.16.
   They change nothing about gossip: no new field crosses the tailnet, `proto`
-  stays 1, and no timer in section 6 runs differently because of them.
+  stays as it is, and no timer in section 6 runs differently because of them.
   Nothing they serve leaves the machine. Every field ending in `_age_s`,
   `_for_s`, or `_left_s` is in seconds as of the moment the response is
   built. A method a route does not accept is refused with 405. A grange whose
@@ -556,8 +672,10 @@ shown; commit ids are shortened here.
 
 ```json
 {
-  "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 1,
+  "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 2,
   "incarnation": 1763323200123, "rev": 12, "counter": 418, "cursor": 381,
+  "key": true,
+  "superuser_public_key_hash": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
   "uptime_s": 4063.5,
   "image": {"commit": "4f1c9a2", "tag": "agent-grange-latest",
             "tag_commit": "4f1c9a2", "verdict": "fresh"},
@@ -584,14 +702,14 @@ shown; commit ids are shortened here.
       "bytes_out": 181460, "bytes_in": 183020, "lag": 0,
       "record": {"incarnation": 1763322000047, "rev": 9, "counter": 535,
                  "seen_age_s": 0.8, "farm_age_s": 12.0, "farm_stale": false, "agents": 5,
-                 "held_for_s": 4061.9, "admitted": "first"}
+                 "held_for_s": 4061.9, "admitted": "first", "key": false}
     }
   ],
   "forgotten": [
     {"id": "frank", "why": "expired", "removed_age_s": 30.2, "forget_left_s": 569.8,
      "incarnation": 1763322960091, "counter": 423}
   ],
-  "rejected": {"proto": 0, "group": 0, "identity": 1, "overflow": 0},
+  "rejected": {"proto": 0, "group": 0, "superuser": 0, "identity": 1, "key": 0, "overflow": 0},
   "refusals": [
     {"source": "100.64.0.40", "address": null, "kind": "identity", "status": 403,
      "count": 1, "last_age_s": 815.0, "note": "source device does not carry the grange tag"}
@@ -603,6 +721,7 @@ shown; commit ids are shortened here.
 |---|---|
 | `grange`, `address`, `group`, `proto` | this grange's id, its own address for topology (R6.19), its `GRANGE_GROUP`, the protocol version |
 | `incarnation`, `rev`, `counter` | of this grange's own record (4.2) |
+| `key`, `superuser_public_key_hash` | whether this grange's own record carries a key entry, and what this grange sends under that name (R5.33, R5.34) |
 | `cursor` | the board's cursor (R5.6) |
 | `uptime_s` | since this grange started |
 | `image` | `commit`: what the image was built from. `tag`: the kill-switch tag. `tag_commit`: the commit the tag last resolved to, null before the first poll. `verdict`: what the most recent poll found, `fresh`, `ahead`, or `unverifiable` (it could not tell, and the earlier state stands), and `unknown` before the first poll or with the check skipped |
@@ -884,6 +1003,63 @@ reads.
    date and nothing else. After `make update` the routes answer again. The
    grange is a new process, so its counts and ledgers start from zero.
 
+### 5.6 Key entry to grange, localhost
+
+`PUT /v1/key`
+
+The body is one key entry (4.4), the one for this grange. It is served on the
+local API only, with no authentication (R9.9), and answers 503 while the image
+is stale (R5.16).
+
+- **R5.29** What is taken. Grange takes the entry only when all of these hold,
+  and checks them in this order. The body is at most 8 KiB, or it is refused
+  with 413 before it is read. It is a well-formed entry (R4.11), or 400. This
+  grange has a super user key, or 409. The entry is for this grange, with
+  `signed.grange` its `GRANGE_ID` and `signed.group` its `GRANGE_GROUP`, or
+  409. It is verified (R4.12), or 403. A refusal says which of these failed and
+  changes nothing.
+- **R5.30** Taking it. Grange answers 204. If the entry differs from the one it
+  holds, that is a content change: `rev` and `counter` increase, the record is
+  pushed at once (R6.11), and the cursor moves (R5.6). The same entry again
+  changes nothing. A grange holds one entry, and a new one replaces it. No
+  route removes an entry; a restart does (R5.31).
+- **R5.31** Not kept. The entry is held in memory, like everything else a
+  grange knows (R6.17). After a restart the record carries `"key": null` until
+  the entry is put again. A grange never asks for it.
+- **R5.32** Entries from other granges. In a gossip message a record's `key` is
+  `null` or a well-formed entry for that record (R4.11, R4.13). A message with
+  one that is neither is refused whole with 400 and nothing in it is merged, as
+  with a bad id (R5.28). The entry must also be verified (R4.12). A message
+  with an entry that is not is refused whole with 403, nothing in it is merged,
+  and it is counted in `/health` as `rejected.key`. A repair response with
+  either fault is not used, and the exchange counts as failed. No working
+  grange is refused by this: a grange publishes only an entry that passed
+  R5.29, and every grange in the mesh checks against the same key (R5.34), so
+  only a violator sends an entry that fails. A grange with no super user key
+  can verify nothing, and so refuses every entry.
+- **R5.33** Where an entry shows. `/v1/agents` gives every grange a `key`: its
+  key entry, or `null`. Every entry a grange holds is verified (R4.13), so a
+  key read from a board is one the super user signed. `/v1/mesh` gives
+  `superuser_public_key_hash`, which is what this grange sends under that name
+  (R5.34), and a `key` for this grange and in each peer's `record`, true when
+  the record carries an entry.
+
+Example. Don is the super user, and every teammate's `.env` has his public key
+as `GRANGE_SUPERUSER_PUBLIC_KEY`.
+
+1. Alice's entry, signed by Don for `alice` in `default`, is put to her grange.
+   It answers 204. Her `rev` goes from 3 to 4, the record is pushed, and Don's
+   and Bob's boards show her `key` within the 5 seconds of R6.14.
+2. The same entry is put to Bob's grange. It is well formed and Don signed it,
+   but it is for `alice`: 409, and Bob's record is unchanged.
+3. Bob puts an entry for `bob` that he signed with a key of his own. 403. His
+   record keeps `"key": null`.
+4. A device with the grange tag sends Don's grange a record for `bob` that
+   carries that entry. The message is refused with 403 and nothing in it is
+   merged, `rejected.key` on Don's grange goes up by one, and no board changes.
+5. Alice runs `make update`. Her grange starts with a new incarnation and
+   `"key": null`, and every board shows that until her entry is put again.
+
 ## 6. Behaviour
 
 ### 6.1 Startup
@@ -1163,6 +1339,7 @@ into the image and never committed.
 | `GRANGE_PORT` | `7788` | localhost port farm, frolic, and grange-viz use |
 | `GRANGE_GOSSIP_PORT` | `7789` | tailnet port for `/v1/gossip` |
 | `GRANGE_GROUP` | `default` | mesh name carried in every record |
+| `GRANGE_SUPERUSER_PUBLIC_KEY` | empty | the super user's public key: `ml-dsa-44:` and its 1312 bytes in base64, 1762 characters in all. Empty means this grange has no super user key (R4.12, R5.34) |
 | `TS_AUTHKEY` | required for tailnet mode | reusable tagged pre-auth key from headscale |
 | `HEADSCALE_URL` | required for tailnet mode | login server for the sidecar |
 | `TS_TAG` | `tag:grange` | tag that marks peers |
@@ -1192,6 +1369,12 @@ grange's `HEARTBEAT_SECONDS` must stay well under every peer's
 `EXPIRE_SECONDS`. One teammate can try a timing value in their own `.env`; a
 team-wide change is a new default in the code, which is a release and a tag
 move.
+
+`GRANGE_SUPERUSER_PUBLIC_KEY` must be equal on every grange in a mesh as well,
+and gossip holds each grange to it: one with a different value, or with none
+where the others have one, is refused by the rest (R5.34). So a team sets it
+together. It is a public key and not a secret. A value that is not a key stops
+the grange at start with a one-line reason, as a bad `GRANGE_ID` does (R8.1).
 
 The caps in R4.3 and R5.17, the resume gap in R6.22, and the limits of
 section 5.5 (the 2 seconds a read of the daemon stays current, the 2 seconds
@@ -1225,7 +1408,13 @@ grange port. What farm reports is farm's concern (R5.4).
   server as a device name. When `check` or `grange` refuses, `make up` shows
   the reason from its log.
 - **R8.2** The grange image stays `python:3.12-slim` with the standard library
-  only. Any dependency needs a stated reason.
+  only. Any dependency needs a stated reason. Checking a signature (R4.12) is
+  not one: it uses the OpenSSL library that the image's Python is already built
+  on, called through the standard library's `ctypes`, and nothing is installed
+  for it. That library must be OpenSSL 3.5 or later, the first with ML-DSA, and
+  the image's is. A grange with a super user key checks one signature whose
+  answer it knows when it starts, and refuses to start if the library cannot do
+  that.
 - **R8.3** Makefile targets: `make up`, `make down`, `make update`, `make logs`
   (follows the grange service), `make info`, `make test`, `make test-sim`,
   `make test-host`, `make test-plain`, `make test-headscale` (R8.8). `make
@@ -1378,7 +1567,29 @@ grange port. What farm reports is farm's concern (R5.4).
   another grange said when it refused. Any of these may hold control
   characters, and grange neither removes them nor rejects them. A program that
   shows such text makes it safe for the place it shows it in: in a terminal, a
-  control character is an instruction. Grange ids need no such care (R5.28).
+  control character is an instruction. Grange ids need no such care (R5.28),
+  nor do the `grange`, `key`, and `sig` of a key entry, each of which has a
+  fixed alphabet (R4.11). The entry's `group` does need it. It is always this
+  grange's own `GRANGE_GROUP` (R4.13, R5.11), and a group may hold any
+  character.
+- **R9.17** What a key entry proves. A verified entry proves that whoever holds
+  the super user's private key signed that public key for that grange id in
+  that group. It proves nothing about who sent a message or a record: gossip is
+  not signed, and a peer's identity still comes from the tailnet alone (R9.7).
+  An entry cannot be withdrawn. An older entry for the same id still verifies,
+  and a device with the grange tag could send a record that carries it. Neither
+  the super user's public key nor an entry is a secret. No private key is given
+  to a grange, and none is in the repo or the image. Any process on the machine
+  can put an entry (R9.9), but only one the super user signed for this grange
+  is taken (R5.29).
+- **R9.18** Post-quantum, and what is not. The super user's key, each grange's
+  key, and the signature on an entry are ML-DSA-44 (FIPS 204), so no key entry
+  rests on a problem a quantum computer is expected to solve. That covers
+  signatures only. What granges say to each other is encrypted by the tailnet,
+  with WireGuard, which is not post-quantum, and grange adds no encryption of
+  its own (R9.7). Post-quantum encryption will come with the Tailscale client,
+  when the client has it (R8.11). Until then the board is as private as the
+  tailnet makes it.
 
 ### 9.3 Privacy
 
@@ -1403,7 +1614,11 @@ grange port. What farm reports is farm's concern (R5.4).
   including the never-pushed case and the push that clears it with an identical
   list (R5.3, R6.3); request validation, caps, and trimming (R4.3, R5.17); an
   id that breaks the rule, in each of the three places a message has one,
-  refused with nothing merged (R5.28); repair request and response construction
+  refused with nothing merged (R5.28); a key entry well formed, for its record,
+  and verified, with each way of failing, and the example entry of 4.4 checked
+  as it is written in `docker/tests/key_example.json` (R4.10 to R4.13, R5.29 to
+  R5.33); a message from a grange with another super user key, or with none,
+  refused in both directions (R5.34); repair request and response construction
   with sender liveness in bodies (R5.10, 4.2); live set, failed marks, and
   neighbour selection (R6.10, R6.20); the resume gap (R6.22).
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
@@ -1427,6 +1642,9 @@ grange port. What farm reports is farm's concern (R5.4).
   - a grange paused with `docker pause` past `EXPIRE_SECONDS` disappears, and
     on unpause is readmitted within 5 seconds;
   - a grange whose image is stale returns 503 on gossip and ages out;
+  - a key entry put to one grange shows as its `key` on every other grange's
+    `/v1/agents` within 5 seconds, and an entry signed with another key is
+    refused with 403 (R5.29, R5.33);
   - the same change scenario with `FANOUT=2`, so multi-hop forwarding runs over
     real sockets.
   The harness makes no claim about R6.15: with five granges every grange is
@@ -1555,6 +1773,13 @@ grange port. What farm reports is farm's concern (R5.4).
 | 42 | the other two containers (Don, 2026-12-03) | `grange` and `check` get the read-only filesystem, `no-new-privileges`, and no capabilities; the grange is also limited to 256 MiB and 256 processes, added the same day once R8.15 had explained its container's memory | leave them as they are; no limit on the grange, the first choice while its memory use was not understood |
 | 43 | compiled Python files (2026-12-03) | compiled when the image is built, the standard library's included, and never written at run time | leave the base image as it comes, which recompiled on every start and filled the kernel's cache with failed saves; only tell Python not to save, which stops the cache growing but still recompiles on every healthcheck; a longer healthcheck interval, which only slows the growth |
 | 44 | ids from other granges (2026-12-16) | held to the rule for `GRANGE_ID`, the whole message refused with 400 | any text, as before, leaving each program that shows an id to clean it; drop only the entry or record with the bad id, which hides from its sender that it was refused; the same for `owner`, `name`, and `state`, which R4.1 passes through as they come |
+| 45 | where a grange's signed key travels (2026-12-17) | in that grange's own record, as a content field, put to the grange it is for | a list of every grange's entry in each gossip message, which at 100 granges is about 500 KB a message against the budget of R6.15 and needs a merge rule of its own; the super user's key in each message, which any device with the tag could replace, so it is in `.env` |
+| 46 | an entry from another grange that is not verified (Don, 2026-12-17) | the whole message refused with 403, and nothing in it merged | store and relay it and show no key, the first draft, which fitted only while granges could differ in their super user key; drop the entry and keep the record, which breaks R4.9 |
+| 47 | a key entry across a restart (2026-12-17) | not kept; put again | a volume for the grange, which stores nothing on disk; the entry in `.env` as well |
+| 48 | the protocol version (2026-12-17) | `proto` becomes 2: a record and a message each have a new field | stay at 1 with the fields optional, where a grange built before the change relays a record without its entry under the same version |
+| 49 | checking a signature (2026-12-17) | the OpenSSL library already in the image, through `ctypes` | install a cryptography package, which would be the image's first dependency; ML-DSA written in Python in this repo |
+| 50 | one super user key for a mesh (Don, 2026-12-17) | a hash of the key in the top section of every gossip message; a grange with a different one is refused with 409, as with another group | not enforced, each grange showing only the keys its own super user signed, the first draft; a kept list of refused granges, which would go on refusing a grange after its `.env` was corrected |
+| 51 | the signature scheme (Don, 2026-12-17) | ML-DSA-44 (FIPS 204) for the super user's key and for each grange's, so that the mesh's signatures are post-quantum | Ed25519, the first draft, with 32-byte keys and 64-byte signatures against 1312 and 2420, and not post-quantum; both schemes at once, which is two things to keep right; ML-DSA-65 or 87, which are larger still |
 
 ## 12. Open items
 
@@ -1729,3 +1954,18 @@ grange port. What farm reports is farm's concern (R5.4).
   refuses it, and R9.16, which says what is still served as it came. Decision
   44, and one more unit test in R10.1. The shape of a message does not change,
   so `proto` stays 1.
+- **2026-12-17, a super user's key and signed keys for granges.** Approved by
+  Don the day it was drafted, with four changes of his: the name of the key in
+  `.env`; a hash of it in every gossip message, so that a grange with another
+  key is shut out (R5.34); a message refused when an entry in it is not
+  verified (R5.32); and ML-DSA-44 in place of Ed25519, so that the signatures
+  are post-quantum (R9.18). A mesh has a super user, whose public key each
+  grange reads from `.env` as `GRANGE_SUPERUSER_PUBLIC_KEY`. A grange can be
+  given its own public key with the super user's signature over it, and carries
+  it in its record. New section 4.4 (R4.10 to R4.13), section 5.6 with `PUT
+  /v1/key` (R5.29 to R5.33), and R5.34; `key` in the record, in `/v1/agents`,
+  and in `/v1/mesh`; `superuser_public_key_hash` in every gossip message;
+  R9.17, which says what an entry proves, and R9.18, which says what is
+  post-quantum and what is not; additions to R4.3, R5.6, R5.9, R5.14, R8.2,
+  R9.16, R10.1, and R10.2; decisions 45 to 51. A record and a message each have
+  a new field, so `proto` becomes 2.
