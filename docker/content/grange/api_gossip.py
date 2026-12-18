@@ -6,8 +6,9 @@
 
 Checks, in order, before any field is used: the stale image (503, R5.16),
 the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON
-(400), proto and group (409, R5.11), the schema and caps (400, 413), and in
-tailnet mode the identity check (403, R5.13). Each refusal kind is logged
+(400), proto and group (409, R5.11), the sender's super user key (409, R5.34),
+the schema and caps (400, 413), in tailnet mode the identity check (403,
+R5.13), and last the signature on each key entry (403, R5.32). Each refusal kind is logged
 once per peer and counted in /health, and the counted ones are kept by reason
 and source for /v1/mesh (R5.25).
 
@@ -22,7 +23,33 @@ from urllib.parse import urlsplit
 
 from .config import MAX_GOSSIP_BYTES, MAX_REFUSALS, PROTO
 from .httpbase import JsonHandler
-from .model import ValidationError, decode_json, gossip_header, json_size, parse_gossip
+from .keys import is_key_hash
+from .model import HASH_FIELD, ValidationError, decode_json, gossip_header, json_size, parse_gossip
+
+
+def _hash_shown(value) -> str:
+    """A hash short enough for a log line. What another grange sent is shown
+    only when it is a hash."""
+    if value is None:
+        return "none"
+    return value[:19] if is_key_hash(value) else "something that is not a hash"
+
+
+def other_superuser(theirs, cfg) -> Optional[str]:
+    """R5.34: why a message is refused for the super user key its sender has,
+    or None when that is this grange's own."""
+    if theirs == cfg.superuser_hash:
+        return None
+    return f"super user key {_hash_shown(theirs)} is not this grange's, {_hash_shown(cfg.superuser_hash)}"
+
+
+def unsigned_entry(records, cfg) -> Optional[str]:
+    """R5.32: the id of the first record whose key entry the super user did
+    not sign, or None. A grange with no super user key verifies nothing."""
+    for rec in records:
+        if rec.key is not None and not rec.key.verified_by(cfg.superuser_key):
+            return rec.grange
+    return None
 
 
 class GossipApp:
@@ -97,6 +124,9 @@ class GossipApp:
         if group != self.cfg.group:
             return self._refuse("group", source_ip, 409, f"group {group!r} is not {self.cfg.group!r}", "group",
                                 len(raw))
+        mismatch = other_superuser(obj.get(HASH_FIELD), self.cfg)
+        if mismatch is not None:
+            return self._refuse("superuser", source_ip, 409, mismatch, "superuser", len(raw))
         try:
             msg = parse_gossip(obj)
         except ValidationError as e:
@@ -113,6 +143,11 @@ class GossipApp:
         if self.identity is not None and not self.identity(source_ip):
             return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
                                 "identity", len(raw))
+        unsigned = unsigned_entry(msg.records, self.cfg)
+        if unsigned is not None:
+            return self._refuse("key", source_ip, 403,
+                                f"the key entry for {unsigned} is not signed by this mesh's super user",
+                                "key", len(raw))
 
         addr = self.core.address_for_source(source_ip) if self.core is not None else None
         addr = addr or source_ip
@@ -137,7 +172,7 @@ def parse_reply(raw: bytes, cfg):
     try:
         obj = decode_json(raw)
         proto, group = gossip_header(obj)
-        if proto != PROTO or group != cfg.group:
+        if proto != PROTO or group != cfg.group or other_superuser(obj.get(HASH_FIELD), cfg) is not None:
             return None
         msg = parse_gossip(obj)
     except ValidationError:
@@ -145,6 +180,8 @@ def parse_reply(raw: bytes, cfg):
     if msg.digest is None:
         return None
     if any(r.proto != PROTO or r.group != cfg.group for r in msg.records):
+        return None
+    if unsigned_entry(msg.records, cfg) is not None:
         return None
     return msg
 
