@@ -545,7 +545,7 @@ machine.
 {
   "proto": 2,
   "group": "default",
-  "superuser": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
+  "superuser-public-key-hash": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
   "from": "djp3",
   "digest": {
     "djp3":  [1763323200123, 418, 12, 7.2],
@@ -605,22 +605,22 @@ as the sender holds it at that moment.
   `grange` is `bob` followed by an escape sequence. Without this rule every
   board would list it, and a program that shows the board in a terminal could
   pass the sequence on to it. With it the sender gets 400 and no board changes.
-- **R5.34** One super user for a mesh. `superuser` in the top section of every
-  gossip message says which super user key its sender has: `sha256:` and the
-  SHA-256 of the key's 1312 bytes in 64 hexadecimal digits, or `null` when the
-  sender has none. A grange whose own value differs refuses the message with
-  409 and merges nothing, as for another `group` (R5.11): it is logged once per
-  peer and counted in `/health` as `rejected.superuser`. A repair response that
-  differs is not used, and the exchange counts as failed. The two granges are
-  then shut out of each other's gossip. Each refuses what the other sends, each
-  marks the other's address failed (R6.20) and tries it again only as R6.10 and
-  R6.20 allow, and each drops the other's record from its board within about
-  `EXPIRE_SECONDS`. No list of refused granges is kept: when the `.env` is
-  corrected and the grange starts again, its next message is taken. `null`
-  equals `null`, so a mesh in which no grange has a super user key runs as it
-  did. The hash is for comparing and not for trust: a grange verifies entries
-  only against the key in its own `.env` (R4.12). Example: the key of R4.12
-  gives
+- **R5.34** One super user for a mesh. `superuser-public-key-hash` in the top
+  section of every gossip message says which super user key its sender has:
+  `sha256:` and the SHA-256 of the key's 1312 bytes in 64 hexadecimal digits,
+  or `null` when the sender has none. A grange whose own value differs refuses
+  the message with 409 and merges nothing, as for another `group` (R5.11): it
+  is logged once per peer and counted in `/health` as `rejected.superuser`. A
+  repair response that differs is not used, and the exchange counts as failed.
+  The two granges are then shut out of each other's gossip. Each refuses what
+  the other sends, each marks the other's address failed (R6.20) and tries it
+  again only as R6.10 and R6.20 allow, and each drops the other's record from
+  its board within about `EXPIRE_SECONDS`. No list of refused granges is kept:
+  when the `.env` is corrected and the grange starts again, its next message is
+  taken. `null` equals `null`, so a mesh in which no grange has a super user
+  key runs as it did. The hash is for comparing and not for trust: a grange
+  verifies entries only against the key in its own `.env` (R4.12). Example: the
+  key of R4.12 gives
   `sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d`.
   Bob mistypes one character of the key in his `.env`. His grange starts, and
   every exchange with the others is refused in both directions: he never
@@ -675,7 +675,7 @@ shown; commit ids are shortened here.
   "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 2,
   "incarnation": 1763323200123, "rev": 12, "counter": 418, "cursor": 381,
   "key": true,
-  "superuser": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
+  "superuser-public-key-hash": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
   "uptime_s": 4063.5,
   "image": {"commit": "4f1c9a2", "tag": "agent-grange-latest",
             "tag_commit": "4f1c9a2", "verdict": "fresh"},
@@ -721,7 +721,7 @@ shown; commit ids are shortened here.
 |---|---|
 | `grange`, `address`, `group`, `proto` | this grange's id, its own address for topology (R6.19), its `GRANGE_GROUP`, the protocol version |
 | `incarnation`, `rev`, `counter` | of this grange's own record (4.2) |
-| `key`, `superuser` | whether this grange's own record carries a key entry, and what this grange sends as `superuser` (R5.33, R5.34) |
+| `key`, `superuser-public-key-hash` | whether this grange's own record carries a key entry, and what this grange sends under that name (R5.33, R5.34) |
 | `cursor` | the board's cursor (R5.6) |
 | `uptime_s` | since this grange started |
 | `image` | `commit`: what the image was built from. `tag`: the kill-switch tag. `tag_commit`: the commit the tag last resolved to, null before the first poll. `verdict`: what the most recent poll found, `fresh`, `ahead`, or `unverifiable` (it could not tell, and the earlier state stands), and `unknown` before the first poll or with the check skipped |
@@ -1040,9 +1040,9 @@ is stale (R5.16).
 - **R5.33** Where an entry shows. `/v1/agents` gives every grange a `key`: its
   key entry, or `null`. Every entry a grange holds is verified (R4.13), so a
   key read from a board is one the super user signed. `/v1/mesh` gives
-  `superuser`, which is what this grange sends under that name (R5.34), and a
-  `key` for this grange and in each peer's `record`, true when the record
-  carries an entry.
+  `superuser-public-key-hash`, which is what this grange sends under that name
+  (R5.34), and a `key` for this grange and in each peer's `record`, true when
+  the record carries an entry.
 
 Example. Don is the super user, and every teammate's `.env` has his public key
 as `GRANGE_SUPERUSER_PUBLIC_KEY`.
@@ -1961,8 +1961,8 @@ grange port. What farm reports is farm's concern (R5.4).
   given its own public key with the super user's signature over it, and carries
   it in its record. New section 4.4 (R4.10 to R4.13), section 5.6 with `PUT
   /v1/key` (R5.29 to R5.33), and R5.34; `key` in the record, in `/v1/agents`,
-  and in `/v1/mesh`; `superuser` in every gossip message; R9.17, which says
-  what an entry proves, and R9.18, which says what is post-quantum and what is
-  not; additions to R4.3, R5.6, R5.9, R5.14, R8.2, R9.16, R10.1, and R10.2;
-  decisions 45 to 51. A record and a message each have a new field, so `proto`
-  becomes 2.
+  and in `/v1/mesh`; `superuser-public-key-hash` in every gossip message;
+  R9.17, which says what an entry proves, and R9.18, which says what is
+  post-quantum and what is not; additions to R4.3, R5.6, R5.9, R5.14, R8.2,
+  R9.16, R10.1, and R10.2; decisions 45 to 51. A record and a message each have
+  a new field, so `proto` becomes 2.
