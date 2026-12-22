@@ -46,6 +46,7 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 | digest | one line per grange: its id and the versions the sender holds for it |
 | super user | the person whose key signs each grange's key; one for a mesh |
 | key entry | a grange's public key together with the super user's signature over it (4.4) |
+| serial | the number in a key entry that says which of a grange's entries is the later (R4.14) |
 | discovered peer | a device carrying the grange tag in the sidecar's peer list |
 | live peer | a discovered peer in the live set of R6.10: unexpired record, or online hint and no failed mark |
 | mesh | all granges that gossip with each other |
@@ -379,14 +380,15 @@ strings are cut short here:
     "v": 1,
     "group": "default",
     "grange": "djp3",
-    "key": "ml-dsa-44:URqYHY4ogYHUrIdRFhSH9BPJ…"
+    "serial": 1,
+    "key": "ml-dsa-44:5FeAFZCdFf+oiEs1e5bBY3sQ…"
   },
-  "sig": "01TKkLWfy3K2ImSwK7W0fGHM…"
+  "sig": "dSXKVc76Inj5S/ULwYe6AkmL…"
 }
 ```
 
 The whole entry, with the super user key it verifies against, is in
-`docker/tests/key_example.json`. As compact JSON it is 5060 bytes.
+`docker/tests/key_example.json`. As compact JSON it is 5071 bytes.
 
 | field | meaning |
 |---|---|
@@ -394,55 +396,77 @@ The whole entry, with the super user key it verifies against, is in
 | `signed.v` | which form of signed text this is; 1 |
 | `signed.group` | the mesh the key is for |
 | `signed.grange` | the grange the key is for |
+| `signed.serial` | which of this grange's entries this is: a later one has a higher number (R4.14) |
 | `signed.key` | the grange's public key: `ml-dsa-44:` and the key's 1312 bytes in base64 |
 | `sig` | the super user's ML-DSA-44 signature over the signed text (R4.10): 2420 bytes in base64 |
 
-- **R4.10** The signed text. The signature is over four lines of UTF-8, each
+- **R4.10** The signed text. The signature is over five lines of UTF-8, each
   ended by a line feed: `agent-grange key v1`, then the group, the grange id,
-  and the key exactly as `signed.key` writes it. Grange builds this text from
-  the fields. It does not take it from the JSON as it arrived, so the order of
-  the fields and the spacing of the JSON do not matter. The group and the id
-  are in the text so that an entry cannot be moved to another grange or to
-  another mesh. The signature is ML-DSA-44 as FIPS 204 gives it, over the text
-  itself and not over a hash of it (the standard's pure form), with an empty
-  context string. That is what OpenSSL does when it is asked for nothing else.
-  For the example entry the text is 1796 bytes, its last line cut short here as
-  above:
+  the serial, and the key exactly as `signed.key` writes it. The serial is
+  written in decimal digits, with no sign and no leading zero. Grange builds
+  this text from the fields. It does not take it from the JSON as it arrived,
+  so the order of the fields and the spacing of the JSON do not matter. The
+  group and the id are in the text so that an entry cannot be moved to another
+  grange or to another mesh, and the serial so that an older entry cannot be
+  given a higher one. The signature is ML-DSA-44 as FIPS 204 gives it, over the
+  text itself and not over a hash of it (the standard's pure form), with an
+  empty context string. That is what OpenSSL does when it is asked for nothing
+  else. For the example entry the text is 1798 bytes, its last line cut short
+  here as above:
 
   ```
   agent-grange key v1
   default
   djp3
-  ml-dsa-44:URqYHY4ogYHUrIdRFhSH9BPJ…
+  1
+  ml-dsa-44:5FeAFZCdFf+oiEs1e5bBY3sQ…
   ```
 
 - **R4.11** A well-formed entry. `signed` and `sig` are present. `v` is the
   integer 1. `group` is a string within the cap of R4.3. `grange` follows the
-  rule for `GRANGE_ID` (section 7). `key` is `ml-dsa-44:` followed by the 1752
-  characters of base64 that 1312 bytes make. `sig` is the 3228 characters of
-  base64 that 2420 bytes make. Base64 here uses the standard alphabet with
-  padding, in the one spelling that decoding and encoding again gives back. Any
-  other field is dropped (R9.10). Being well formed says nothing about who
-  signed the entry.
+  rule for `GRANGE_ID` (section 7). `serial` is an integer from 1 to
+  9007199254740991, the largest that every JSON reader keeps exact. `key` is
+  `ml-dsa-44:` followed by the 1752 characters of base64 that 1312 bytes make.
+  `sig` is the 3228 characters of base64 that 2420 bytes make. Base64 here uses
+  the standard alphabet with padding, in the one spelling that decoding and
+  encoding again gives back. Any other field is dropped (R9.10). Being well
+  formed says nothing about who signed the entry.
 - **R4.12** A verified entry. An entry is verified when it is well formed and
   its signature checks against `GRANGE_SUPERUSER_PUBLIC_KEY` (section 7) over
   the text of R4.10. Every grange in a mesh has the same key (R5.34), so every
   grange reaches the same answer. A grange with no super user key verifies
   nothing. Example: the entry in `docker/tests/key_example.json` verifies
   against the super user key in that file, which begins
-  `ml-dsa-44:0zupRIf+lw28W33blGqFV/uu…`. Change `djp3` to `bob` in the entry,
-  or one character of its key, and it no longer does.
+  `ml-dsa-44:cMOt/or1PBK2cqrAaTAb+nJQ…`. Change `djp3` to `bob` in the entry,
+  its serial to 2, or one character of its key, and it no longer does.
 - **R4.13** The entry in a record. A record's `key` is the origin's key entry,
   or `null`. The entry is for that record: its `signed.grange` equals the
   record's `grange` and its `signed.group` the record's `group`. It is a
   content field, so a new entry is a new `rev`, and every grange holds the same
   entry for one `(incarnation, rev)` (R4.9). A grange never holds or relays an
   entry that is not verified (R5.29, R5.32). An entry adds about 5 KB to a
-  body: a record with ten agents is about 1 KB without one and about 6 KB with
-  one. A body travels when its content changes and when a peer lacks it, so the
-  idle traffic of R6.15, which is digests, does not grow. At the design size a
-  repair response that carries every body is about 600 KB, inside the 1 MiB of
-  R5.17; 174 such bodies fit, and beyond that the sender trims as R5.17 says.
+  body: a record with ten agents, named as the two in 4.2 are, is 830 bytes
+  without one and 5897 with one. A body travels when its content changes and
+  when a peer lacks it, so the idle traffic of R6.15, which is digests, does
+  not grow. At the design size a repair response that carries every body is
+  about 593 KB, inside the 1 MiB of R5.17; 176 such bodies fit, and beyond that
+  the sender trims as R5.17 says.
+- **R4.14** The serial. The super user gives each new key for a grange a higher
+  serial than the one before. For each grange id, a grange remembers the
+  highest serial it has taken in an entry: for its own id through `PUT
+  /v1/key` (R5.29), for another's in a record (R5.35). It does not take an
+  entry with a lower serial than that. So where a newer entry has arrived, the
+  older one cannot be put back. An equal serial is not lower. The same entry
+  arriving again changes nothing, and two different entries with one serial
+  are equally current, which the super user avoids by never using a serial
+  twice for one grange. Only a verified entry raises what is remembered, so
+  only the super user can raise it. It is remembered while the grange runs,
+  also after the record it came in is gone, and not across a restart (R6.17).
+  A grange that has just started remembers nothing and takes whichever entry
+  reaches it first (R9.17). Example: Don signs a second key for `alice` with
+  serial 2, and it is put to her grange. From then on her grange answers 409 to
+  her first entry, serial 1, and every grange that has taken the second refuses
+  a record that carries the first (R5.35).
 
 ## 5. Interfaces
 
@@ -545,7 +569,7 @@ machine.
 {
   "proto": 2,
   "group": "default",
-  "superuser_public_key_hash": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
+  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
   "from": "djp3",
   "digest": {
     "djp3":  [1763323200123, 418, 12, 7.2],
@@ -621,7 +645,7 @@ as the sender holds it at that moment.
   key runs as it did. The hash is for comparing and not for trust: a grange
   verifies entries only against the key in its own `.env` (R4.12). Example: the
   key of R4.12 gives
-  `sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d`.
+  `sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345`.
   Bob mistypes one character of the key in his `.env`. His grange starts, and
   every exchange with the others is refused in both directions: he never
   appears on their boards and they never appear on his. `/health` on each side
@@ -640,9 +664,10 @@ as the sender holds it at that moment.
   `rejected.group` count incoming messages refused under R5.11, and
   `rejected.superuser` those refused under R5.34; `rejected.identity` counts
   those refused under R5.12 or R5.13; `rejected.key` counts those refused for a
-  key entry that is not verified (R5.32); `rejected.overflow` counts messages
-  refused with 413 and ids ignored beyond the record cap (R5.17). It returns
-  503 while the image is stale, as the existing freshness design specifies.
+  key entry that is not verified (R5.32) or that is older than one already
+  taken (R5.35); `rejected.overflow` counts messages refused with 413 and ids
+  ignored beyond the record cap (R5.17). It returns 503 while the image is
+  stale, as the existing freshness design specifies.
 - **R5.15** `GET /version` returns the baked git metadata.
 - **R5.16** While stale, every route including `/v1/gossip` returns 503 and
   the scheduler stops sending, so a stale grange drops out of the mesh and its
@@ -675,7 +700,7 @@ shown; commit ids are shortened here.
   "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 2,
   "incarnation": 1763323200123, "rev": 12, "counter": 418, "cursor": 381,
   "key": true,
-  "superuser_public_key_hash": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
+  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
   "uptime_s": 4063.5,
   "image": {"commit": "4f1c9a2", "tag": "agent-grange-latest",
             "tag_commit": "4f1c9a2", "verdict": "fresh"},
@@ -1016,8 +1041,9 @@ is stale (R5.16).
   with 413 before it is read. It is a well-formed entry (R4.11), or 400. This
   grange has a super user key, or 409. The entry is for this grange, with
   `signed.grange` its `GRANGE_ID` and `signed.group` its `GRANGE_GROUP`, or
-  409. It is verified (R4.12), or 403. A refusal says which of these failed and
-  changes nothing.
+  409. It is verified (R4.12), or 403. Its serial is not lower than the highest
+  this grange has taken for itself (R4.14), or 409. A refusal says which of
+  these failed and changes nothing.
 - **R5.30** Taking it. Grange answers 204. If the entry differs from the one it
   holds, that is a content change: `rev` and `counter` increase, the record is
   pushed at once (R6.11), and the cursor moves (R5.6). The same entry again
@@ -1025,7 +1051,8 @@ is stale (R5.16).
   route removes an entry; a restart does (R5.31).
 - **R5.31** Not kept. The entry is held in memory, like everything else a
   grange knows (R6.17). After a restart the record carries `"key": null` until
-  the entry is put again. A grange never asks for it.
+  the entry is put again. A grange never asks for it. The serials it remembers
+  (R4.14) go the same way.
 - **R5.32** Entries from other granges. In a gossip message a record's `key` is
   `null` or a well-formed entry for that record (R4.11, R4.13). A message with
   one that is neither is refused whole with 400 and nothing in it is merged, as
@@ -1037,6 +1064,27 @@ is stale (R5.16).
   R5.29, and every grange in the mesh checks against the same key (R5.34), so
   only a violator sends an entry that fails. A grange with no super user key
   can verify nothing, and so refuses every entry.
+- **R5.35** An older entry from another grange. This is about a body that a
+  grange would otherwise take (R4.5, R6.6): one for an id it holds no record
+  of, or with a greater `(incarnation, rev)` than the one it holds. If the
+  entry in such a body has a lower serial than the highest the grange has taken
+  for that id (R4.14), the whole message is refused with 403, nothing in it is
+  merged, and it is counted in `/health` as `rejected.key`. The refusal gives
+  both serials. A repair response with such a body is not used, and the
+  exchange counts as failed. A body the grange would not take anyway is passed
+  over as before, whatever its serial: bodies arrive late in a working mesh,
+  and a late one is no fault. So is a body for the grange's own id, which it
+  never takes (R4.8). A body with `"key": null` is taken as before, because
+  that is what a grange sends after a restart, and what is remembered for the
+  id stays. Unlike R5.32, this can refuse a working grange, in two cases. The
+  first is a grange that was given an older entry after a restart. Every grange
+  that remembers the newer one refuses its record, the refusals tell it why
+  (R5.22), and it is off their boards until the newer entry is put to it. The
+  second is a grange that started after the newer entry went round and was then
+  sent the older one. What it relays for that id is refused until the newer
+  entry reaches it. In both cases each refused request marks the refusing
+  address failed (R6.20), so such a grange can lose its neighbours until it
+  holds the newer entry.
 - **R5.33** Where an entry shows. `/v1/agents` gives every grange a `key`: its
   key entry, or `null`. Every entry a grange holds is verified (R4.13), so a
   key read from a board is one the super user signed. `/v1/mesh` gives
@@ -1059,6 +1107,19 @@ as `GRANGE_SUPERUSER_PUBLIC_KEY`.
    merged, `rejected.key` on Don's grange goes up by one, and no board changes.
 5. Alice runs `make update`. Her grange starts with a new incarnation and
    `"key": null`, and every board shows that until her entry is put again.
+6. Alice gets a new key. Don signs it for `alice` with serial 2, and it is put
+   to her grange: 204, and every board shows it. Her first entry, serial 1, is
+   put again: 409, and nothing changes.
+7. A device with the grange tag sends Don's grange a record for `alice` with a
+   later `rev` and her first entry. Don's grange has taken serial 2 for
+   `alice`, so the message is refused with 403, `rejected.key` goes up by one,
+   and no board changes.
+8. Carol's grange started a moment ago and holds nothing for `alice`. The same
+   record sent to it is taken, and Carol's board shows the first key. Carol's
+   grange hands the record on. Don's and Bob's granges refuse it as in step 7.
+   Alice's grange sees a later version of its own id, corrects its incarnation,
+   and pushes its record (R4.8). Carol's grange takes that, with serial 2, and
+   from then on refuses the first entry as Don's does.
 
 ## 6. Behaviour
 
@@ -1576,8 +1637,11 @@ grange port. What farm reports is farm's concern (R5.4).
   the super user's private key signed that public key for that grange id in
   that group. It proves nothing about who sent a message or a record: gossip is
   not signed, and a peer's identity still comes from the tailnet alone (R9.7).
-  An entry cannot be withdrawn. An older entry for the same id still verifies,
-  and a device with the grange tag could send a record that carries it. Neither
+  An entry cannot be withdrawn, but a later one replaces it: a grange that has
+  taken an entry with a higher serial for the same id refuses the older one
+  (R4.14, R5.35). The older entry still verifies. A grange that has started
+  since, and has not yet taken the newer one, takes the older from a device
+  with the grange tag, and holds it until the newer one reaches it. Neither
   the super user's public key nor an entry is a secret. No private key is given
   to a grange, and none is in the repo or the image. Any process on the machine
   can put an entry (R9.9), but only one the super user signed for this grange
@@ -1617,7 +1681,10 @@ grange port. What farm reports is farm's concern (R5.4).
   refused with nothing merged (R5.28); a key entry well formed, for its record,
   and verified, with each way of failing, and the example entry of 4.4 checked
   as it is written in `docker/tests/key_example.json` (R4.10 to R4.13, R5.29 to
-  R5.33); a message from a grange with another super user key, or with none,
+  R5.33); an entry with a lower serial than one already taken, put to its own
+  grange and in a body from another, with a late body, a `null` key, and a
+  restart each leaving things as R5.35 says (R4.14, R5.35); a message from a
+  grange with another super user key, or with none,
   refused in both directions (R5.34); repair request and response construction
   with sender liveness in bodies (R5.10, 4.2); live set, failed marks, and
   neighbour selection (R6.10, R6.20); the resume gap (R6.22).
@@ -1645,6 +1712,9 @@ grange port. What farm reports is farm's concern (R5.4).
   - a key entry put to one grange shows as its `key` on every other grange's
     `/v1/agents` within 5 seconds, and an entry signed with another key is
     refused with 403 (R5.29, R5.33);
+  - an entry with a higher serial put to that grange replaces the first on
+    every board within 5 seconds, and the first put again is refused with 409
+    (R4.14);
   - the same change scenario with `FANOUT=2`, so multi-hop forwarding runs over
     real sockets.
   The harness makes no claim about R6.15: with five granges every grange is
@@ -1780,6 +1850,9 @@ grange port. What farm reports is farm's concern (R5.4).
 | 49 | checking a signature (2026-12-17) | the OpenSSL library already in the image, through `ctypes` | install a cryptography package, which would be the image's first dependency; ML-DSA written in Python in this repo |
 | 50 | one super user key for a mesh (Don, 2026-12-17) | a hash of the key in the top section of every gossip message; a grange with a different one is refused with 409, as with another group | not enforced, each grange showing only the keys its own super user signed, the first draft; a kept list of refused granges, which would go on refusing a grange after its `.env` was corrected |
 | 51 | the signature scheme (Don, 2026-12-17) | ML-DSA-44 (FIPS 204) for the super user's key and for each grange's, so that the mesh's signatures are post-quantum | Ed25519, the first draft, with 32-byte keys and 64-byte signatures against 1312 and 2420, and not post-quantum; both schemes at once, which is two things to keep right; ML-DSA-65 or 87, which are larger still |
+| 52 | telling a grange's newer key from its older (Don, 2026-12-22) | a serial in the signed fields; each grange remembers the highest it has taken for each id and takes none lower | nothing, the first form, where a replaced key could be put back on every board; an expiry time in the entry, which needs clocks that agree and a new entry before each one runs out; a signed list of withdrawn keys, which is a second thing to gossip and to merge; refusing an equal serial with another key, which splits the mesh by which entry reached each grange first |
+| 53 | an older entry in a body (2026-12-22) | the whole message refused with 403 when the body would otherwise be taken; a late body passed over as before | refuse every message that holds an older entry, which refuses the late bodies of a working mesh; skip the body and say nothing, which hides from its sender why its record is on no board, as in decision 44 |
+| 54 | the form of the signed text (2026-12-22) | the serial is a fifth line, and `v` stays 1 and `proto` 2 | `v` 2 and `proto` 3, which would mark a change from a form that no release has carried |
 
 ## 12. Open items
 
@@ -1969,3 +2042,16 @@ grange port. What farm reports is farm's concern (R5.4).
   post-quantum and what is not; additions to R4.3, R5.6, R5.9, R5.14, R8.2,
   R9.16, R10.1, and R10.2; decisions 45 to 51. A record and a message each have
   a new field, so `proto` becomes 2.
+- **2026-12-22, a serial in a key entry.** Draft, not yet approved by Don, who
+  asked for the serial. A replaced key could be put back: the older entry still
+  verifies, and nothing said which was the later. The signed fields gain
+  `serial`, the signed text a fifth line, and each grange remembers the highest
+  serial it has taken for each id and takes none lower. New R4.14 and R5.35;
+  changes to 4.4, R4.10, R4.11, R5.14, R5.29, R5.31, R9.17, R10.1, and R10.2;
+  three more steps in the example of 5.6; decisions 52 to 54. The example entry
+  is made again with new keys, so the keys, the signature, and the hash quoted
+  from it change, and it is 11 bytes longer. R4.13 gave sizes for a record it
+  did not pin down. They are measured again, for ten agents named as in 4.2:
+  830 bytes, 5897 with an entry, and 176 such bodies to a message, counted as
+  the sender trims. No release has carried a key entry or `proto` 2, so `v`
+  stays 1 and `proto` stays 2.
