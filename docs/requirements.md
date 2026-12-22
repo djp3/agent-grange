@@ -847,7 +847,7 @@ digest entries and two of her five agents are shown.
 {
   "proto": 2,
   "group": "default",
-  "superuser_public_key_hash": "sha256:89f92bad36a35d1f14cc695d1a096e313e48756f62e4afbb4f7084fcba257f5d",
+  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
   "from": "djp3",
   "digest": {
     "djp3":  [1763323200123, 418, 12, 7.2],
@@ -1850,10 +1850,11 @@ grange port. What farm reports is farm's concern (R5.4).
     present, of the stated type, null only where the table allows.
   - The simulation of R10.5 run again: its propagation and traffic figures
     must not change, since section 5.5 changes nothing about gossip.
-  - Plain-network scenarios (R10.2): each grange's `/v1/mesh` lists the
-    other four with their roles and rising counts; a killed grange appears
-    in `forgotten` as `expired` and a cleanly stopped one as `left`; a
-    grange in another group shows in `refusals`.
+  - Plain-network scenarios (R10.2): each grange's `/v1/mesh` lists the other
+    four with their roles and rising counts; `/v1/mesh/gossip` on one grange
+    gives another's record whole beside a digest of all five, and 400 with no
+    id; a killed grange appears in `forgotten` as `expired` and a cleanly
+    stopped one as `left`; a grange in another group shows in `refusals`.
   - Headscale scenarios (R10.3): `/v1/tailnet` lists the other two tagged
     devices and not the untagged one; a ping between two lab sidecars is
     answered; the untagged device's refused request shows in `refusals`
@@ -2142,12 +2143,12 @@ grange port. What farm reports is farm's concern (R5.4).
   for ten agents named as in 4.2: 830 bytes, 5921 with an entry, and 176 such
   bodies to a message, counted as the sender trims. No release has carried a
   key entry or `proto` 2, so `format_version` stays 1 and `proto` stays 2.
-- **2026-12-22, what gossip carries about one grange.** Draft, not yet approved
-  by Don, who asked for the route. Grange-viz is to show, for one grange, the
-  gossip data as the protocol carries it, and `/v1/mesh` gives a record only
-  as a summary. New R5.36, a fourth route in section 5.5: `GET
-  /v1/mesh/gossip?grange=<id>` answers with one gossip message, the full
-  digest and that grange's record whole. R5.19 speaks of four routes, R5.20
-  names the second route that serves agent names, R9.15 says what the route
-  exposes, and R10.6 gains its tests. One more example in 5.5, and decision
-  56. Nothing crosses the tailnet because of it, so `proto` stays 2.
+- **2026-12-22, what gossip carries about one grange.** Approved by Don the day
+  it was drafted. He asked for the route. Grange-viz is to show, for one
+  grange, the gossip data as the protocol carries it, and `/v1/mesh` gives a
+  record only as a summary. New R5.36, a fourth route in section 5.5: `GET
+  /v1/mesh/gossip?grange=<id>` answers with one gossip message, the full digest
+  and that grange's record whole. R5.19 speaks of four routes, R5.20 names the
+  second route that serves agent names, R9.15 says what the route exposes, and
+  R10.6 gains its tests. One more example in 5.5, and decision 56. Nothing
+  crosses the tailnet because of it, so `proto` stays 2.
