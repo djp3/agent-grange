@@ -76,6 +76,7 @@ curl -s 'http://127.0.0.1:7788/v1/agents?after=42&wait=30'   # long-poll: answer
 curl -s http://127.0.0.1:7788/health                         # freshness, cursor, peers, rejected counts
 curl -s http://127.0.0.1:7788/version                        # the commit this image was built from
 curl -s http://127.0.0.1:7788/v1/mesh | python3 -m json.tool       # who this grange talks to, and how it went
+curl -s 'http://127.0.0.1:7788/v1/mesh/gossip?grange=alice'        # what gossip carries about one grange
 curl -s http://127.0.0.1:7788/v1/tailnet | python3 -m json.tool    # what the sidecar reports
 curl -s -X POST 'http://127.0.0.1:7788/v1/tailnet/ping?peer=alice'  # one ping to a peer, by id or address
 ```
@@ -96,13 +97,18 @@ than the current cursor answers at once, which covers a grange restart.
   stay on every board with `farm_stale: true`.
 - **agent-frolic** long-polls `GET /v1/agents`, compares cursors for equality
   only, and maps farm's raw states to what it draws.
-- **agent-grange-viz** reads three routes that show how the mesh itself is
+- **agent-grange-viz** reads four routes that show how the mesh itself is
   doing (requirements section 5.5):
   - `GET /v1/mesh`: what this grange knows itself. For every discovered
     address: who it is, whether it is a neighbour, when the last exchange
     with it worked or failed and why, how much went each way, and the record
     held for it. Also the granges that expired or left, and who was refused.
     Agents appear as a count only.
+  - `GET /v1/mesh/gossip?grange=<id>`: what this grange holds for one grange,
+    its own included, as one gossip message: the top section, the full
+    digest, and that grange's record whole, with every agent and its key
+    entry. With no record held, `records` is empty. Asking changes nothing
+    and sends nothing.
   - `GET /v1/tailnet`: what the Tailscale sidecar reports, relayed: its state
     and health, traffic by path, and each grange device's path, bytes, last
     handshake and last ping. The grange reads its sidecar when this is asked,
