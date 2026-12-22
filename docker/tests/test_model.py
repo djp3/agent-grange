@@ -7,11 +7,16 @@ from grange.model import (Agent, DigestEntry, Record, ValidationError, decode_js
 
 
 def record_json(**overrides):
-    rec = {"proto": 1, "group": "default", "grange": "alice", "incarnation": 1763300000000,
-           "counter": 77, "rev": 3, "farm_age_s": 20.5, "farm_stale": False, "leaving": False,
+    rec = {"proto": 2, "group": "default", "grange": "alice", "incarnation": 1763300000000,
+           "counter": 77, "rev": 3, "farm_age_s": 20.5, "farm_stale": False, "leaving": False, "key": None,
            "agents": [{"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"}]}
     rec.update(overrides)
     return rec
+
+
+def message_json(sender, **fields):
+    """The top section of a gossip message from a grange with no super user key."""
+    return {"proto": 2, "group": "default", "superuser_public_key_hash": None, "from": sender, **fields}
 
 
 class JsonTest(unittest.TestCase):
@@ -149,7 +154,7 @@ class DigestAndMessageTest(unittest.TestCase):
                     "b\u043eb", "-bob", "bob-", "bob.", "", "\ud800", "b" * 57, "b" * 257, "\x1b" * 5000):
             for value, parse in ((record_json(grange=gid), parse_record),
                                  ({gid: [1, 1, 1, None]}, parse_digest),
-                                 ({"proto": 1, "group": "default", "from": gid, "records": []}, parse_gossip)):
+                                 (message_json(gid, records=[]), parse_gossip)):
                 with self.assertRaises(ValidationError) as cm:
                     parse(value)
                 self.assertEqual(cm.exception.status, 400, (gid, parse.__name__))
@@ -168,15 +173,15 @@ class DigestAndMessageTest(unittest.TestCase):
         self.assertEqual(cm.exception.status, 413)
 
     def test_push_and_repair_shapes(self):
-        push = parse_gossip({"proto": 1, "group": "default", "from": "djp3", "records": [record_json()]})
+        push = parse_gossip(message_json("djp3", records=[record_json()]))
         self.assertFalse(push.is_repair)
-        repair = parse_gossip({"proto": 1, "group": "default", "from": "djp3", "digest": {}, "records": []})
+        repair = parse_gossip(message_json("djp3", digest={}, records=[]))
         self.assertTrue(repair.is_repair)
         self.assertEqual(parse_gossip(repair.to_json()).to_json(), repair.to_json())
 
     def test_body_cap_is_413(self):
         with self.assertRaises(ValidationError) as cm:
-            parse_gossip({"proto": 1, "group": "default", "from": "x", "records": [record_json()] * 201})
+            parse_gossip(message_json("x", records=[record_json()] * 201))
         self.assertEqual(cm.exception.status, 413)
 
 

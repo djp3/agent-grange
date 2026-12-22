@@ -26,9 +26,14 @@ and, for the views of requirements section 5.5 (R10.6, R9.14):
                                    rising counts; in plain mode /v1/tailnet says there is
                                    no sidecar and a ping answers 502
   a grange in another group        its refused request shows in /v1/mesh refusals
+  a grange with another super      its request is refused with 409 and counted as
+  user key                         rejected.superuser
   kill one grange                  it is in the others' forgotten list as expired
   clean stop                       it is in the others' forgotten list as left
 
+and, for key entries (R5.29, R5.33):
+  a key entry put to one grange    its key on all five boards within 5 s; an entry signed
+                                   with another key is refused with 403
 and, for hardening (R10.7):
 
   the containers are hardened      the deployment's compose file carries the settings of
@@ -56,6 +61,7 @@ PORTS = {"grange-a": 17881, "grange-b": 17882, "grange-c": 17883, "grange-d": 17
 MOCK = "http://127.0.0.1:17890"
 EXPIRE_SECONDS = 60
 FARM_STALE_SECONDS = 60
+KEYS = json.loads((HERE / "tools" / "scenario_keys.json").read_text())      # made once; see its "about"
 FARMS: dict = {}
 RESULTS: list = []
 
@@ -158,7 +164,8 @@ def gone_everywhere(service: str) -> bool:
 # ------------------------------------------------------------------- the stack
 
 def up(fanout: str = "") -> None:
-    env = {"PLAIN_COMMIT": image_commit(), "PLAIN_FANOUT": fanout}
+    env = {"PLAIN_COMMIT": image_commit(), "PLAIN_FANOUT": fanout,
+           "PLAIN_SUPERUSER_PUBLIC_KEY": KEYS["superuser_public_key"]}
     say(f"bringing up {PROJECT}{' with FANOUT=' + fanout if fanout else ''}")
     run(COMPOSE + ["up", "-d", "--wait", "--force-recreate"], env=env, timeout=240)
     for s, port in PORTS.items():
@@ -292,6 +299,34 @@ def other_group_scenario() -> None:
            f"answered {answered}; rejected.group {before} -> {m.get('rejected', {}).get('group')}; refusals {rows}")
 
 
+def other_superuser_scenario() -> None:
+    """R5.34: the same probe, in the right group, with another super user key's hash."""
+    before = mesh("grange-a").get("rejected", {}).get("superuser", 0)
+    answered = gossip_status_from("grange-b", "grange-a", superuser=KEYS["another_superuser_public_key_hash"])
+    none = gossip_status_from("grange-b", "grange-a", superuser=None)
+    m = mesh("grange-a")
+    rows = [r for r in m.get("refusals", []) if r["kind"] == "superuser"]
+    ok = (answered == 409 and none == 409 and m.get("rejected", {}).get("superuser", 0) == before + 2
+          and len(rows) == 1 and rows[0]["status"] == 409 and rows[0]["count"] == 2)
+    record("a grange with another super user key", ok,
+           f"answered {answered}, and {none} with none; rejected.superuser {before} -> "
+           f"{m.get('rejected', {}).get('superuser')}; refusals {rows}")
+
+
+def key_scenario() -> None:
+    """R5.29, R5.33: an entry put to grange-a reaches every board, and one that
+    the harness's super user did not sign is refused."""
+    url = f"http://127.0.0.1:{PORTS['grange-a']}/v1/key"
+    refused = http_json(url, "PUT", KEYS["signed_by_another"])[0]
+    untouched = all((board(s) or {}).get("grange-a", {}).get("key", 0) is None for s in PORTS)
+    taken = http_json(url, "PUT", KEYS["entry"])[0]
+    t = wait_for(lambda: all((board(s) or {}).get("grange-a", {}).get("key") == KEYS["entry"] for s in PORTS),
+                 15, step=0.05)
+    record("a key entry put to one grange", refused == 403 and untouched and taken == 204 and t is not None and t <= 5,
+           f"signed with another key: {refused}; signed by the super user: {taken}, on all five boards after "
+           f"{'never' if t is None else f'{t:.2f}s'} (bound 5s)")
+
+
 def change_scenario(name: str, service: str = "grange-a") -> None:
     farm = FARMS[service]
     new = "waiting" if farm.agents[0][1] != "waiting" else "busy"
@@ -389,9 +424,13 @@ def pause_scenario() -> None:
            f"{'never' if t is None else f'{t:.2f}s'} after unpause (bound 5s)")
 
 
-def gossip_status_from(service: str, target: str, group: str = "default") -> int:
+def gossip_status_from(service: str, target: str, group: str = "default",
+                       superuser=KEYS["superuser_public_key_hash"]) -> int:
+    """The status `target` answers a repair request sent from inside `service`."""
+    top = {"proto": 2, "group": group, "superuser_public_key_hash": superuser, "from": "probe",
+           "digest": {}, "records": []}
     probe = ("import json,urllib.request,urllib.error\n"
-             f"b=json.dumps({{'proto':1,'group':'{group}','from':'probe','digest':{{}},'records':[]}}).encode()\n"
+             f"b=json.dumps({top!r}).encode()\n"
              f"r=urllib.request.Request('http://{target}:7789/v1/gossip',data=b,method='POST')\n"
              "try:\n  print(urllib.request.urlopen(r,timeout=3).status)\n"
              "except urllib.error.HTTPError as e:\n  print(e.code)\n"
@@ -425,6 +464,8 @@ def main() -> int:
         change_scenario("change on one grange")
         views_scenario()
         other_group_scenario()
+        other_superuser_scenario()
+        key_scenario()
         farm_silent_scenario()
         kill_scenario()
         restart_scenario()

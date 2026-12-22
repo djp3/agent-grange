@@ -31,7 +31,7 @@ from typing import Callable, Optional
 
 from .config import (MAX_BODIES_PER_MESSAGE, MAX_GOSSIP_BYTES, MAX_RECORDS,
                      PROTO, Config)
-from .model import DigestEntry, GossipMessage, Record, json_size, same_agents
+from .model import DigestEntry, GossipMessage, KeyEntry, Record, json_size, same_agents
 
 LOCAL = "local"          # event: own record's content changed, or its incarnation was corrected
 FORWARD = "forward"      # event: a peer body with new content was accepted
@@ -84,6 +84,7 @@ class Store:
         self.agents: tuple = ()
         self.farm_stale = False
         self.leaving = False
+        self.key: Optional[KeyEntry] = None              # R5.31: in memory only
         self.started_at = now
         self.last_push_at: Optional[float] = None
 
@@ -139,7 +140,8 @@ class Store:
     def _own_body(self, now: float) -> Record:
         return Record(grange=self.grange_id, incarnation=self.incarnation, counter=self.counter,
                       rev=self.rev, farm_age_s=self._own_farm_age(now), farm_stale=self.farm_stale,
-                      leaving=self.leaving, agents=self.agents, proto=PROTO, group=self.cfg.group)
+                      leaving=self.leaving, agents=self.agents, proto=PROTO, group=self.cfg.group,
+                      key=self.key)
 
     def own_body(self) -> Record:
         with self._lock:
@@ -167,6 +169,20 @@ class Store:
                 self.agents = agents                      # a reorder alone keeps the stored order
             self.farm_stale = False
             self._content_change(events, now)
+            self._move_cursor()
+        self._dispatch(events)
+        return True
+
+    def set_key(self, entry: KeyEntry) -> bool:
+        """An entry that passed R5.29. A different one from the one held is a
+        content change (R5.30); the same one again changes nothing. Returns
+        True if it was a change."""
+        events: list = []
+        with self._lock:
+            if self.leaving or entry == self.key:
+                return False
+            self.key = entry
+            self._content_change(events, self._now())
             self._move_cursor()
         self._dispatch(events)
         return True
@@ -397,7 +413,7 @@ class Store:
 
     def _message(self, digest: Optional[dict], records: list) -> GossipMessage:
         return GossipMessage(proto=PROTO, group=self.cfg.group, sender=self.grange_id,
-                             digest=digest, records=records)
+                             digest=digest, records=records, superuser_hash=self.cfg.superuser_hash)
 
     def trim(self, digest: Optional[dict], records: list) -> GossipMessage:
         """As many bodies as fit the caps go now; the rest follow later (R5.17)."""
@@ -505,6 +521,7 @@ class Store:
             "seen_age_s": 0.0,
             "farm_age_s": None if own_age is None else round(own_age, 1),
             "farm_stale": self.farm_stale,
+            "key": None if self.key is None else self.key.to_json(),
             "agents": [a.to_json() for a in self.agents],
         }]
         for gid in sorted(self._peers):
@@ -515,6 +532,7 @@ class Store:
                 "seen_age_s": round(now - p.seen_at, 1),
                 "farm_age_s": None if age is None else round(age, 1),
                 "farm_stale": p.body.farm_stale,
+                "key": None if p.body.key is None else p.body.key.to_json(),
                 "agents": [a.to_json() for a in p.body.agents],
             })
         return {"cursor": self.cursor, "grange": self.grange_id,
@@ -547,6 +565,7 @@ class Store:
                     "farm_age_s": None if age is None else round(age, 1),
                     "farm_stale": p.body.farm_stale, "agents": len(p.body.agents),
                     "held_for_s": round(now - p.held_at, 1), "admitted": p.admitted,
+                    "key": p.body.key is not None,
                 }
             forgotten = [{
                 "id": gid, "why": why, "removed_age_s": round(now - at, 1),
@@ -555,6 +574,7 @@ class Store:
             } for gid, (version, at, why) in sorted(self._forget.items())]
             return {
                 "incarnation": self.incarnation, "rev": self.rev, "counter": self.counter,
+                "key": self.key is not None,
                 "cursor": self.cursor, "uptime_s": round(now - self.started_at, 1),
                 "farm": {"last_push_age_s": None if own_age is None else round(own_age, 1),
                          "pushes": self.pushes, "stale": self.farm_stale, "agents": len(self.agents)},

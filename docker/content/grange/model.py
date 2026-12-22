@@ -12,8 +12,11 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
 
+from . import keys
 from .config import (MAX_AGENTS, MAX_BODIES_PER_MESSAGE, MAX_DIGEST_ENTRIES,
                      MAX_STRING_BYTES, PROTO, is_grange_id)
+
+HASH_FIELD = "superuser_public_key_hash"        # R5.34: in the top section of a gossip message
 
 INT_LIMIT = 1 << 63
 
@@ -63,7 +66,7 @@ def json_size(obj) -> int:
 
 # ----------------------------------------------------------------- field checks
 
-def _string(value, what: str) -> str:
+def _string(value, what: str, too_long=too_big) -> str:
     if not isinstance(value, str):
         raise bad(f"{what} must be a string")
     try:
@@ -71,7 +74,7 @@ def _string(value, what: str) -> str:
     except UnicodeEncodeError:              # a lone surrogate, which JSON can spell as \ud800
         raise bad(f"{what} is not valid Unicode") from None
     if size > MAX_STRING_BYTES:
-        raise too_big(f"{what} is longer than {MAX_STRING_BYTES} bytes")
+        raise too_long(f"{what} is longer than {MAX_STRING_BYTES} bytes")
     return value
 
 
@@ -167,6 +170,54 @@ def same_agents(a, b) -> bool:
     return Counter(a) == Counter(b)
 
 
+# -------------------------------------------------------------------- key entry
+
+@dataclass(frozen=True)
+class KeyEntry:
+    """A grange's public key with the super user's signature over it (4.4)."""
+    group: str
+    grange: str
+    key: str
+    sig: str
+    v: int = keys.ENTRY_VERSION
+
+    def to_json(self) -> dict:
+        return {"signed": {"v": self.v, "group": self.group, "grange": self.grange, "key": self.key},
+                "sig": self.sig}
+
+    def signed_text(self) -> bytes:
+        return keys.signed_text(self.v, self.group, self.grange, self.key)
+
+    def verified_by(self, superuser_key: str) -> bool:
+        """R4.12. With no super user key nothing is verified."""
+        if not superuser_key:
+            return False
+        return keys.verify(keys.key_bytes(superuser_key), keys.sig_bytes(self.sig), self.signed_text())
+
+
+def parse_key_entry(value, what: str = "key") -> KeyEntry:
+    """A well-formed entry (R4.11), or 400. The two long strings are held to
+    their one length each, not to the cap on strings (R4.3), and a refusal
+    repeats neither of them."""
+    obj = _object(value, what)
+    for name in ("signed", "sig"):
+        if name not in obj:
+            raise bad(f"{what} lacks {name!r}")
+    signed = _object(obj["signed"], f"{what}.signed")
+    for name in ("v", "group", "grange", "key"):
+        if name not in signed:
+            raise bad(f"{what}.signed lacks {name!r}")
+    if _int(signed["v"], f"{what}.signed.v") != keys.ENTRY_VERSION:
+        raise bad(f"{what}.signed.v must be {keys.ENTRY_VERSION}")
+    group = _string(signed["group"], f"{what}.signed.group", too_long=bad)    # not well formed: 400
+    grange = _id(signed["grange"], f"{what}.signed.grange")
+    if keys.key_bytes(signed["key"]) is None:
+        raise bad(f"{what}.signed.key is not a key: {keys.KEY_PREFIX} and {keys.KEY_BYTES} bytes in base64")
+    if keys.sig_bytes(obj["sig"]) is None:
+        raise bad(f"{what}.sig is not a signature: {keys.SIG_BYTES} bytes in base64")
+    return KeyEntry(group=group, grange=grange, key=signed["key"], sig=obj["sig"])
+
+
 # ----------------------------------------------------------------------- record
 
 @dataclass(frozen=True)
@@ -186,6 +237,7 @@ class Record:
     agents: tuple
     proto: int = PROTO
     group: str = "default"
+    key: Optional[KeyEntry] = None              # R4.13: a content field
 
     def content_version(self) -> tuple:
         return (self.incarnation, self.rev)
@@ -204,6 +256,7 @@ class Record:
             "farm_age_s": None if self.farm_age_s is None else round(self.farm_age_s, 1),
             "farm_stale": self.farm_stale,
             "leaving": self.leaving,
+            "key": None if self.key is None else self.key.to_json(),
             "agents": [a.to_json() for a in self.agents],
         }
 
@@ -211,14 +264,20 @@ class Record:
 def parse_record(value, what: str = "record") -> Record:
     obj = _object(value, what)
     required = ("proto", "group", "grange", "incarnation", "counter", "rev",
-                "farm_age_s", "farm_stale", "leaving", "agents")
+                "farm_age_s", "farm_stale", "leaving", "key", "agents")
     for key in required:
         if key not in obj:
             raise bad(f"{what} lacks {key!r}")
+    group = _string(obj["group"], f"{what}.group")
+    grange = _id(obj["grange"], f"{what}.grange")
+    entry = None if obj["key"] is None else parse_key_entry(obj["key"], f"{what}.key")
+    if entry is not None and (entry.grange != grange or entry.group != group):
+        raise bad(f"{what}.key is for another grange or group than its record")       # R4.13
     return Record(
         proto=_int(obj["proto"], f"{what}.proto"),
-        group=_string(obj["group"], f"{what}.group"),
-        grange=_id(obj["grange"], f"{what}.grange"),
+        group=group,
+        grange=grange,
+        key=entry,
         incarnation=_int(obj["incarnation"], f"{what}.incarnation"),
         counter=_int(obj["counter"], f"{what}.counter", minimum=1),
         rev=_int(obj["rev"], f"{what}.rev", minimum=1),
@@ -279,13 +338,14 @@ class GossipMessage:
     sender: str
     digest: Optional[dict]
     records: list
+    superuser_hash: Optional[str] = None        # R5.34; None when the sender has no super user key
 
     @property
     def is_repair(self) -> bool:
         return self.digest is not None
 
     def to_json(self) -> dict:
-        body = {"proto": self.proto, "group": self.group, "from": self.sender}
+        body = {"proto": self.proto, "group": self.group, HASH_FIELD: self.superuser_hash, "from": self.sender}
         if self.digest is not None:
             body["digest"] = {gid: e.to_json() for gid, e in self.digest.items()}
         body["records"] = [r.to_json() for r in self.records]
@@ -301,9 +361,11 @@ def gossip_header(value):
 
 def parse_gossip(value) -> GossipMessage:
     obj = _object(value, "body")
-    for key in ("proto", "group", "from"):
+    for key in ("proto", "group", HASH_FIELD, "from"):
         if key not in obj:
             raise bad(f"body lacks {key!r}")
+    if obj[HASH_FIELD] is not None and not keys.is_key_hash(obj[HASH_FIELD]):
+        raise bad(f"{HASH_FIELD} must be null, or {keys.HASH_PREFIX} and 64 hexadecimal digits")
     records = _list(obj.get("records", []), "records")
     if len(records) > MAX_BODIES_PER_MESSAGE:
         raise too_big(f"records has {len(records)} bodies; at most {MAX_BODIES_PER_MESSAGE}")
@@ -312,6 +374,7 @@ def parse_gossip(value) -> GossipMessage:
         proto=_int(obj["proto"], "proto"),
         group=_string(obj["group"], "group"),
         sender=_id(obj["from"], "from"),
+        superuser_hash=obj[HASH_FIELD],
         digest=None if digest is None else parse_digest(digest),
         records=[parse_record(r, f"records[{i}]") for i, r in enumerate(records)],
     )

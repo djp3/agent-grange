@@ -30,7 +30,8 @@ import freshness
 from grange import api_gossip, freshness_watch, runtime
 from grange.api_local import LocalApp, make_handler
 from grange.clock import SystemClock
-from grange.config import EX_CONFIG, TAILNET_WAIT_SECONDS, TS_SOCKET_PATH, Config, ConfigError
+from grange.config import (EX_CONFIG, TAILNET_WAIT_SECONDS, TS_SOCKET_PATH, Config, ConfigError,
+                           check_signatures)
 from grange.discovery import (LocalAPI, StaticDiscovery, TailscaleDiscovery, is_tailnet_ip,
                               wait_for_tailnet)
 from grange.gossip import Core
@@ -66,6 +67,7 @@ def main() -> None:
     # 2. configuration
     try:
         cfg = Config.from_env()
+        check_signatures(cfg)
     except ConfigError as e:
         refuse(str(e))
 

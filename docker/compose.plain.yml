@@ -28,6 +28,8 @@ x-grange: &grange
 x-env: &env
   SKIP_FRESHNESS_CHECK: "1"
   FANOUT: ${PLAIN_FANOUT:-}
+  # The harness's own super user key, from tools/scenario_keys.json (R5.34).
+  GRANGE_SUPERUSER_PUBLIC_KEY: ${PLAIN_SUPERUSER_PUBLIC_KEY:-}
 
 services:
   grange-a:

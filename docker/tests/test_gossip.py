@@ -259,7 +259,7 @@ class GossipEndpointTest(unittest.TestCase):
 
     def test_proto_mismatch_is_409(self):
         msg = self.peer.repair_request().to_json()
-        msg["proto"] = 2
+        msg["proto"] = 1                                   # a grange from before key entries
         self.assertEqual(self.app.handle("100.64.0.2", self.raw(msg))[0], 409)
         self.assertEqual(self.stats.rejected["proto"], 1)
 
@@ -274,8 +274,8 @@ class GossipEndpointTest(unittest.TestCase):
 
     def test_malformed_is_400_and_over_caps_413(self):
         self.assertEqual(self.app.handle("100.64.0.2", b"{")[0], 400)
-        self.assertEqual(self.app.handle("100.64.0.2", self.raw({"proto": 1, "group": "default"}))[0], 400)
-        big = {"proto": 1, "group": "default", "from": "bob", "records": [self.peer.own_body().to_json()] * 201}
+        self.assertEqual(self.app.handle("100.64.0.2", self.raw({"proto": 2, "group": "default"}))[0], 400)
+        big = {**self.peer.push_message([]).to_json(), "records": [self.peer.own_body().to_json()] * 201}
         self.assertEqual(self.app.handle("100.64.0.2", self.raw(big))[0], 413)
         self.assertEqual(self.app.handle("100.64.0.2", b" " * ((1 << 20) + 1))[0], 413)
         self.assertEqual(self.stats.rejected["overflow"], 2)
