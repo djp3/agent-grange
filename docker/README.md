@@ -104,9 +104,11 @@ than the current cursor answers at once, which covers a grange restart.
     held for it. Also the granges that expired or left, and who was refused.
     Agents appear as a count only.
   - `GET /v1/tailnet`: what the Tailscale sidecar reports, relayed: its state
-    and health, traffic by path, and each grange device's path, bytes, last
-    handshake and last ping. The grange reads its sidecar when this is asked,
-    at most once every 2 seconds, and never on a timer.
+    and health, whether the control server counts it as online and whether
+    it carries the tag, traffic by path, and each grange device's path,
+    bytes, last handshake and last ping. The state is `no-control` as soon
+    as the sidecar says it is not online. The grange reads its sidecar when
+    this is asked, at most once every 2 seconds, and never on a timer.
   - `POST /v1/tailnet/ping?peer=<id or address>`: one ping to one grange
     device, one at a time, with a 2-second limit.
 - **A key entry** is put with `PUT /v1/key`: this grange's own public key,

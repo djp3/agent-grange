@@ -869,7 +869,7 @@ shown; commit ids are shortened here.
 | `reachable`, `unreachable_for_s` | whether the daemon answered this grange's most recent call to it; when it did not, how long since the first call of the current run of unanswered ones was made, otherwise null |
 | `status_age_s` | the age of the daemon status this answer is built from; null when none has ever been read |
 | `backend`, `version`, `health` | the daemon's backend state, its client version, and its health warnings in its own words |
-| `online`, `tagged` | of this sidecar's own device, as the daemon gives them: whether the control server counts it as online, and whether it carries `TS_TAG`; each is null when no status has ever been read |
+| `online`, `tagged` | of this sidecar's own device, as the daemon gives them: whether the control server counts it as online, and whether it carries `TS_TAG`; each is null when no status has ever been read, and `online` also when the status does not say |
 | `ip` | this sidecar's tailnet IPv4 address |
 | `home_derp`, `home_derp_id` | the region code and id of this sidecar's home relay |
 | `bytes` | bytes exchanged with all peers since the sidecar started, sent plus received, by path: `direct`, `derp` (through a relay server), `peer_relay` (through another device) |
@@ -904,21 +904,24 @@ shown; commit ids are shortened here.
   - `state` is `unknown` in plain mode, and before grange has called the
     daemon. Otherwise it is `no-socket` when the daemon did not answer
     grange's most recent call; `logged-out` when the backend state is
-    `NeedsLogin`, `NeedsMachineAuth`, or `Stopped`; `no-control` when a
-    health warning mentions the control or coordination server, which is a
+    `NeedsLogin`, `NeedsMachineAuth`, or `Stopped`; `no-control` when the
+    daemon says its own device is not online (`online` false, below), or when
+    a health warning mentions the control or coordination server, which is a
     best-effort reading of the daemon's wording; `ok` when the backend state
     is `Running`; and `unknown` in any other case.
   - `online` and `tagged` are about this sidecar's own device, and come from
     the same status as the rest. `online` is what the daemon says of itself
     where each device's `online` is what it says of that device: whether the
-    control server counts it as online. It does not wait for a health
-    warning. With the pinned client against headscale 0.29.7 it was false
-    within 10 seconds of the control server stopping, while `backend` stayed
-    `Running`, `health` stayed empty for the minute that was watched, and so
-    `state` stayed `ok`. `tagged` is true when the device's own tags include
-    `TS_TAG`. A sidecar that joined with a key that does not carry the tag is
-    on the tailnet and is refused by every other grange with 403 (R5.13);
-    `tagged` false says why.
+    control server counts it as online. It is null when the status does not
+    say. It does not wait for a health warning, which is why `state` goes by
+    it. With the pinned client against headscale 0.29.7 it was false within 10
+    seconds of the control server stopping, while `backend` stayed `Running`
+    and `health` stayed empty for the two minutes that were watched: going by
+    the warnings alone, `state` would have stayed `ok`. It was true again
+    within 10 seconds of the control server's return. `tagged` is true when the
+    device's own tags include `TS_TAG`. A sidecar that joined with a key that
+    does not carry the tag is on the tailnet and is refused by every other
+    grange with 403 (R5.13); `tagged` false says why.
   - When the daemon does not answer, the route still answers 200, with
     `reachable` false, `state` `no-socket`, and every other field from what
     grange last read, however old; `status_age_s` says how old. With nothing
@@ -1040,6 +1043,15 @@ reads.
    exactly as on `/health`, and grange-viz shows that the image is out of
    date and nothing else. After `make update` the routes answer again. The
    grange is a new process, so its counts and ledgers start from zero.
+
+9. **The control server stops.** Headscale goes down at 11:00:00. Don's sidecar
+   is still running, and its daemon still answers. Grange-viz reads
+   `/v1/tailnet` at 11:00:10: `online` is false, so `state` is `no-control`,
+   and `state_age_s` counts from the read that first showed it. `reachable` is
+   true, `backend` is still `Running`, `health` is still empty, and `tagged` is
+   still true. Every device keeps the `online` it last had, because nothing is
+   telling the sidecar otherwise. Headscale comes back at 11:05:00, and by
+   11:05:10 `online` is true and `state` is `ok` again.
 
 ### 5.6 Key entry to grange, localhost
 
@@ -1770,16 +1782,17 @@ grange port. What farm reports is farm's concern (R5.4).
   minutes, as a smoke test (R8.8). No assertion is weakened to fit a time
   limit.
 - **R10.6** The views of section 5.5.
-  - Unit tests, no network: the ledger of R5.22 for requests sent and
-    received, answered and not; `admitted` and `held_for_s` for a first
-    body, a restart, and a readmission (R5.23); `why` for an expiry and a
-    leave (R5.24); the refusal list and its cap (R5.25); the tailnet answer
-    built from recorded answers of the pinned client version, including the
-    reuse of a read for 2 seconds, one read at a time, and the answer when
-    the daemon does not reply (R5.26); a ping that is answered, one that is
-    not and stops at 2 seconds, a second ping while one runs, and an unknown
-    peer (R5.27). A test fails if answering `/v1/mesh` calls the daemon.
-    Each of the three routes answers 503 while the image is stale (R5.19).
+  - Unit tests, no network: the ledger of R5.22 for requests sent and received,
+    answered and not; `admitted` and `held_for_s` for a first body, a restart,
+    and a readmission (R5.23); `why` for an expiry and a leave (R5.24); the
+    refusal list and its cap (R5.25); the tailnet answer built from recorded
+    answers of the pinned client version, including the reuse of a read for 2
+    seconds, one read at a time, the answer when the daemon does not reply,
+    `online` and `tagged` of the sidecar's own device, and `no-control` from
+    `online` false alone (R5.26); a ping that is answered, one that is not and
+    stops at 2 seconds, a second ping while one runs, and an unknown peer
+    (R5.27). A test fails if answering `/v1/mesh` calls the daemon. Each of the
+    three routes answers 503 while the image is stale (R5.19).
   - A replay of the examples in 5.5, as for 4.3 and 6.4.
   - A check of every answer against the field tables of 5.5: each field
     present, of the stated type, null only where the table allows.
@@ -1791,8 +1804,10 @@ grange port. What farm reports is farm's concern (R5.4).
     grange in another group shows in `refusals`.
   - Headscale scenarios (R10.3): `/v1/tailnet` lists the other two tagged
     devices and not the untagged one, with `online` and `tagged` both true for
-    each lab sidecar; a ping between two lab sidecars is answered; the untagged
-    device's refused request shows in `refusals` with a null `address`.
+    each lab sidecar; with the lab's control server stopped, `online` false and
+    `state` `no-control` within 30 seconds, the daemon still answering; a ping
+    between two lab sidecars is answered; the untagged device's refused request
+    shows in `refusals` with a null `address`.
   - A check of R9.14 against the compose file: one published port, and the
     socket's volume mounted by the two services only.
 - **R10.7** Hardening (R8.10 to R8.14).
@@ -1871,7 +1886,7 @@ grange port. What farm reports is farm's concern (R5.4).
 | 53 | an older entry in a body (2026-12-22) | the whole message refused with 403 when the body would otherwise be taken; a late body passed over as before | refuse every message that holds an older entry, which refuses the late bodies of a working mesh; skip the body and say nothing, which hides from its sender why its record is on no board, as in decision 44 |
 | 54 | the form of the signed text (2026-12-22) | the serial is a fifth line, and `format_version` stays 1 and `proto` 2 | `format_version` 2 and `proto` 3, which would mark a change from a form that no release has carried |
 | 55 | the names of the signed fields (Don, 2026-12-22) | `format_version`, `group`, `grange`, `key_serial`, `public_key`; `group` and `grange` as a record names them, since they must equal the record's | `v`, `serial`, and `key`, the first form, where a record's entry read `key.signed.key`; `grange_id` and `mesh_group`, which would differ from the record's names for the same things |
-| 57 | how a sidecar stands with the control server (2026-12-22) | two more fields in `/v1/tailnet`, `online` and `tagged`, both of the sidecar's own device and both already in the status the route reads | a new route, for two values the existing answer has room for; `last_seen_age_s` for each device, which the daemon does not give: with the pinned client against headscale 0.29.7 a device's `LastSeen` was the zero time while it was online and 70 seconds after it went offline, though headscale itself held the time; the sidecar's key expiry, which tagged devices do not have |
+| 57 | how a sidecar stands with the control server (Don, 2026-12-22) | two more fields in `/v1/tailnet`, `online` and `tagged`, both of the sidecar's own device and both already in the status the route reads; and `state` is `no-control` when `online` is false | a new route, for two values the existing answer has room for; `state` from health warnings alone, as before, which would have stayed `ok` for the two minutes watched after the control server stopped; `last_seen_age_s` for each device, which the daemon does not give: with the pinned client against headscale 0.29.7 a device's `LastSeen` was the zero time while it was online and 70 seconds after it went offline, though headscale itself held the time; the sidecar's key expiry, which tagged devices do not have |
 
 ## 12. Open items
 
@@ -2077,12 +2092,14 @@ grange port. What farm reports is farm's concern (R5.4).
   for ten agents named as in 4.2: 830 bytes, 5921 with an entry, and 176 such
   bodies to a message, counted as the sender trims. No release has carried a
   key entry or `proto` 2, so `format_version` stays 1 and `proto` stays 2.
-- **2026-12-22, how a sidecar stands with the control server.** Draft, not yet
-  approved by Don, who asked for it on a branch of its own. Grange-viz is to
-  say, for the control server, what concerns the control server. `/v1/tailnet`
-  gains `online` and `tagged`, both of the sidecar's own device and both from
-  the status the route already reads (R5.26, its example, and its table). The
-  headscale scenario of R10.6 checks them. Decision 57, which also records
-  why a third field, each device's last-seen time, is not served: the daemon
-  does not give it. Looked at with the pinned client against headscale 0.29.7
-  in a lab of four sidecars. Nothing crosses the tailnet because of it.
+- **2026-12-22, how a sidecar stands with the control server.** Approved by Don
+  the day it was drafted, on a branch of its own, and the change to `state` is
+  his. Grange-viz is to say, for the control server, what concerns the control
+  server. `/v1/tailnet` gains `online` and `tagged`, both of the sidecar's own
+  device and both from the status the route already reads, and `state` is
+  `no-control` when `online` is false, where before it took a health warning
+  (R5.26, its example, and its table). One more example in 5.5, and the tests
+  of R10.6. Decision 57, which also records why a third field, each device's
+  last-seen time, is not served: the daemon does not give it. Looked at with
+  the pinned client against headscale 0.29.7 in a lab of four sidecars. Nothing
+  crosses the tailnet because of it.

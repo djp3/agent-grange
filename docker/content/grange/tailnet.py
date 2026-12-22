@@ -97,8 +97,13 @@ def _count(value) -> int:
 def parse_status(status: dict, tag: str, gossip_port: int) -> dict:
     """What /v1/tailnet takes from the daemon's status: the sidecar itself,
     and each device that carries the tag and has a tailnet IPv4 (the set R6.8
-    discovers), in byte order of its address."""
-    own = status.get("Self") if isinstance(status.get("Self"), dict) else {}
+    discovers), in byte order of its address. Of the sidecar's own device,
+    `online` is the daemon's word, or None when the status has none, and
+    `tagged` is whether its tags include ours; an untagged device has no
+    `Tags` at all."""
+    itself = isinstance(status.get("Self"), dict)
+    own = status["Self"] if itself else {}
+    own_tags = own.get("Tags")
     health = status.get("Health")
     devices = []
     peers = status.get("Peer") if isinstance(status.get("Peer"), dict) else {}
@@ -120,24 +125,30 @@ def parse_status(status: dict, tag: str, gossip_port: int) -> dict:
     devices.sort(key=lambda d: d["address"])
     return {"backend": _text(status.get("BackendState")), "version": _text(status.get("Version")),
             "health": [str(h) for h in health] if isinstance(health, list) else [],
+            "online": own.get("Online") if isinstance(own.get("Online"), bool) else None,
+            "tagged": (isinstance(own_tags, list) and tag in own_tags) if itself else None,
             "ip": _ipv4(own.get("TailscaleIPs")) or "", "home_derp": _text(own.get("Relay")),
             "devices": devices}
 
 
-def state_of(called: bool, reachable: bool, backend: str, health: list) -> str:
-    """The sidecar in one word (R5.26)."""
+def state_of(called: bool, reachable: bool, backend: str, health: list, online: Optional[bool] = None) -> str:
+    """The sidecar in one word (R5.26). `online` false is the daemon saying
+    the control server does not count it as online. That comes within
+    seconds of the control server going, where a health warning may not come
+    at all, so either one is `no-control`."""
     if not called:
         return "unknown"
     if not reachable:
         return "no-socket"
     if backend in LOGGED_OUT:
         return "logged-out"
-    if any(word in str(warning).lower() for warning in health for word in CONTROL_WORDS):
+    if online is False or any(word in str(warning).lower() for warning in health for word in CONTROL_WORDS):
         return "no-control"
     return "ok" if backend == "Running" else "unknown"
 
 
-EMPTY = {"backend": "", "version": "", "health": [], "ip": "", "home_derp": "", "devices": []}
+EMPTY = {"backend": "", "version": "", "health": [], "online": None, "tagged": None, "ip": "", "home_derp": "",
+         "devices": []}
 NO_BYTES = {"direct": 0, "derp": 0, "peer_relay": 0}
 
 
@@ -183,7 +194,7 @@ class Relay:
 
     def _restate(self) -> None:
         held = self._status or EMPTY
-        state = state_of(self._called, self._reachable, held["backend"], held["health"])
+        state = state_of(self._called, self._reachable, held["backend"], held["health"], held["online"])
         if state != self._state:
             self._state, self._state_since = state, self.clock.monotonic()
 
@@ -284,6 +295,7 @@ class Relay:
                 "unreachable_for_s": round(max(0.0, now - self._unreachable_since), 1) if down else None,
                 "status_age_s": None if copy_age is None else round(copy_age, 1),
                 "backend": held["backend"], "version": held["version"], "health": list(held["health"]),
+                "online": held["online"], "tagged": held["tagged"],
                 "ip": held["ip"], "home_derp": held["home_derp"], "home_derp_id": self._home_derp_id,
                 "bytes": dict(self._bytes), "devices": devices,
             }
@@ -333,8 +345,8 @@ class NoSidecar:
 
     def tailnet(self) -> dict:
         return {"state": "unknown", "state_age_s": None, "reachable": False, "unreachable_for_s": None,
-                "status_age_s": None, "backend": "", "version": "", "health": [], "ip": "",
-                "home_derp": "", "home_derp_id": None, "bytes": dict(NO_BYTES), "devices": []}
+                "status_age_s": None, "backend": "", "version": "", "health": [], "online": None, "tagged": None,
+                "ip": "", "home_derp": "", "home_derp_id": None, "bytes": dict(NO_BYTES), "devices": []}
 
     def ping(self, address: str, peer_id: Optional[str]) -> tuple:
         return 502, {"error": "plain mode: there is no sidecar to ping from"}
