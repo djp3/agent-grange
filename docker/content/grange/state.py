@@ -9,6 +9,7 @@ Rules implemented here:
          counter within the stored body's incarnation
   R4.8   incarnation correction, with duplicate-id damping
   R4.9   counter and rev start at 1 and never decrease within an incarnation
+  R4.14  the highest serial taken for each id, and no entry below it
   R5.3   farm pushes: what is and is not a content change
   R5.5   the picture: local grange first, then the others by id
   R5.6-8 the cursor and the long-poll wait
@@ -24,6 +25,7 @@ lock is released. The gossip core turns them into pushes (R6.11, R6.12).
 """
 from __future__ import annotations
 
+import copy
 import sys
 import threading
 from dataclasses import dataclass, replace
@@ -42,6 +44,16 @@ REFRESHED = "refreshed"  # liveness only
 IGNORED = "ignored"
 OWN = "own"              # a version of this grange's own id; see R4.8
 OVERFLOW = "overflow"    # a new id beyond the record cap
+OLDER_KEY = "older-key"  # new content whose key entry has a lower serial than one taken (R4.14)
+
+
+class OlderKey(Exception):
+    """An entry with a lower serial than the highest this grange has taken for
+    that id (R4.14). The message gives both serials and neither long string."""
+
+    def __init__(self, grange: str, serial: int, taken: int):
+        super().__init__(f"the key entry for {grange} has serial {serial}; this grange has taken serial {taken}")
+        self.grange, self.serial, self.taken = grange, serial, taken
 
 
 @dataclass(frozen=True)
@@ -89,6 +101,10 @@ class Store:
         self.last_push_at: Optional[float] = None
 
         self._peers: dict = {}                           # grange id -> _Peer
+        # grange id -> highest serial taken (R4.14), own id included. It outlives the record, and
+        # holds one number for each id the super user has signed for: the routes hand the Store
+        # only verified entries.
+        self._serials: dict = {}
         self._forget: dict = {}                          # grange id -> ((inc, counter), removed_at, why)
 
         self.duplicate_id = False                        # R4.8 damping
@@ -115,6 +131,10 @@ class Store:
         """fn(events), once per operation that produced any: one repair
         response that brings many bodies becomes one push per neighbour."""
         self._batch_listeners.append(fn)
+
+    def dispatch(self, events: list) -> None:
+        """For the events `merge_repair_response` returned."""
+        self._dispatch(events)
 
     def _dispatch(self, events: list) -> None:
         if not events:
@@ -174,13 +194,18 @@ class Store:
         return True
 
     def set_key(self, entry: KeyEntry) -> bool:
-        """An entry that passed R5.29. A different one from the one held is a
-        content change (R5.30); the same one again changes nothing. Returns
-        True if it was a change."""
+        """A verified entry for this grange (R5.29). OlderKey if its serial is
+        lower than the highest taken here (R4.14); nothing changes then. A
+        different entry from the one held is a content change (R5.30); the
+        same one again changes nothing. Returns True if it was a change."""
         events: list = []
         with self._lock:
             if self.leaving or entry == self.key:
                 return False
+            taken = self._serials.get(self.grange_id, 0)
+            if entry.key_serial < taken:
+                raise OlderKey(self.grange_id, entry.key_serial, taken)
+            self._serials[self.grange_id] = entry.key_serial
             self.key = entry
             self._content_change(events, self._now())
             self._move_cursor()
@@ -257,6 +282,68 @@ class Store:
         self._dispatch(events)
         return outcome
 
+    def _would_take(self, rec: Record, peer, now: float) -> bool:
+        """Whether `_apply_body` would take this body's content: the same
+        conditions, in the same order, changing nothing. Not for our own id."""
+        if peer is not None:
+            return rec.content_version() > peer.body.content_version()
+        forgotten = self._forget.get(rec.grange)
+        if forgotten is not None:
+            remembered, removed_at, _ = forgotten
+            if now - removed_at <= self.cfg.forget_s and rec.liveness_version() <= remembered:
+                return False                              # R6.6
+        return rec.leaving or len(self._peers) + 1 < MAX_RECORDS
+
+    def _older_key(self, rec: Record, peer, now: float) -> Optional[OlderKey]:
+        """R4.14, R5.35: set when this body would be taken and its entry has a
+        lower serial than the highest taken for the id. A body that would not
+        be taken anyway is late, and no fault. Not for our own id, which
+        `_apply_body` never brings here."""
+        if rec.key is None:
+            return None
+        taken = self._serials.get(rec.grange, 0)
+        if rec.key.key_serial >= taken or not self._would_take(rec, peer, now):
+            return None
+        return OlderKey(rec.grange, rec.key.key_serial, taken)
+
+    def _older_in(self, records, now: float) -> Optional[OlderKey]:
+        """R5.35: the first body of a message that makes the whole message one
+        to refuse, or None. The bodies are taken in their order, as the merge
+        takes them: an earlier one can raise a serial, fill the last place
+        under the record cap, or leave and free one, and each changes what a
+        later one meets. So the merge itself is run, on a copy that is thrown
+        away, and only for a message that could hold such a body."""
+        top: dict = {}
+        for rec in records:
+            if rec.key is None or rec.grange == self.grange_id:
+                continue
+            if rec.key.key_serial < max(self._serials.get(rec.grange, 0), top.get(rec.grange, 0)):
+                break                                     # below one taken, or one earlier in this message
+            top[rec.grange] = rec.key.key_serial
+        else:
+            return None
+        trial = copy.copy(self)                           # the numbers are its own; these three are shared
+        trial._peers = {gid: replace(peer) for gid, peer in self._peers.items()}
+        trial._forget, trial._serials = dict(self._forget), dict(self._serials)
+        trial.log = trial._move_cursor = lambda *a: None  # it says nothing and wakes nobody
+        for rec in records:
+            if trial._apply_body(rec, None, [], now) == OLDER_KEY:
+                return OlderKey(rec.grange, rec.key.key_serial, trial._serials[rec.grange])
+        return None
+
+    def older_key(self, records) -> Optional[OlderKey]:
+        """What taking these bodies as one message would be refused for, or
+        None. A question only: `take_push` and `merge_repair_response` ask it
+        again themselves, in the same hold of the lock as their merge."""
+        with self._lock:
+            return self._older_in(records, self._now())
+
+    def _took_key(self, rec: Record) -> None:
+        """The body is being taken, so `_older_key` has passed it: its serial
+        is the highest for the id, or equal to it."""
+        if rec.key is not None:
+            self._serials[rec.grange] = rec.key.key_serial
+
     def _apply_body(self, rec: Record, source, events: list, now: float) -> str:
         gid = rec.grange
         if gid == self.grange_id:
@@ -264,6 +351,8 @@ class Store:
             return OWN
 
         peer = self._peers.get(gid)
+        if self._older_key(rec, peer, now) is not None:
+            return OLDER_KEY                              # R4.14: never taken, by any way in
         if peer is None:
             admitted = "first"                            # nothing remembered for the id (R5.23)
             forgotten = self._forget.get(gid)
@@ -276,12 +365,14 @@ class Store:
                 del self._forget[gid]
             if rec.leaving:
                 # Accepted under R4.5 (no body stored) and removed at once (R6.5).
+                self._took_key(rec)
                 self._forget[gid] = (rec.liveness_version(), now, "left")
                 events.append(Event(FORWARD, self._stamp(rec, rec.counter, rec.farm_age_s, 0.0), source))
                 return ACCEPTED
             if len(self._peers) + 1 >= MAX_RECORDS:
                 self.overflow += 1
                 return OVERFLOW
+            self._took_key(rec)
             self._peers[gid] = _Peer(body=rec, counter=rec.counter, farm_age_s=rec.farm_age_s,
                                      farm_age_at=now, seen_at=now, held_at=now, admitted=admitted)
             self._move_cursor()                           # first body, or readmitted
@@ -291,6 +382,7 @@ class Store:
         outcome = IGNORED
         stored_inc = peer.body.incarnation
         if rec.content_version() > peer.body.content_version():
+            self._took_key(rec)
             peer.body = rec
             if rec.incarnation > stored_inc:              # a new life: liveness taken whole
                 peer.counter, peer.farm_age_s = rec.counter, rec.farm_age_s
@@ -462,24 +554,41 @@ class Store:
         self._dispatch(events)
         return reply
 
-    def take_repair_response(self, msg: GossipMessage, source: Optional[str] = None) -> list:
-        """Requester side: merge the response, then return the follow-up bodies
-        to push back, those greater than or missing from its digest."""
+    def merge_repair_response(self, msg: GossipMessage, source: Optional[str] = None) -> tuple:
+        """Requester side: merge the response. Returns the follow-up bodies to
+        push back, those greater than or missing from its digest, and the
+        events, which the caller hands to `dispatch` when it is ready for the
+        pushes they cause. OlderKey, with nothing merged, if a body in it has
+        an older key entry (R5.35): the check and the merge are one hold of
+        the lock, so no other message comes between them."""
         events: list = []
         with self._lock:
             now = self._now()
+            older = self._older_in(msg.records, now)
+            if older is not None:
+                raise older
             for rec in msg.records:
                 self._apply_body(rec, source, events, now)
             self._apply_digest(msg.digest or {}, source, events, now)
             followup = self._bodies_for(msg.digest or {}, now)
+        return followup, events
+
+    def take_repair_response(self, msg: GossipMessage, source: Optional[str] = None) -> list:
+        """`merge_repair_response`, with its events dispatched at once."""
+        followup, events = self.merge_repair_response(msg, source)
         self._dispatch(events)
         return followup
 
     def take_push(self, msg: GossipMessage, source: Optional[str] = None) -> list:
-        """Receiver side of a push. Returns the outcomes, in order."""
+        """Receiver side of a push. Returns the outcomes, in order. OlderKey,
+        with nothing merged, if a body in it has an older key entry (R5.35),
+        checked in the same hold of the lock as the merge."""
         events: list = []
         with self._lock:
             now = self._now()
+            older = self._older_in(msg.records, now)
+            if older is not None:
+                raise older
             outcomes = [self._apply_body(rec, source, events, now) for rec in msg.records]
         self._dispatch(events)
         return outcomes

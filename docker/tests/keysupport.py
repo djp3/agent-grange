@@ -64,9 +64,9 @@ class Signer:
         lib.EVP_MD_CTX_free(ctx)
         return base64.b64encode(sig.raw[:size.value]).decode("ascii")
 
-    def entry(self, grange: str, group: str = "default", key: str = None) -> KeyEntry:
-        """A key entry for `grange`, signed by this key. `key` is the grange's
-        public key; one is made when none is given."""
-        key = key or Signer().public
-        return KeyEntry(group=group, grange=grange, key=key,
-                        sig=self.sign(keys.signed_text(keys.ENTRY_VERSION, group, grange, key)))
+    def entry(self, grange: str, group: str = "default", public_key: str = None, key_serial: int = 1) -> KeyEntry:
+        """A key entry for `grange`, signed by this key. `public_key` is the
+        grange's; one is made when none is given."""
+        public_key = public_key or Signer().public
+        text = keys.signed_text(keys.FORMAT_VERSION, group, grange, key_serial, public_key)
+        return KeyEntry(group=group, grange=grange, key_serial=key_serial, public_key=public_key, sig=self.sign(text))

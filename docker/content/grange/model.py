@@ -174,19 +174,22 @@ def same_agents(a, b) -> bool:
 
 @dataclass(frozen=True)
 class KeyEntry:
-    """A grange's public key with the super user's signature over it (4.4)."""
+    """A grange's public key with the super user's signature over it (4.4).
+    The fields are named as the JSON names them."""
     group: str
     grange: str
-    key: str
+    key_serial: int
+    public_key: str
     sig: str
-    v: int = keys.ENTRY_VERSION
+    format_version: int = keys.FORMAT_VERSION
 
     def to_json(self) -> dict:
-        return {"signed": {"v": self.v, "group": self.group, "grange": self.grange, "key": self.key},
+        return {"signed": {"format_version": self.format_version, "group": self.group, "grange": self.grange,
+                           "key_serial": self.key_serial, "public_key": self.public_key},
                 "sig": self.sig}
 
     def signed_text(self) -> bytes:
-        return keys.signed_text(self.v, self.group, self.grange, self.key)
+        return keys.signed_text(self.format_version, self.group, self.grange, self.key_serial, self.public_key)
 
     def verified_by(self, superuser_key: str) -> bool:
         """R4.12. With no super user key nothing is verified."""
@@ -204,18 +207,21 @@ def parse_key_entry(value, what: str = "key") -> KeyEntry:
         if name not in obj:
             raise bad(f"{what} lacks {name!r}")
     signed = _object(obj["signed"], f"{what}.signed")
-    for name in ("v", "group", "grange", "key"):
+    for name in ("format_version", "group", "grange", "key_serial", "public_key"):
         if name not in signed:
             raise bad(f"{what}.signed lacks {name!r}")
-    if _int(signed["v"], f"{what}.signed.v") != keys.ENTRY_VERSION:
-        raise bad(f"{what}.signed.v must be {keys.ENTRY_VERSION}")
+    if _int(signed["format_version"], f"{what}.signed.format_version") != keys.FORMAT_VERSION:
+        raise bad(f"{what}.signed.format_version must be {keys.FORMAT_VERSION}")
     group = _string(signed["group"], f"{what}.signed.group", too_long=bad)    # not well formed: 400
     grange = _id(signed["grange"], f"{what}.signed.grange")
-    if keys.key_bytes(signed["key"]) is None:
-        raise bad(f"{what}.signed.key is not a key: {keys.KEY_PREFIX} and {keys.KEY_BYTES} bytes in base64")
+    serial = _int(signed["key_serial"], f"{what}.signed.key_serial", minimum=1)
+    if serial >= keys.SERIAL_LIMIT:
+        raise bad(f"{what}.signed.key_serial is out of range")
+    if keys.key_bytes(signed["public_key"]) is None:
+        raise bad(f"{what}.signed.public_key is not a key: {keys.KEY_PREFIX} and {keys.KEY_BYTES} bytes in base64")
     if keys.sig_bytes(obj["sig"]) is None:
         raise bad(f"{what}.sig is not a signature: {keys.SIG_BYTES} bytes in base64")
-    return KeyEntry(group=group, grange=grange, key=signed["key"], sig=obj["sig"])
+    return KeyEntry(group=group, grange=grange, key_serial=serial, public_key=signed["public_key"], sig=obj["sig"])
 
 
 # ----------------------------------------------------------------------- record

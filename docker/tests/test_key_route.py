@@ -83,13 +83,15 @@ class KeyRouteTest(Route):
         good = self.boss.entry("djp3").to_json()
         cases = [
             (400, b"{"), (400, b"[]"), (400, {"sig": good["sig"]}),
-            (400, {**good, "signed": {**good["signed"], "v": 2}}),
+            (400, {**good, "signed": {**good["signed"], "format_version": 2}}),
+            (400, {**good, "signed": {**good["signed"], "key_serial": 0}}),
             (400, {**good, "sig": good["sig"][:-4]}),
             (413, b" " * 8193),
             (409, self.boss.entry("alice")),
             (409, self.boss.entry("djp3", group="other")),
             (403, self.other.entry("djp3")),
-            (403, {**good, "signed": {**good["signed"], "key": self.other.public}}),
+            (403, {**good, "signed": {**good["signed"], "public_key": self.other.public}}),
+            (403, {**good, "signed": {**good["signed"], "key_serial": 2}}),    # a serial is under the signature
         ]
         for want, body in cases:
             status, answer = self.request("PUT", "/v1/key", raw=body) if isinstance(body, bytes) else self.put(body)
@@ -98,6 +100,38 @@ class KeyRouteTest(Route):
         self.assertEqual((self.own(), self.store.rev, self.events), (None, 1, []))
         self.assertEqual(self.put(good), (204, None))                  # 8192 bytes is room enough
         self.assertEqual(self.request("PUT", "/v1/key", raw=json.dumps(good, indent=8).encode())[0], 204)
+
+    def test_an_entry_with_a_lower_serial_than_one_taken_is_409(self):
+        """R4.14, the last check of R5.29. An equal serial is not lower."""
+        second = self.boss.entry("djp3", key_serial=2)
+        self.assertEqual(self.put(self.boss.entry("djp3", key_serial=1)), (204, None))
+        self.assertEqual(self.put(second), (204, None))
+        rev, cursor = self.store.rev, self.store.cursor
+        status, answer = self.put(self.boss.entry("djp3", key_serial=1))
+        self.assertEqual((status, answer["error"]),
+                         (409, "the entry has serial 1, and this grange has taken serial 2"))
+        self.assertEqual((self.own(), self.store.rev, self.store.cursor, len(self.events)),
+                         (second.to_json(), rev, cursor, 2))
+        self.assertEqual(self.put(second), (204, None))                           # the one it holds: nothing
+        self.assertEqual((self.store.rev, len(self.events)), (rev, 2))
+        twin = self.boss.entry("djp3", key_serial=2)                               # equal, another key
+        self.assertEqual((self.put(twin), self.own()), ((204, None), twin.to_json()))
+        self.assertEqual(self.put(self.boss.entry("djp3", key_serial=7))[0], 204)
+        self.assertEqual(self.put(second)[0], 409)
+        self.assertEqual(self.own()["signed"]["key_serial"], 7)
+
+    def test_a_lower_serial_is_looked_at_only_in_an_entry_that_is_verified(self):
+        """R5.29's order: an entry another key signed is 403, whatever its serial."""
+        self.put(self.boss.entry("djp3", key_serial=5))
+        self.assertEqual(self.put(self.other.entry("djp3", key_serial=1))[0], 403)
+        self.assertEqual(self.put(self.other.entry("djp3", key_serial=9))[0], 403)
+        self.assertEqual(self.put(self.boss.entry("djp3", key_serial=6))[0], 204)   # 9 raised nothing
+
+    def test_a_restart_forgets_the_serial(self):
+        """R5.31: a new Store, as after a restart, takes the older entry."""
+        self.put(self.boss.entry("djp3", key_serial=2))
+        again = Store(self.store.cfg, self.store.clock, log=lambda m: None)
+        self.assertTrue(again.set_key(self.boss.entry("djp3", key_serial=1)))
 
     def test_the_mesh_view_says_whether_and_with_which_key(self):
         """R5.33."""

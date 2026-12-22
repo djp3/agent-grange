@@ -20,7 +20,8 @@ KEY_PREFIX = "ml-dsa-44:"
 HASH_PREFIX = "sha256:"
 KEY_BYTES = 1312
 SIG_BYTES = 2420
-ENTRY_VERSION = 1                       # R4.10: the form of the signed text
+FORMAT_VERSION = 1                      # R4.10: the form of the signed text
+SERIAL_LIMIT = 1 << 53                  # R4.11: a serial is below this, so every JSON reader keeps it exact
 
 _HASH_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -64,11 +65,13 @@ def is_key_hash(text) -> bool:
     return isinstance(text, str) and _HASH_RE.fullmatch(text) is not None
 
 
-def signed_text(version: int, group: str, grange: str, key: str) -> bytes:
-    """R4.10: four lines, built from the fields and never taken from the JSON
-    as it arrived. The id and the key cannot hold a line feed, and they are
-    the last two lines, so no other three fields give the same text."""
-    return f"agent-grange key v{version}\n{group}\n{grange}\n{key}\n".encode("utf-8")
+def signed_text(version: int, group: str, grange: str, serial: int, key: str) -> bytes:
+    """R4.10: five lines, built from the fields and never taken from the JSON
+    as it arrived. The id, the serial, and the key cannot hold a line feed,
+    and they are the last three lines, so no other four fields give the same
+    text. `serial` is an int, so it is written in decimal digits with no sign
+    and no leading zero."""
+    return f"agent-grange key v{version}\n{group}\n{grange}\n{serial:d}\n{key}\n".encode("utf-8")
 
 
 # ---------------------------------------------------------------------- OpenSSL
@@ -152,6 +155,6 @@ def self_test() -> None:
     does not. An OpenSSL older than 3.5 has no ML-DSA and fails here."""
     from . import known
     key, sig = key_bytes(known.SUPERUSER_PUBLIC_KEY), sig_bytes(known.SIG)
-    text = signed_text(ENTRY_VERSION, known.GROUP, known.GRANGE, known.KEY)
+    text = signed_text(FORMAT_VERSION, known.GROUP, known.GRANGE, known.KEY_SERIAL, known.PUBLIC_KEY)
     if key is None or sig is None or not verify(key, sig, text) or verify(key, sig, text + b"\n"):
         raise NoOpenSSL("this OpenSSL does not check an ML-DSA-44 signature; it must be 3.5 or later")

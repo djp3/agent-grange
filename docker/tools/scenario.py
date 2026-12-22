@@ -315,7 +315,8 @@ def other_superuser_scenario() -> None:
 
 def key_scenario() -> None:
     """R5.29, R5.33: an entry put to grange-a reaches every board, and one that
-    the harness's super user did not sign is refused."""
+    the harness's super user did not sign is refused. R4.14: an entry with a
+    higher serial replaces it everywhere, and the first is then refused."""
     url = f"http://127.0.0.1:{PORTS['grange-a']}/v1/key"
     refused = http_json(url, "PUT", KEYS["signed_by_another"])[0]
     untouched = all((board(s) or {}).get("grange-a", {}).get("key", 0) is None for s in PORTS)
@@ -325,6 +326,18 @@ def key_scenario() -> None:
     record("a key entry put to one grange", refused == 403 and untouched and taken == 204 and t is not None and t <= 5,
            f"signed with another key: {refused}; signed by the super user: {taken}, on all five boards after "
            f"{'never' if t is None else f'{t:.2f}s'} (bound 5s)")
+
+    def later_everywhere() -> bool:
+        return all((board(s) or {}).get("grange-a", {}).get("key") == KEYS["later_entry"] for s in PORTS)
+
+    later = http_json(url, "PUT", KEYS["later_entry"])[0]
+    t = wait_for(later_everywhere, 15, step=0.05)
+    back = http_json(url, "PUT", KEYS["entry"])[0]
+    time.sleep(1)                                   # long enough for a wrongly taken entry to have gone round
+    record("a key entry with a higher serial", later == 204 and t is not None and t <= 5 and back == 409
+           and later_everywhere(),
+           f"serial 2: {later}, on all five boards after {'never' if t is None else f'{t:.2f}s'} (bound 5s); "
+           f"serial 1 put again: {back}")
 
 
 def change_scenario(name: str, service: str = "grange-a") -> None:

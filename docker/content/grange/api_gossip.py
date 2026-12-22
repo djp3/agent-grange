@@ -8,9 +8,10 @@ Checks, in order, before any field is used: the stale image (503, R5.16),
 the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON
 (400), proto and group (409, R5.11), the sender's super user key (409, R5.34),
 the schema and caps (400, 413), in tailnet mode the identity check (403,
-R5.13), and last the signature on each key entry (403, R5.32). Each refusal kind is logged
-once per peer and counted in /health, and the counted ones are kept by reason
-and source for /v1/mesh (R5.25).
+R5.13), the signature on each key entry (403, R5.32), and last the serial of
+an entry in a body that would be taken (403, R5.35). Each refusal kind is
+logged once per peer and counted in /health, and the counted ones are kept by
+reason and source for /v1/mesh (R5.25).
 
 `GossipApp.handle` is the whole of it without HTTP, so the simulation drives
 exactly what the HTTP handler does. `parse_reply` is the client side.
@@ -25,6 +26,7 @@ from .config import MAX_GOSSIP_BYTES, MAX_REFUSALS, PROTO
 from .httpbase import JsonHandler
 from .keys import is_key_hash
 from .model import HASH_FIELD, ValidationError, decode_json, gossip_header, json_size, parse_gossip
+from .state import OlderKey
 
 
 def _hash_shown(value) -> str:
@@ -152,7 +154,10 @@ class GossipApp:
         addr = self.core.address_for_source(source_ip) if self.core is not None else None
         addr = addr or source_ip
         if msg.digest is None:
-            self.store.take_push(msg, source=addr)
+            try:
+                self.store.take_push(msg, source=addr)
+            except OlderKey as older:                     # R5.35, after the signatures: only a verified
+                return self._refuse("key", source_ip, 403, str(older), "key", len(raw))   # entry gets this far
             reply, lag, kind = None, None, "push"
             status = 204
         else:

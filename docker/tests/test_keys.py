@@ -1,5 +1,6 @@
 """Keys, key entries, and the check of a signature (4.4, R5.34, R8.2)."""
 import copy
+import dataclasses
 import json
 import os
 import subprocess
@@ -10,8 +11,7 @@ from pathlib import Path
 import grange
 from grange import keys, known
 from grange.config import EX_CONFIG, Config, ConfigError, check_signatures
-from grange.model import (KeyEntry, ValidationError, encode_json, parse_gossip, parse_key_entry,
-                          parse_record)
+from grange.model import ValidationError, encode_json, parse_gossip, parse_key_entry, parse_record
 
 from keysupport import EXAMPLE, Signer, needs_openssl
 from test_model import message_json, record_json
@@ -20,6 +20,7 @@ CHECK = Path(grange.__file__).resolve().parent.parent / "check_config.py"
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 ENTRY = EXAMPLE["entry"]
 SUPERUSER = EXAMPLE["superuser_public_key"]
+replace = dataclasses.replace
 
 
 def changed(path, value):
@@ -35,21 +36,39 @@ def changed(path, value):
 class FormatTest(unittest.TestCase):
     def test_the_lengths_the_requirements_give(self):
         """R4.11 and section 7: every number in them, from the example itself."""
-        key, sig = ENTRY["signed"]["key"], ENTRY["sig"]
+        key, sig = ENTRY["signed"]["public_key"], ENTRY["sig"]
         self.assertEqual((len(keys.key_bytes(key)), len(keys.sig_bytes(sig))), (1312, 2420))
         self.assertEqual((len(key) - len("ml-dsa-44:"), len(sig), len(SUPERUSER)), (1752, 3228, 1762))
-        self.assertEqual(len(encode_json(ENTRY)), 5060)
-        self.assertEqual(len(parse_key_entry(ENTRY).signed_text()), 1796)
+        self.assertEqual(len(encode_json(ENTRY)), 5095)
+        self.assertEqual(len(parse_key_entry(ENTRY).signed_text()), 1798)
 
-    def test_the_signed_text_is_four_lines_built_from_the_fields(self):
+    def test_the_names_of_the_signed_fields(self):
+        """4.4: these five, in this order as grange writes them, and `sig` beside them."""
+        self.assertEqual(list(parse_key_entry(ENTRY).to_json()["signed"]),
+                         ["format_version", "group", "grange", "key_serial", "public_key"])
+        self.assertEqual(list(parse_key_entry(ENTRY).to_json()), ["signed", "sig"])
+
+    def test_the_signed_text_is_five_lines_built_from_the_fields(self):
         """R4.10."""
         text = parse_key_entry(ENTRY).signed_text().decode()
-        self.assertEqual(text, "agent-grange key v1\ndefault\ndjp3\n" + ENTRY["signed"]["key"] + "\n")
+        self.assertEqual(text, "agent-grange key v1\ndefault\ndjp3\n1\n" + ENTRY["signed"]["public_key"] + "\n")
         shuffled = {"sig": ENTRY["sig"], "signed": dict(reversed(list(ENTRY["signed"].items())))}
         self.assertEqual(parse_key_entry(json.loads(json.dumps(shuffled, indent=4))), parse_key_entry(ENTRY))
 
+    def test_the_serial_is_written_in_decimal_digits(self):
+        """R4.10: no sign, no leading zero, whatever its size."""
+        for serial in (1, 2, 10, 20261222, 9007199254740991):
+            lines = keys.signed_text(1, "default", "djp3", serial, "k").decode().split("\n")
+            self.assertEqual(lines, ["agent-grange key v1", "default", "djp3", str(serial), "k", ""])
+
+    def test_no_other_fields_give_the_same_text(self):
+        """R4.10: a group may hold a line feed, and the three lines after it may not."""
+        texts = {keys.signed_text(1, group, grange, serial, "k")
+                 for group in ("a", "a\nb", "a\nb\n1", "") for grange in ("b", "1") for serial in (1, 11)}
+        self.assertEqual(len(texts), 16)
+
     def test_a_key_or_a_signature_has_one_spelling(self):
-        key, sig = ENTRY["signed"]["key"], ENTRY["sig"]
+        key, sig = ENTRY["signed"]["public_key"], ENTRY["sig"]
         self.assertTrue(key.endswith("==") and sig.endswith("="))
         alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         loose = key[:-3] + alphabet[alphabet.index(key[-3]) + 1] + "=="     # the same bytes, spelled otherwise
@@ -67,13 +86,14 @@ class FormatTest(unittest.TestCase):
             self.assertFalse(keys.is_key_hash(bad), bad)
 
     def test_the_known_signature_in_the_image_is_the_example(self):
-        self.assertEqual((known.SUPERUSER_PUBLIC_KEY, known.KEY, known.SIG, known.GROUP, known.GRANGE),
-                         (SUPERUSER, ENTRY["signed"]["key"], ENTRY["sig"], "default", "djp3"))
+        self.assertEqual((known.SUPERUSER_PUBLIC_KEY, known.PUBLIC_KEY, known.SIG, known.GROUP, known.GRANGE,
+                          known.KEY_SERIAL),
+                         (SUPERUSER, ENTRY["signed"]["public_key"], ENTRY["sig"], "default", "djp3", 1))
 
     @unittest.skipUnless(REQUIREMENTS.is_file(), "the requirements are not in the image")
     def test_the_requirements_show_this_example(self):
         text = REQUIREMENTS.read_text()
-        for shown in (ENTRY["signed"]["key"][:34] + "…", ENTRY["sig"][:24] + "…", SUPERUSER[:34] + "…",
+        for shown in (ENTRY["signed"]["public_key"][:34] + "…", ENTRY["sig"][:24] + "…", SUPERUSER[:34] + "…",
                       EXAMPLE["superuser_public_key_hash"]):
             self.assertIn(shown, text)
 
@@ -81,15 +101,21 @@ class FormatTest(unittest.TestCase):
 class WellFormedTest(unittest.TestCase):
     def test_each_way_of_not_being_an_entry_is_400(self):
         """R4.11. A refusal repeats neither long string."""
-        key, sig = ENTRY["signed"]["key"], ENTRY["sig"]
+        key, sig = ENTRY["signed"]["public_key"], ENTRY["sig"]
         without = {name: {k: v for k, v in ENTRY["signed"].items() if k != name} for name in ENTRY["signed"]}
+        self.assertEqual(len(without), 5)
         cases = [None, [], "x", {}, {"sig": sig}, {"signed": ENTRY["signed"]}, changed(["signed"], [])]
         cases += [{"signed": part, "sig": sig} for part in without.values()]
-        cases += [changed(["signed", "v"], v) for v in (0, 2, "1", True, 1.0, None)]
+        cases += [changed(["signed", "format_version"], v) for v in (0, 2, "1", True, 1.0, None)]
         cases += [changed(["signed", "group"], g) for g in (None, 7, "g\udc80", "x" * 257)]
         cases += [changed(["signed", "grange"], g) for g in ("Djp3", "", "djp3\n", None, "d" * 57)]
-        cases += [changed(["signed", "key"], k) for k in (key[:-1], key + "A", key.replace("ml-dsa-44", "ed25519"),
-                                                          None, 5, "x" * 1762)]
+        cases += [changed(["signed", "key_serial"], n) for n in (0, -1, "1", True, 1.0, 1.5, None, [1],
+                                                                  9007199254740992, 1 << 63, 10 ** 30)]
+        cases += [changed(["signed", "public_key"], k) for k in (key[:-1], key + "A",
+                                                                  key.replace("ml-dsa-44", "ed25519"),
+                                                                  None, 5, "x" * 1762)]
+        # the names this form had before it was released are not this form
+        cases += [{"signed": {"v": 1, "group": "default", "grange": "djp3", "serial": 1, "key": key}, "sig": sig}]
         cases += [changed(["sig"], s) for s in (sig[:-1], sig + "=", "", None, key)]
         for case in cases:
             with self.assertRaises(ValidationError) as cm:
@@ -99,8 +125,14 @@ class WellFormedTest(unittest.TestCase):
 
     def test_any_other_field_is_dropped(self):
         entry = changed(["signed", "issued"], "2026-12-17")
+        entry["signed"]["serial"] = 99
         entry["note"] = "x"
         self.assertEqual(parse_key_entry(entry).to_json(), ENTRY)
+
+    def test_the_serials_an_entry_may_have(self):
+        """R4.11: 1 to 9007199254740991."""
+        for serial in (1, 2, 20261222, 9007199254740991):
+            self.assertEqual(parse_key_entry(changed(["signed", "key_serial"], serial)).key_serial, serial)
 
     def test_an_entry_in_a_record_is_for_that_record(self):
         """R4.13."""
@@ -134,7 +166,8 @@ class VerifiedTest(unittest.TestCase):
         """R4.12, with the example of 4.4 as it is written."""
         self.assertTrue(parse_key_entry(ENTRY).verified_by(SUPERUSER))
         for other in (changed(["signed", "grange"], "bob"), changed(["signed", "group"], "other"),
-                      changed(["signed", "key"], Signer().public), changed(["sig"], Signer().sign(b"x"))):
+                      changed(["signed", "key_serial"], 2), changed(["signed", "key_serial"], 11),
+                      changed(["signed", "public_key"], Signer().public), changed(["sig"], Signer().sign(b"x"))):
             self.assertFalse(parse_key_entry(other).verified_by(SUPERUSER))
         self.assertFalse(parse_key_entry(ENTRY).verified_by(Signer().public))
 
@@ -146,7 +179,9 @@ class VerifiedTest(unittest.TestCase):
         entry = boss.entry("alice")
         self.assertEqual(parse_key_entry(entry.to_json()), entry)
         self.assertTrue(entry.verified_by(boss.public))
-        self.assertFalse(KeyEntry(group="default", grange="bob", key=entry.key, sig=entry.sig).verified_by(boss.public))
+        self.assertEqual((entry.key_serial, boss.entry("alice", key_serial=7).key_serial), (1, 7))
+        for moved in (replace(entry, grange="bob"), replace(entry, key_serial=2), replace(entry, group="other")):
+            self.assertFalse(moved.verified_by(boss.public))
 
     def test_a_key_or_signature_of_the_wrong_length_is_false_not_an_error(self):
         key, sig = keys.key_bytes(SUPERUSER), keys.sig_bytes(ENTRY["sig"])

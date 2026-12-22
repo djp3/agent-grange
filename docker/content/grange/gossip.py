@@ -18,6 +18,7 @@ Rules implemented here:
   R6.20  failed marks
   R6.22  resume: bump and repair at once
   R5.16  nothing is sent while the image is stale
+  R5.35  a repair response with an older key entry is not used
   R5.22  the exchange ledger kept for each discovered address
   6.1    startup: discovery, then up to FANOUT parallel repairs
 """
@@ -30,7 +31,7 @@ from typing import Callable, NamedTuple, Optional
 
 from .config import ERROR_TEXT_MAX
 from .model import GossipMessage
-from .state import FORWARD
+from .state import FORWARD, OlderKey
 
 
 class Result(NamedTuple):
@@ -338,6 +339,15 @@ class Core:
         self.transport.send(addr, msg, kind != "push", done)
 
     def _on_result(self, addr: str, kind: str, request: GossipMessage, result: Result) -> None:
+        followup, events = None, []
+        if result.ok and kind != "push" and result.response is not None:
+            # The response is merged before anything is recorded about the exchange, because
+            # the merge is what can still refuse it. Its events wait until the address is
+            # bound, as they always have.
+            try:
+                followup, events = self.store.merge_repair_response(result.response, source=addr)
+            except OlderKey as older:                     # R5.35: not used, and the exchange has failed
+                result = Result(False, result.status, None, str(older), result.bytes_out, result.bytes_in)
         with self._lock:
             led = self.ledger.get(addr)
             if led is not None:
@@ -361,8 +371,8 @@ class Core:
                 self._bind(addr, result.response.sender)
         if self.stats is not None:
             self.stats.gossip_ok()
-        if kind != "push" and result.response is not None:
-            followup = self.store.take_repair_response(result.response, source=addr)
+        if followup is not None:
+            self.store.dispatch(events)
             with self._lock:
                 led = self.ledger.get(addr)
                 if led is not None:
