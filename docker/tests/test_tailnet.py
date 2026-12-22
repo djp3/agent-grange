@@ -1,6 +1,9 @@
 """The sidecar relay (R5.26, R5.27, R10.6): what /v1/tailnet says and when the
 daemon is read for it, and one ping at a time. The daemon's answers are in
-the shape tailscale v1.104.7 gave on 2026-12-03, with every name replaced."""
+the shape tailscale v1.104.7 gave on 2026-12-03, with every name replaced.
+What it says of its own device, `Online` and `Tags`, and what it says when the
+control server has stopped, is as it gave them on 2026-12-22 against headscale
+0.29.7."""
 from __future__ import annotations
 
 import json
@@ -24,7 +27,7 @@ WALL = datetime(2026, 12, 3, 22, 19, 41, tzinfo=timezone.utc).timestamp()   # th
 STATUS = {
     "Version": "1.104.7-t0123456789", "BackendState": "Running", "Health": [],
     "Self": {"HostName": "grange-djp3", "TailscaleIPs": ["100.64.0.5", "fd7a:115c:a1e0::5"],
-             "Relay": "headscale", "Tags": ["tag:grange"]},
+             "Relay": "headscale", "Tags": ["tag:grange"], "Online": True},
     "Peer": {
         "k1": {"HostName": "grange-alice", "TailscaleIPs": ["100.64.0.6", "fd7a:115c:a1e0::6"],
                "Tags": ["tag:grange"], "Online": True, "Active": True, "CurAddr": "192.168.1.26:41641",
@@ -153,6 +156,36 @@ class ParsingTest(unittest.TestCase):
         self.assertEqual(state_of(True, True, "Running", ["something about DNS"]), "ok")
         self.assertEqual(state_of(True, True, "Starting", []), "unknown")
 
+    def test_not_online_is_no_control_without_waiting_for_a_warning(self):
+        """R5.26: the daemon's own word, or a health warning; either one."""
+        self.assertEqual(state_of(True, True, "Running", [], online=False), "no-control")
+        self.assertEqual(state_of(True, True, "Running", [], online=True), "ok")
+        self.assertEqual(state_of(True, True, "Running", [], online=None), "ok")        # a status that does not say
+        self.assertEqual(state_of(True, True, "Running", ["Unable to reach the control server"], online=True),
+                         "no-control")
+        self.assertEqual(state_of(True, True, "Starting", [], online=False), "no-control")
+        for backend in ("NeedsLogin", "NeedsMachineAuth", "Stopped"):                   # these still come first
+            self.assertEqual(state_of(True, True, backend, [], online=False), "logged-out")
+        self.assertEqual(state_of(True, False, "Running", [], online=False), "no-socket")
+        self.assertEqual(state_of(False, False, "", [], online=False), "unknown")
+
+    def test_what_the_daemon_says_of_its_own_device(self):
+        """R5.26: `online` as it gives it, and `tagged` from its tags. An untagged device has no `Tags`."""
+        def own(**fields):
+            parsed = parse_status(dict(STATUS, Self=dict(STATUS["Self"], **fields)), "tag:grange", 7789)
+            return parsed["online"], parsed["tagged"]
+        self.assertEqual(own(), (True, True))
+        self.assertEqual(own(Online=False), (False, True))
+        self.assertEqual(own(Tags=["tag:other"]), (True, False))
+        self.assertEqual(own(Tags=["tag:other", "tag:grange"]), (True, True))
+        self.assertEqual(own(Tags=None, Online="yes"), (None, False))
+        untagged = {k: v for k, v in STATUS["Self"].items() if k not in ("Tags", "Online")}
+        parsed = parse_status(dict(STATUS, Self=untagged), "tag:grange", 7789)
+        self.assertEqual((parsed["online"], parsed["tagged"]), (None, False))
+        for odd in ({}, {"Self": "x"}, {"Self": None}):                                 # no device to speak of
+            parsed = parse_status(odd, "tag:grange", 7789)
+            self.assertEqual((parsed["online"], parsed["tagged"]), (None, None))
+
 
 class TailnetRouteTest(unittest.TestCase):
     def test_before_anything_is_read_nothing_is_claimed(self):
@@ -164,12 +197,14 @@ class TailnetRouteTest(unittest.TestCase):
                          ("", "", [], "", ""))
         self.assertEqual((view["home_derp_id"], view["bytes"], view["devices"]),
                          (None, {"direct": 0, "derp": 0, "peer_relay": 0}, []))
+        self.assertEqual((view["online"], view["tagged"]), (None, None))
 
     def test_the_answer(self):
         relay, _, clock = make_relay()
         view = relay.tailnet()
         self.assertEqual((view["state"], view["reachable"], view["unreachable_for_s"], view["status_age_s"]),
                          ("ok", True, None, 0.0))
+        self.assertEqual((view["online"], view["tagged"]), (True, True))
         self.assertEqual((view["backend"], view["version"], view["ip"], view["home_derp"], view["home_derp_id"]),
                          ("Running", "1.104.7-t0123456789", "100.64.0.5", "headscale", 999))
         self.assertEqual(view["bytes"], {"direct": 1882113, "derp": 20211, "peer_relay": 10})
@@ -247,10 +282,46 @@ class TailnetRouteTest(unittest.TestCase):
         api.status_answer = dict(STATUS, BackendState="NeedsLogin")
         clock.advance(5)
         self.assertEqual(relay.tailnet()["state"], "logged-out")
+        api.status_answer = dict(STATUS, Self=dict(STATUS["Self"], Online=False))       # and it is not logged out
+        clock.advance(5)
+        self.assertEqual(relay.tailnet()["state"], "no-control")
         api.status_answer = dict(STATUS, BackendState="Starting")
         clock.advance(5)
         view = relay.tailnet()
         self.assertEqual((view["state"], view["state_age_s"], view["reachable"]), ("unknown", None, True))
+
+    def test_the_example_of_the_control_server_stopping(self):
+        """R5.26: the daemon stays up and says it is not online. Nothing else in its status changes."""
+        relay, api, clock = make_relay()
+        relay.tailnet()
+        clock.advance(600)
+        api.status_answer = dict(STATUS, Self=dict(STATUS["Self"], Online=False))
+        view = relay.tailnet()
+        self.assertEqual((view["state"], view["state_age_s"], view["online"], view["tagged"]),
+                         ("no-control", 0.0, False, True))
+        self.assertEqual((view["reachable"], view["backend"], view["health"]), (True, "Running", []))
+        self.assertEqual(len(view["devices"]), 3)
+        clock.advance(45)
+        self.assertEqual(relay.tailnet()["state_age_s"], 45.0)
+        api.status_answer = STATUS                                                      # and it comes back
+        clock.advance(5)
+        view = relay.tailnet()
+        self.assertEqual((view["state"], view["state_age_s"], view["online"]), ("ok", 0.0, True))
+
+    def test_a_sidecar_that_joined_without_the_tag(self):
+        """R5.26: on the tailnet and running, and `tagged` says what is wrong."""
+        relay, api, _ = make_relay()
+        api.status_answer = dict(STATUS, Self={k: v for k, v in STATUS["Self"].items() if k != "Tags"})
+        view = relay.tailnet()
+        self.assertEqual((view["state"], view["online"], view["tagged"]), ("ok", True, False))
+
+    def test_the_daemon_silent_keeps_what_it_last_said_of_itself(self):
+        relay, api, clock = make_relay()
+        relay.tailnet()
+        api.down = True
+        clock.advance(3)
+        view = relay.tailnet()
+        self.assertEqual((view["state"], view["online"], view["tagged"]), ("no-socket", True, True))
 
     def test_any_call_tells_whether_the_daemon_answers(self):
         relay, api, clock = make_relay()
@@ -380,6 +451,7 @@ class PlainModeTest(unittest.TestCase):
         self.assertEqual((view["state"], view["state_age_s"], view["reachable"], view["status_age_s"]),
                          ("unknown", None, False, None))
         self.assertEqual((view["devices"], view["health"], view["home_derp_id"]), ([], [], None))
+        self.assertEqual((view["online"], view["tagged"]), (None, None))
         self.assertEqual(none.ping("b:7789", None)[0], 502)
 
     def test_the_two_answers_have_the_same_fields(self):

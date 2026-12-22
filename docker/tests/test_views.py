@@ -80,7 +80,8 @@ PING_RESULT = {"ok": BOOL, "latency_ms": Null(NUM), "path": OneOf("direct", "der
 TAILNET = {
     "state": OneOf("ok", "no-control", "no-socket", "logged-out", "unknown"), "state_age_s": Null(NUM),
     "reachable": BOOL, "unreachable_for_s": Null(NUM), "status_age_s": Null(NUM),
-    "backend": STR, "version": STR, "health": [STR], "ip": STR, "home_derp": STR, "home_derp_id": Null(INT),
+    "backend": STR, "version": STR, "health": [STR], "online": Null(BOOL), "tagged": Null(BOOL),
+    "ip": STR, "home_derp": STR, "home_derp_id": Null(INT),
     "bytes": {"direct": INT, "derp": INT, "peer_relay": INT},
     "devices": [{"ip": STR, "address": STR, "hostname": STR, "online": BOOL, "active": BOOL, "cur_addr": STR,
                  "relay": STR, "peer_relay": STR, "rx": INT, "tx": INT, "last_handshake_age_s": Null(NUM),

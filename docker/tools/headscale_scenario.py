@@ -19,11 +19,15 @@ only (R8.8). Run it with `make test-headscale`.
 and, for the views of requirements section 5.5 (R10.6):
 
   the tailnet as each sidecar        /v1/tailnet lists the other two tagged devices and
-  reports it                         not the untagged one
+  reports it                         not the untagged one, and says of its own device that
+                                     it is online and tagged
   a ping between two sidecars        POST /v1/tailnet/ping, by id, is answered with a round
                                      trip, once the two granges have exchanged and so bound
                                      the id to its address (R6.19)
   the untagged device in refusals    its refused request is listed with a null address
+  the control server stops           within 30 s /v1/tailnet says the sidecar is not online
+                                     and its state is no-control, with the daemon still
+                                     answering and its backend still Running (R5.26)
 
 and, for hardening (R10.7), which every check above runs under:
 
@@ -150,9 +154,12 @@ def main() -> int:
         views = {g: http_json(f"http://127.0.0.1:{PORTS[g]}/v1/tailnet", timeout=6)[1] or {} for g in PORTS}
         listed = {g: sorted(d["ip"] for d in v.get("devices", [])) for g, v in views.items()}
         ok = all(v.get("state") == "ok" and v.get("reachable") and v.get("ip") == ips[g]
+                 and v.get("online") is True and v.get("tagged") is True
                  and listed[g] == sorted(ip for o, ip in ips.items() if o != g) for g, v in views.items())
         record("the tailnet as each sidecar reports it", ok and all(stranger not in ds for ds in listed.values()),
-               f"states {[v.get('state') for v in views.values()]}; devices {listed}; untagged {stranger}")
+               f"states {[v.get('state') for v in views.values()]}; "
+               f"online and tagged {[(v.get('online'), v.get('tagged')) for v in views.values()]}; "
+               f"devices {listed}; untagged {stranger}")
 
         # The ping is by id, and an id is bound to an address only by an exchange between
         # the two granges themselves (R6.19). A full board does not mean that has happened:
@@ -217,6 +224,22 @@ def main() -> int:
         record("the untagged device in refusals",
                len(rows) == 1 and rows[0]["kind"] == "identity" and rows[0]["status"] == 403
                and rows[0]["address"] is None and rows[0]["count"] >= 1, f"{rows}")
+
+        # The control server stops (R5.26). This is the last check: nothing after it needs headscale.
+        compose("stop", "-t", "3", "headscale", timeout=60)
+        seen = {}
+
+        def no_control() -> bool:
+            seen["view"] = http_json(f"http://127.0.0.1:{PORTS['a']}/v1/tailnet", timeout=6)[1] or {}
+            return seen["view"].get("state") == "no-control" and seen["view"].get("online") is False
+        t = wait_for(no_control, 60, step=1)
+        view = seen["view"]
+        record("the control server stops",
+               t is not None and t <= 30 and view.get("reachable") is True and view.get("backend") == "Running"
+               and view.get("tagged") is True,
+               f"state {view.get('state')}, online {view.get('online')} after "
+               f"{'never' if t is None else f'{t:.1f}s'} (bound 30s); reachable {view.get('reachable')}, "
+               f"backend {view.get('backend')}, tagged {view.get('tagged')}, health {view.get('health')}")
     except Exception as e:
         record("harness", False, f"{type(e).__name__}: {e}")
     finally:
