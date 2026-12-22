@@ -1070,21 +1070,24 @@ is stale (R5.16).
   entry in such a body has a lower serial than the highest the grange has taken
   for that id (R4.14), the whole message is refused with 403, nothing in it is
   merged, and it is counted in `/health` as `rejected.key`. The refusal gives
-  both serials. A repair response with such a body is not used, and the
-  exchange counts as failed. A body the grange would not take anyway is passed
-  over as before, whatever its serial: bodies arrive late in a working mesh,
-  and a late one is no fault. So is a body for the grange's own id, which it
-  never takes (R4.8). A body with `"key": null` is taken as before, because
-  that is what a grange sends after a restart, and what is remembered for the
-  id stays. Unlike R5.32, this can refuse a working grange, in two cases. The
-  first is a grange that was given an older entry after a restart. Every grange
-  that remembers the newer one refuses its record, the refusals tell it why
-  (R5.22), and it is off their boards until the newer entry is put to it. The
-  second is a grange that started after the newer entry went round and was then
-  sent the older one. What it relays for that id is refused until the newer
-  entry reaches it. In both cases each refused request marks the refusing
-  address failed (R6.20), so such a grange can lose its neighbours until it
-  holds the newer entry.
+  both serials. The bodies of a message are taken in their order, so each is
+  held against what the ones before it leave: an earlier body can raise the
+  serial, fill the last place under the record cap (R5.17), or leave and free
+  one. The check and the merge are one step, and no other message comes between
+  them. A repair response with such a body is not used, and the exchange counts
+  as failed. A body the grange would not take anyway is passed over as before,
+  whatever its serial: bodies arrive late in a working mesh, and a late one is
+  no fault. So is a body for the grange's own id, which it never takes (R4.8).
+  A body with `"key": null` is taken as before, because that is what a grange
+  sends after a restart, and what is remembered for the id stays. Unlike R5.32,
+  this can refuse a working grange, in two cases. The first is a grange that
+  was given an older entry after a restart. Every grange that remembers the
+  newer one refuses its record, the refusals tell it why (R5.22), and it is off
+  their boards until the newer entry is put to it. The second is a grange that
+  started after the newer entry went round and was then sent the older one.
+  What it relays for that id is refused until the newer entry reaches it. In
+  both cases each refused request marks the refusing address failed (R6.20), so
+  such a grange can lose its neighbours until it holds the newer entry.
 - **R5.33** Where an entry shows. `/v1/agents` gives every grange a `key`: its
   key entry, or `null`. Every entry a grange holds is verified (R4.13), so a
   key read from a board is one the super user signed. `/v1/mesh` gives
@@ -1683,11 +1686,12 @@ grange port. What farm reports is farm's concern (R5.4).
   as it is written in `docker/tests/key_example.json` (R4.10 to R4.13, R5.29 to
   R5.33); an entry with a lower serial than one already taken, put to its own
   grange and in a body from another, with a late body, a `null` key, and a
-  restart each leaving things as R5.35 says (R4.14, R5.35); a message from a
-  grange with another super user key, or with none,
-  refused in both directions (R5.34); repair request and response construction
-  with sender liveness in bodies (R5.10, 4.2); live set, failed marks, and
-  neighbour selection (R6.10, R6.20); the resume gap (R6.22).
+  restart each leaving things as R5.35 says, and a message refused with nothing
+  in it merged, whatever its other bodies would have done (R4.14, R5.35); a
+  message from a grange with another super user key, or with none, refused in
+  both directions (R5.34); repair request and response construction with sender
+  liveness in bodies (R5.10, 4.2); live set, failed marks, and neighbour
+  selection (R6.10, R6.20); the resume gap (R6.22).
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
   on an ordinary Docker network with `GRANGE_PEERS`, a fake farm that pushes
   scripted changes, and the mock GitHub server from the freshness work, which

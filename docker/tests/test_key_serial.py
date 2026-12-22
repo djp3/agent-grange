@@ -1,4 +1,5 @@
 """The serial of a key entry: which of a grange's entries is the later (R4.14, R5.35)."""
+import copy
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -26,6 +27,12 @@ def entry(gid="alice", serial=1, tag="a") -> KeyEntry:
 def body(gid="alice", inc=100, counter=1, rev=1, key=None, leaving=False) -> Record:
     return Record(grange=gid, incarnation=inc, counter=counter, rev=rev, farm_age_s=1.0, farm_stale=False,
                   leaving=leaving, agents=(), key=key)
+
+
+def everything(store: Store) -> dict:
+    """All a Store holds, copied, so that two moments can be compared."""
+    apart = ("_lock", "_changed", "_listeners", "_batch_listeners", "log", "clock", "cfg", "events")
+    return copy.deepcopy({name: value for name, value in vars(store).items() if name not in apart})
 
 
 class StoreTest(unittest.TestCase):
@@ -146,6 +153,102 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(fresh.apply_body(body(rev=3, counter=3, key=entry(serial=1))), ACCEPTED)
         self.assertEqual(fresh.apply_body(body(rev=4, counter=4, key=entry(serial=2, tag="b"))), ACCEPTED)
         self.assertEqual(fresh.apply_body(body(rev=5, counter=5, key=entry(serial=1))), OLDER_KEY)
+
+    # ------------------------------------------------- a message, whole or not at all
+    def push(self, *records):
+        return self.s.take_push(self.s.push_message([]).__class__(proto=2, group="default", sender="eve",
+                                                                 digest=None, records=list(records)))
+
+    def test_a_message_with_an_older_entry_is_refused_before_anything_in_it_is_merged(self):
+        """R5.35: one hold of the lock for the check and the merge, so nothing
+        comes between them, and what is refused leaves no trace: no record, no
+        correction of our own incarnation, no line in the log, no event."""
+        self.s.apply_body(body(rev=2, counter=2, key=entry(serial=2, tag="b")))
+        self.s.apply_body(body(gid="carol", counter=4))
+        before, logged, events = everything(self.s), len(self.s.log), len(self.s.events)
+        with self.assertRaises(OlderKey) as cm:
+            self.push(body(gid="bob"),                                           # a grange not heard of
+                      body(gid="djp3", inc=self.s.incarnation + 9),              # a later version of our own id
+                      body(gid="carol", counter=5, rev=2, leaving=True),         # one that is leaving
+                      body(gid="dave", counter=3, key=entry("dave", 4)),         # one with an entry of its own
+                      body(rev=3, counter=3, key=entry(serial=1)))               # and the older entry
+        self.assertEqual((cm.exception.grange, cm.exception.serial, cm.exception.taken), ("alice", 1, 2))
+        self.assertEqual(everything(self.s), before)
+        self.assertEqual((len(self.s.log), len(self.s.events)), (logged, events))
+        outcomes = self.push(body(gid="bob"), body(gid="carol", counter=5, rev=2, leaving=True))
+        self.assertEqual((outcomes, self.s.peer_ids()), ([ACCEPTED, ACCEPTED], ["alice", "bob"]))
+
+    def test_an_earlier_body_of_the_same_message_can_raise_the_serial(self):
+        """The bodies are taken in their order."""
+        self.s.apply_body(body(rev=2, counter=2, key=entry(serial=2, tag="b")))
+        before = everything(self.s)
+        with self.assertRaises(OlderKey) as cm:
+            self.push(body(rev=3, counter=3, key=entry(serial=5, tag="e")),
+                      body(rev=4, counter=4, key=entry(serial=3, tag="c")))
+        self.assertEqual((cm.exception.serial, cm.exception.taken, everything(self.s)), (3, 5, before))
+        late = self.push(body(rev=4, counter=4, key=entry(serial=5, tag="e")),   # the other way about, the
+                         body(rev=3, counter=3, key=entry(serial=3, tag="c")))   # second is late, and no fault
+        self.assertEqual(late, [ACCEPTED, IGNORED])
+
+    def test_the_record_cap_is_met_in_the_order_of_the_message(self):
+        """An earlier body can fill the last place, or leave and free one."""
+        self.s.apply_body(body(key=entry(serial=2, tag="b")))
+        self.clock.advance(self.s.cfg.expire_s + 1)
+        self.s.expire()
+        self.clock.advance(self.s.cfg.forget_s + 1)
+        self.s.expire()
+        first = body(inc=300, key=entry(serial=1))                              # for alice, now absent
+        with mock.patch("grange.state.MAX_RECORDS", 3):
+            self.s.apply_body(body(gid="bob"))
+            # one place left: carol fills it, so alice's body would not be taken, and is no fault
+            self.assertEqual(self.push(body(gid="carol"), first), [ACCEPTED, OVERFLOW])
+            # no place left: bob leaves and frees one, so alice's body would be taken, and is refused
+            before = everything(self.s)
+            with self.assertRaises(OlderKey):
+                self.push(body(gid="bob", counter=2, rev=2, leaving=True), first)
+            self.assertEqual((everything(self.s), self.s.peer_ids()), (before, ["bob", "carol"]))
+
+    def test_a_message_that_could_hold_no_such_body_is_not_tried_first(self):
+        """The copy is made only when an entry is below a serial taken, or below one earlier in the message."""
+        self.s.apply_body(body(rev=2, counter=2, key=entry(serial=2, tag="b")))
+        with mock.patch("grange.state.copy.copy", side_effect=AssertionError("a trial merge was made")):
+            self.push(body(gid="bob", key=entry("bob", 1)), body(rev=3, counter=3, key=entry(serial=2, tag="c")),
+                      body(gid="carol"), body(rev=4, counter=4, key=entry(serial=6, tag="f")))
+            with self.assertRaises(AssertionError):
+                self.push(body(rev=1, counter=1, key=entry(serial=1)))          # late, but it has to be looked at
+        self.assertEqual(self.push(body(rev=1, counter=1, key=entry(serial=1))), [IGNORED])
+
+    def test_asking_is_only_asking(self):
+        self.s.apply_body(body(rev=2, counter=2, key=entry(serial=2, tag="b")))
+        before, logged = everything(self.s), len(self.s.log)
+        older = self.s.older_key([body(gid="djp3", inc=self.s.incarnation + 9), body(gid="bob"),
+                                  body(rev=3, counter=3, key=entry(serial=1))])
+        self.assertEqual((str(older), everything(self.s), len(self.s.log)),
+                         ("the key entry for alice has serial 1; this grange has taken serial 2", before, logged))
+
+    def test_a_repair_response_is_refused_whole_too(self):
+        """Its digest refreshes nothing either."""
+        self.s.apply_body(body(rev=2, counter=2, key=entry(serial=2, tag="b")))
+        self.s.apply_body(body(gid="bob", counter=4))
+        eve = make_store("eve", self.clock)
+        eve.apply_body(body(gid="bob", counter=9))
+        eve.apply_body(body(rev=3, counter=3, key=entry(serial=1)))
+        reply = eve.answer_repair(self.s.repair_request())
+        before = everything(self.s)
+        with self.assertRaises(OlderKey):
+            self.s.merge_repair_response(reply)
+        with self.assertRaises(OlderKey):
+            self.s.take_repair_response(reply)
+        self.assertEqual(everything(self.s), before)
+        reply.records = [r for r in reply.records if r.grange != "alice"]
+        dispatched = len(self.s.events)
+        followup, events = self.s.merge_repair_response(reply)
+        self.assertEqual((self.s.peer_ids(), self.s.mesh_view()["records"]["bob"]["counter"]),
+                         (["alice", "bob", "eve"], 9))
+        self.assertEqual(([r.grange for r in followup], [e.record.grange for e in events]), (["djp3"], ["eve"]))
+        self.assertEqual(len(self.s.events), dispatched)                         # nothing dispatched until asked
+        self.s.dispatch(events)
+        self.assertEqual([e.record.grange for e in self.s.events[dispatched:]], ["eve"])
 
     # ------------------------------------------------------------ its own entry
     def test_its_own_entry_is_held_to_the_same_rule(self):
@@ -281,8 +384,11 @@ class GossipTest(unittest.TestCase):
         self.assertEqual((self.don.peer_ids(), self.key(self.don)), (["alice"], self.second.to_json()))
         core.repair(addr)                                                   # and one without it is used
         _, _, _, done = transport.sent[-1]
+        bound = []                             # what the address was bound to when the merge's events went out
+        self.don.subscribe(lambda event: bound.append((event.record.grange, core.bound_id(addr), addr in core.failed)))
         done(Result(True, 200, eve.answer_repair(self.don.repair_request())))
         self.assertEqual(self.don.peer_ids(), ["alice", "eve"])
+        self.assertEqual(bound, [("eve", "eve", False)])                   # merged first, told after the binding
 
 
 class SizeTest(unittest.TestCase):

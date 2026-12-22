@@ -26,6 +26,7 @@ from .config import MAX_GOSSIP_BYTES, MAX_REFUSALS, PROTO
 from .httpbase import JsonHandler
 from .keys import is_key_hash
 from .model import HASH_FIELD, ValidationError, decode_json, gossip_header, json_size, parse_gossip
+from .state import OlderKey
 
 
 def _hash_shown(value) -> str:
@@ -149,14 +150,14 @@ class GossipApp:
             return self._refuse("key", source_ip, 403,
                                 f"the key entry for {unsigned} is not signed by this mesh's super user",
                                 "key", len(raw))
-        older = self.store.older_key(msg.records)         # R5.35, after the signatures: only a verified
-        if older is not None:                             # entry is compared with what has been taken
-            return self._refuse("key", source_ip, 403, str(older), "key", len(raw))
 
         addr = self.core.address_for_source(source_ip) if self.core is not None else None
         addr = addr or source_ip
         if msg.digest is None:
-            self.store.take_push(msg, source=addr)
+            try:
+                self.store.take_push(msg, source=addr)
+            except OlderKey as older:                     # R5.35, after the signatures: only a verified
+                return self._refuse("key", source_ip, 403, str(older), "key", len(raw))   # entry gets this far
             reply, lag, kind = None, None, "push"
             status = 204
         else:
