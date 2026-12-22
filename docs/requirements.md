@@ -846,6 +846,7 @@ shown; commit ids are shortened here.
   "state": "ok", "state_age_s": 4061.0,
   "reachable": true, "unreachable_for_s": null, "status_age_s": 1.4,
   "backend": "Running", "version": "1.104.7", "health": [],
+  "online": true, "tagged": true,
   "ip": "100.64.0.5", "home_derp": "headscale", "home_derp_id": 999,
   "bytes": {"direct": 1882113, "derp": 20211, "peer_relay": 0},
   "devices": [
@@ -868,6 +869,7 @@ shown; commit ids are shortened here.
 | `reachable`, `unreachable_for_s` | whether the daemon answered this grange's most recent call to it; when it did not, how long since the first call of the current run of unanswered ones was made, otherwise null |
 | `status_age_s` | the age of the daemon status this answer is built from; null when none has ever been read |
 | `backend`, `version`, `health` | the daemon's backend state, its client version, and its health warnings in its own words |
+| `online`, `tagged` | of this sidecar's own device, as the daemon gives them: whether the control server counts it as online, and whether it carries `TS_TAG`; each is null when no status has ever been read |
 | `ip` | this sidecar's tailnet IPv4 address |
 | `home_derp`, `home_derp_id` | the region code and id of this sidecar's home relay |
 | `bytes` | bytes exchanged with all peers since the sidecar started, sent plus received, by path: `direct`, `derp` (through a relay server), `peer_relay` (through another device) |
@@ -906,11 +908,22 @@ shown; commit ids are shortened here.
     health warning mentions the control or coordination server, which is a
     best-effort reading of the daemon's wording; `ok` when the backend state
     is `Running`; and `unknown` in any other case.
+  - `online` and `tagged` are about this sidecar's own device, and come from
+    the same status as the rest. `online` is what the daemon says of itself
+    where each device's `online` is what it says of that device: whether the
+    control server counts it as online. It does not wait for a health
+    warning. With the pinned client against headscale 0.29.7 it was false
+    within 10 seconds of the control server stopping, while `backend` stayed
+    `Running`, `health` stayed empty for the minute that was watched, and so
+    `state` stayed `ok`. `tagged` is true when the device's own tags include
+    `TS_TAG`. A sidecar that joined with a key that does not carry the tag is
+    on the tailnet and is refused by every other grange with 403 (R5.13);
+    `tagged` false says why.
   - When the daemon does not answer, the route still answers 200, with
     `reachable` false, `state` `no-socket`, and every other field from what
     grange last read, however old; `status_age_s` says how old. With nothing
-    ever read, strings and lists are empty, `home_derp_id` is null, and the
-    byte counts are 0.
+    ever read, strings and lists are empty, `home_derp_id`, `online`, and
+    `tagged` are null, and the byte counts are 0.
   - In plain mode there is no sidecar, and the route answers at once:
     `state` is `unknown`, `reachable` is false, and the rest is as with
     nothing ever read.
@@ -1777,9 +1790,9 @@ grange port. What farm reports is farm's concern (R5.4).
     in `forgotten` as `expired` and a cleanly stopped one as `left`; a
     grange in another group shows in `refusals`.
   - Headscale scenarios (R10.3): `/v1/tailnet` lists the other two tagged
-    devices and not the untagged one; a ping between two lab sidecars is
-    answered; the untagged device's refused request shows in `refusals`
-    with a null `address`.
+    devices and not the untagged one, with `online` and `tagged` both true for
+    each lab sidecar; a ping between two lab sidecars is answered; the untagged
+    device's refused request shows in `refusals` with a null `address`.
   - A check of R9.14 against the compose file: one published port, and the
     socket's volume mounted by the two services only.
 - **R10.7** Hardening (R8.10 to R8.14).
@@ -1858,6 +1871,7 @@ grange port. What farm reports is farm's concern (R5.4).
 | 53 | an older entry in a body (2026-12-22) | the whole message refused with 403 when the body would otherwise be taken; a late body passed over as before | refuse every message that holds an older entry, which refuses the late bodies of a working mesh; skip the body and say nothing, which hides from its sender why its record is on no board, as in decision 44 |
 | 54 | the form of the signed text (2026-12-22) | the serial is a fifth line, and `format_version` stays 1 and `proto` 2 | `format_version` 2 and `proto` 3, which would mark a change from a form that no release has carried |
 | 55 | the names of the signed fields (Don, 2026-12-22) | `format_version`, `group`, `grange`, `key_serial`, `public_key`; `group` and `grange` as a record names them, since they must equal the record's | `v`, `serial`, and `key`, the first form, where a record's entry read `key.signed.key`; `grange_id` and `mesh_group`, which would differ from the record's names for the same things |
+| 57 | how a sidecar stands with the control server (2026-12-22) | two more fields in `/v1/tailnet`, `online` and `tagged`, both of the sidecar's own device and both already in the status the route reads | a new route, for two values the existing answer has room for; `last_seen_age_s` for each device, which the daemon does not give: with the pinned client against headscale 0.29.7 a device's `LastSeen` was the zero time while it was online and 70 seconds after it went offline, though headscale itself held the time; the sidecar's key expiry, which tagged devices do not have |
 
 ## 12. Open items
 
@@ -2063,3 +2077,12 @@ grange port. What farm reports is farm's concern (R5.4).
   for ten agents named as in 4.2: 830 bytes, 5921 with an entry, and 176 such
   bodies to a message, counted as the sender trims. No release has carried a
   key entry or `proto` 2, so `format_version` stays 1 and `proto` stays 2.
+- **2026-12-22, how a sidecar stands with the control server.** Draft, not yet
+  approved by Don, who asked for it on a branch of its own. Grange-viz is to
+  say, for the control server, what concerns the control server. `/v1/tailnet`
+  gains `online` and `tagged`, both of the sidecar's own device and both from
+  the status the route already reads (R5.26, its example, and its table). The
+  headscale scenario of R10.6 checks them. Decision 57, which also records
+  why a third field, each device's last-seen time, is not served: the daemon
+  does not give it. Looked at with the pinned client against headscale 0.29.7
+  in a lab of four sidecars. Nothing crosses the tailnet because of it.
