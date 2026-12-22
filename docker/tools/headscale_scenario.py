@@ -21,7 +21,9 @@ and, for the views of requirements section 5.5 (R10.6):
   the tailnet as each sidecar        /v1/tailnet lists the other two tagged devices and
   reports it                         not the untagged one, and says of its own device that
                                      it is online and tagged
-  a ping between two sidecars        POST /v1/tailnet/ping is answered with a round trip
+  a ping between two sidecars        POST /v1/tailnet/ping, by id, is answered with a round
+                                     trip, once the two granges have exchanged and so bound
+                                     the id to its address (R6.19)
   the untagged device in refusals    its refused request is listed with a null address
   the control server stops           within 30 s /v1/tailnet says the sidecar is not online
                                      and its state is no-control, with the daemon still
@@ -158,11 +160,24 @@ def main() -> int:
                f"states {[v.get('state') for v in views.values()]}; "
                f"online and tagged {[(v.get('online'), v.get('tagged')) for v in views.values()]}; "
                f"devices {listed}; untagged {stranger}")
+
+        # The ping is by id, and an id is bound to an address only by an exchange between
+        # the two granges themselves (R6.19). A full board does not mean that has happened:
+        # `a` can hold b's record from `c`. A grange that started before a peer was
+        # listening marks its address failed and tries it again after its next discovery
+        # refresh (R6.20), so this waits up to two of them. Without the wait the ping was
+        # answered 404 now and then.
+        def b_is_bound_on_a() -> bool:
+            mesh = http_json(f"http://127.0.0.1:{PORTS['a']}/v1/mesh", timeout=2)[1] or {}
+            return any(p.get("id") == "b" for p in mesh.get("peers", []))
+        bound = wait_for(b_is_bound_on_a, 75, step=0.5)
         status, pong = http_json(f"http://127.0.0.1:{PORTS['a']}/v1/tailnet/ping?peer=b", "POST", timeout=6)
         pong = pong or {}
         record("a ping between two sidecars",
-               status == 200 and pong.get("ok") is True and isinstance(pong.get("latency_ms"), (int, float))
+               bound is not None and status == 200 and pong.get("ok") is True
+               and isinstance(pong.get("latency_ms"), (int, float))
                and pong.get("path") in ("direct", "derp", "peer_relay") and pong.get("address") == f"{ips['b']}:7789",
+               f"b bound to its address on a after {'never' if bound is None else f'{bound:.1f}s'} (bound 75s); "
                f"{status}: {pong}")
 
         # hardening, seen from inside a running sidecar and a running grange (R10.7)

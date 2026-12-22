@@ -1,4 +1,4 @@
-"""The three routes of section 5.5 over HTTP (R10.6): every answer checked
+"""The four routes of section 5.5 over HTTP (R10.6): every answer checked
 against the field tables, the status codes, the stale image, and the examples
 of 5.5 that the unit tests of the ledger and the relay do not already replay."""
 from __future__ import annotations
@@ -10,19 +10,20 @@ import time
 import unittest
 
 import freshness
-from grange.api_gossip import GossipApp
+from grange.api_gossip import GossipApp, parse_reply
 from grange.api_local import LocalApp, make_handler
 from grange.config import Config
 from grange.freshness_watch import FreshnessState
 from grange.gossip import Result
 from grange.httpbase import Server
-from grange.model import Record, encode_json
+from grange.model import Record, encode_json, parse_key_entry
 from grange.state import Store
 from grange.stats import Stats
 from grange.tailnet import NoSidecar, Relay
 from grange.ticker import Ticker
 
 from helpers import agent
+from keysupport import EXAMPLE
 from test_mesh import ALICE, FRANK, make_core
 from test_tailnet import FakeAPI
 
@@ -87,6 +88,9 @@ TAILNET = {
                  "ping": Null(dict(PING_RESULT, age_s=NUM))}],
 }
 PING = dict(PING_RESULT, peer=Null(STR), address=STR)
+GOSSIP_TOP = ["proto", "group", "superuser_public_key_hash", "from", "digest", "records"]     # 5.3, in its order
+BODY = ["proto", "group", "grange", "incarnation", "counter", "rev", "farm_age_s", "farm_stale", "leaving", "key",
+        "agents"]                                                                             # 4.2, in its order
 
 
 def mismatches(value, spec, where="answer") -> list:
@@ -262,6 +266,85 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(refusal["note"], "source device does not carry the grange tag")
         self.assertNotIn("100.64.0.40", json.dumps(mesh["peers"]))
 
+    # ------------------------------------------------------ GET /v1/mesh/gossip
+    def gossip_of(self, gid):
+        """The answer for one id, which is also a message this grange's own
+        checks of an incoming repair response take (R9.10)."""
+        answer = self.get(f"/v1/mesh/gossip?grange={gid}")
+        self.assertEqual(list(answer), GOSSIP_TOP)
+        self.assertIsNotNone(parse_reply(encode_json(answer), self.store.cfg))
+        return answer
+
+    def test_example_8_what_gossip_carries_about_one_grange(self):
+        """R5.36: the top section, the full digest, and one record whole."""
+        self.a_working_afternoon()
+        answer = self.gossip_of("alice")
+        self.assertEqual((answer["proto"], answer["group"], answer["superuser_public_key_hash"], answer["from"]),
+                         (2, "default", None, "djp3"))
+        self.assertEqual(sorted(answer["digest"]), ["alice", "djp3"])              # Frank's record has expired
+        (record,) = answer["records"]
+        self.assertEqual(list(record), BODY)
+        self.assertEqual((record["grange"], record["key"], record["leaving"]), ("alice", None, False))
+        self.assertEqual(record["agents"], [{"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"}])
+        mine = self.gossip_of("djp3")                                                 # its own id: as it pushes it
+        (own,) = mine["records"]
+        self.assertEqual((own["grange"], own["incarnation"], own["rev"], own["counter"]),
+                         ("djp3", self.store.incarnation, self.store.rev, self.store.counter))
+        self.assertEqual([a["name"] for a in own["agents"]], ["acme-web-pr-98 fix tests", "acme-web-pr-102 review"])
+        self.assertEqual(mine["digest"], answer["digest"])
+        for gid in ("frank", "zed"):                                               # expired, and never heard of
+            none = self.gossip_of(gid)
+            self.assertEqual((none["records"], none["digest"]), ([], answer["digest"]))
+
+    def test_the_digest_and_the_body_are_of_one_moment(self):
+        """R5.36: the digest's entry for the id has the body's versions, however old."""
+        self.a_working_afternoon()
+        first = self.gossip_of("alice")
+        self.clock.advance(41.5)
+        for gid in ("alice", "djp3"):
+            answer = self.gossip_of(gid)
+            (record,) = answer["records"]
+            self.assertEqual(answer["digest"][gid], [record["incarnation"], record["counter"], record["rev"],
+                                                     record["farm_age_s"]])
+        aged = self.gossip_of("alice")
+        self.assertEqual(aged["records"][0]["farm_age_s"], first["records"][0]["farm_age_s"] + 41.5)
+        self.assertEqual(aged["records"][0]["counter"], first["records"][0]["counter"])   # the stored liveness
+
+    def test_a_key_entry_is_in_it_whole(self):
+        self.store.set_key(parse_key_entry(EXAMPLE["entry"]))
+        answer = self.get("/v1/mesh/gossip?grange=djp3")
+        self.assertEqual(answer["records"][0]["key"], EXAMPLE["entry"])
+
+    def test_asking_changes_nothing(self):
+        """R5.36: nothing is merged, moved, counted, kept, or sent, and the daemon is not read."""
+        self.a_working_afternoon()
+        events = []
+        self.store.subscribe(events.append)
+
+        def state():
+            mesh = self.get("/v1/mesh")
+            return (mesh, self.get("/health"), self.get("/v1/agents"), len(self.core.transport.sent),
+                    list(self.api.calls))
+        before = state()
+        for query in ("alice", "djp3", "frank", "zed", "", "Not%20An%20Id"):
+            self.request("GET", f"/v1/mesh/gossip?grange={query}")
+        self.assertEqual(state(), before)
+        self.assertEqual(events, [])
+
+    def test_gossip_refusals(self):
+        """R5.36: the parameter is required and follows the rule for GRANGE_ID. A refusal does not repeat it."""
+        for query in ("", "?grange=", "?other=alice", "?grange=Alice", "?grange=Not%20An%20Id", "?grange=alice%0A",
+                      "?grange=%20alice", "?grange=-alice", "?grange=" + "a" * 57, "?grange=%1B%5B2J",
+                      "?grange=alice&grange="):
+            status, answer, _ = self.request("GET", "/v1/mesh/gossip" + query)
+            self.assertEqual(status, 400, query)
+            self.assertEqual(list(answer), ["error"])
+            self.assertTrue(answer["error"].startswith("grange must be a grange id"))
+            self.assertNotIn("lice", answer["error"])
+        self.assertEqual(self.request("GET", "/v1/mesh/gossip?grange=" + "a" * 56)[0], 200)
+        status, answer, _ = self.request("GET", "/v1/mesh/gossip?grange=zed&grange=djp3")     # the last one counts
+        self.assertEqual((status, [r["grange"] for r in answer["records"]]), (200, ["djp3"]))
+
     # --------------------------------------------------------- GET /v1/tailnet
     def test_tailnet_fits_its_table_and_joins_the_mesh_on_address(self):
         self.relay.ping(ALICE, "alice")
@@ -332,25 +415,28 @@ class ViewsTest(unittest.TestCase):
         self.assertEqual(conn.getresponse().status, 413)
         conn.close()
 
-    # ------------------------------------------------------------ all three
+    # ------------------------------------------------------------- all four
     def test_methods(self):
         for method, path in (("POST", "/v1/mesh"), ("PUT", "/v1/mesh"), ("DELETE", "/v1/mesh"),
+                             ("POST", "/v1/mesh/gossip?grange=alice"), ("PUT", "/v1/mesh/gossip"),
+                             ("DELETE", "/v1/mesh/gossip?grange=alice"),
                              ("POST", "/v1/tailnet"), ("PUT", "/v1/tailnet"), ("PATCH", "/v1/tailnet"),
                              ("GET", "/v1/tailnet/ping"), ("PUT", "/v1/tailnet/ping"), ("DELETE", "/v1/tailnet/ping")):
             headers = {"Content-Length": "0"} if method in ("PUT", "POST") else {}
             status, answer, _ = self.request(method, path, headers=headers)
             self.assertEqual(status, 405, (method, path, answer))
         self.assertEqual(self.request("GET", "/v1/mesh/events")[0], 404)
+        self.assertEqual(self.request("GET", "/v1/mesh/gossip/alice")[0], 404)
         self.assertEqual(self.request("DELETE", "/nowhere")[0], 404)
 
-    def test_example_8_all_three_are_503_while_the_image_is_stale(self):
+    def test_example_9_all_four_are_503_while_the_image_is_stale(self):
         self.get("/v1/tailnet")
         calls = list(self.api.calls)
         stale = freshness.Result(freshness.Verdict.STALE, "image is 2 commit(s) behind", ["x"], "b" * 40)
         self.fresh_state.update(stale, True)
         self.clock.advance(5)
         for method, path in (("GET", "/v1/mesh"), ("GET", "/v1/tailnet"), ("POST", "/v1/tailnet/ping?peer=100.64.0.6"),
-                             ("GET", "/health")):
+                             ("GET", "/v1/mesh/gossip?grange=alice"), ("GET", "/v1/mesh/gossip"), ("GET", "/health")):
             status, answer, headers = self.request(method, path)
             self.assertEqual((status, answer["error"], headers.get("Retry-After")), (503, "image out of date", "60"))
             self.assertEqual(answer["tag_commit"], "b" * 40)
@@ -381,6 +467,8 @@ class WithoutACoreOrASidecarTest(unittest.TestCase):
         mesh = self.bare.mesh()
         self.assertEqual(mismatches(mesh, MESH), [])
         self.assertEqual((mesh["peers"], mesh["refusals"], mesh["image"]["commit"]), ([], [], "c" * 40))
+        status, answer = self.bare.gossip("grange=djp3")
+        self.assertEqual((status, list(answer["digest"]), answer["records"][0]["grange"]), (200, ["djp3"], "djp3"))
         self.assertEqual(self.bare.ping("peer=alice")[0], 404)
 
 

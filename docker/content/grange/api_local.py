@@ -9,6 +9,7 @@
 For grange-viz (5.5):
 
   GET /v1/mesh            what this grange knows itself, from memory (R5.20 to R5.25)
+  GET /v1/mesh/gossip     what it holds for one grange, as gossip carries it (R5.36)
   GET /v1/tailnet         what the sidecar reports, relayed (R5.26)
   POST /v1/tailnet/ping   one ping, on demand (R5.27)
 
@@ -20,14 +21,16 @@ import math
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from .config import MAX_FARM_BODY_BYTES, MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, PROTO, WAIT_MAX_SECONDS
+from .config import (MAX_FARM_BODY_BYTES, MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, PROTO, WAIT_MAX_SECONDS,
+                     is_grange_id)
 from .httpbase import JsonHandler
 from .model import HASH_FIELD, ValidationError, decode_json, parse_farm_push, parse_key_entry
 from .state import OlderKey
 from .tailnet import NoSidecar
 
 ROUTES = {"/v1/farm": ("PUT",), "/v1/key": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",), "/version": ("GET",),
-          "/v1/mesh": ("GET",), "/v1/tailnet": ("GET",), "/v1/tailnet/ping": ("POST",)}
+          "/v1/mesh": ("GET",), "/v1/mesh/gossip": ("GET",), "/v1/tailnet": ("GET",),
+          "/v1/tailnet/ping": ("POST",)}
 MAX_PING_BODY_BYTES = 1 << 16          # the ping takes no body; one this small is read and dropped
 NO_CORE = {"address": "", "sent": {"push": 0, "repair": 0, "probe": 0}, "outstanding": 0, "neighbours": [],
            "discovered": 0, "live": 0, "discovery_age_s": None, "peers": []}
@@ -80,6 +83,15 @@ class LocalApp:
             "peers": peers, "forgotten": store["forgotten"], "rejected": stats["rejected"],
             "refusals": self.gossip_app.refusals() if self.gossip_app is not None else [],
         }
+
+    def gossip(self, query: str) -> tuple:
+        """GET /v1/mesh/gossip?grange=<id> (R5.36): (status, body). The id is
+        held to the rule for GRANGE_ID, and a refusal does not repeat it."""
+        values = parse_qs(query, keep_blank_values=True).get("grange")
+        if not values or not is_grange_id(values[-1]):
+            return 400, {"error": "grange must be a grange id: 1 to 56 lowercase letters, digits, or hyphens, "
+                                  "not starting or ending with a hyphen"}
+        return 200, self.store.gossip_view(values[-1]).to_json()
 
     def put_key(self, value) -> tuple:
         """PUT /v1/key: (status, why it was refused or None). The checks come
@@ -173,6 +185,8 @@ def make_handler(app: LocalApp):
                 self.send_json(200, app.build)
             elif path == "/v1/mesh":
                 self.send_json(200, app.mesh())
+            elif path == "/v1/mesh/gossip":
+                self.send_json(*app.gossip(urlsplit(self.path).query))
             elif path == "/v1/tailnet":
                 answer = app.sidecar.tailnet()        # may wait up to 2 s on a read of the daemon
                 if self.refuse_if_stale():

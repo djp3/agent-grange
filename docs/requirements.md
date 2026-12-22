@@ -677,10 +677,10 @@ as the sender holds it at that moment.
 
 Grange-viz, on the same machine, shows how the communication plane itself
 is doing: which granges this one talks to, how each exchange went, and what
-the Tailscale sidecar reports. It reads three routes. Farm and frolic need
+the Tailscale sidecar reports. It reads four routes. Farm and frolic need
 none of them.
 
-- **R5.19** Rules for all three routes. They are served on the local API
+- **R5.19** Rules for all four routes. They are served on the local API
   only, with no authentication (R3.3, R9.9). While the image is stale they
   answer 503 like every other route; none of them is an exception to R5.16.
   They change nothing about gossip: no new field crosses the tailnet, `proto`
@@ -688,7 +688,7 @@ none of them.
   Nothing they serve leaves the machine. Every field ending in `_age_s`,
   `_for_s`, or `_left_s` is in seconds as of the moment the response is
   built. A method a route does not accept is refused with 405. A grange whose
-  three routes are never called does nothing it would not do without them,
+  four routes are never called does nothing it would not do without them,
   apart from keeping a few counts in memory (R5.22 to R5.25): it reads its
   sidecar no more often, and it sends no pings.
 
@@ -763,8 +763,9 @@ shown; commit ids are shortened here.
 - **R5.20** `GET /v1/mesh` answers at once with what this grange knows from
   its own state, in the fields above. It is built from memory: answering it
   never contacts the sidecar, a peer, or GitHub. Agents appear as a count
-  only, for this grange and in every record; `/v1/agents` remains the one
-  route that serves `owner`, `name`, and `state`.
+  only, for this grange and in every record. `owner`, `name`, and `state` are
+  served by `/v1/agents` and by `/v1/mesh/gossip` (R5.36), and by no other
+  route.
 - **R5.21** `peers` holds one entry for every discovered address (R6.8,
   R6.9) except this grange's own, in byte order of the address, the order
   R6.10 walks. `id` is the grange id bound to the address under R6.19, and
@@ -837,6 +838,66 @@ shown; commit ids are shortened here.
   source are kept; when a new pair would make more, the pair refused longest
   ago is dropped. Ids ignored beyond the record cap count in
   `rejected.overflow` but are not requests, so they are not listed.
+
+`GET /v1/mesh/gossip?grange=<id>`: what this grange holds for one grange, as
+gossip carries it. Asked of Don's grange for `alice`. Three of the eleven
+digest entries and two of her five agents are shown.
+
+```json
+{
+  "proto": 2,
+  "group": "default",
+  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
+  "from": "djp3",
+  "digest": {
+    "djp3":  [1763323200123, 418, 12, 7.2],
+    "alice": [1763322000047, 535, 9, 12.0],
+    "bob":   [1763321990310, 541, 4, 3.1]
+  },
+  "records": [
+    {
+      "proto": 2, "group": "default", "grange": "alice",
+      "incarnation": 1763322000047, "counter": 535, "rev": 9,
+      "farm_age_s": 12.0, "farm_stale": false, "leaving": false,
+      "key": null,
+      "agents": [
+        {"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"},
+        {"owner": "alice", "name": "acme-api-pr-31 fix tests", "state": "busy"}
+      ]
+    }
+  ]
+}
+```
+
+- **R5.36** `GET /v1/mesh/gossip` answers with one gossip message in the
+  schema of 5.3, and nothing else: the fields a message has, with the same
+  rounding of ages, and no others. It is for looking at what the protocol
+  carries about one grange, and nothing is sent because of it.
+  - What it holds. `proto`, `group`, `superuser_public_key_hash`, and `from`
+    are what this grange puts on every message it sends. `digest` is its full
+    digest, as it would send it in a repair (R5.10): one entry for every
+    grange it holds a record for, its own included. `records` holds one body,
+    the record this grange holds for `<id>`, written as it would be sent
+    (4.2): its `key` and its `agents` in full, the stored `counter`, and
+    `farm_age_s` aged to the moment of the answer. `<id>` may be this
+    grange's own id, and the body is then its own record as it pushes it.
+  - One moment. The digest and the body are taken together, so the digest's
+    entry for `<id>` has the body's `incarnation`, `counter`, `rev`, and
+    `farm_age_s`.
+  - No record held. When this grange holds no record for `<id>`, because it
+    never heard of it, or the record expired or left (R6.4, R6.5), the answer
+    is 200 with `records` empty and the full digest, which then has no entry
+    for `<id>`. `forgotten` in `/v1/mesh` says why a record is gone (R5.24).
+  - The parameter. `grange` is required. A request without it, with an empty
+    one, or with one that breaks the rule for `GRANGE_ID` (section 7) is
+    refused with 400, and the refusal does not repeat it. No grange holds a
+    record under such an id (R5.28).
+  - Asking changes nothing. The answer is built from memory, as R5.20 says
+    of `/v1/mesh`. Nothing is merged, no counter and no cursor moves, no
+    ledger counts it, and nothing is kept.
+  - Not trimmed. The caps of R5.17 are for the tailnet. This answer has at
+    most one body and is served whole.
+  - Text from elsewhere is in it as it came (R9.16).
 
 `GET /v1/tailnet`: what the sidecar reports, relayed. One of the eleven
 `devices` is shown.
@@ -1038,20 +1099,30 @@ reads.
    the identity check, which needs the daemon, so `rejected.identity`
    climbs.
 
-8. **The image goes stale.** Don moves the tag. Within about 30 seconds
-   every grange built from the older commit answers 503 on all three routes,
+8. **What gossip carries about one grange.** Grange-viz asks Don's grange for
+   `/v1/mesh/gossip?grange=alice` and gets the answer shown above: Alice's
+   record whole, with her five agents, beside a digest of eleven entries. It
+   asks for `grange=djp3`, and the one body is Don's own record, with
+   incarnation 1763323200123, counter 418, rev 12, `farm_age_s` 7.2, and his
+   two agents. It asks for `grange=frank`, whose record expired 30.2 seconds
+   ago: 200, the same top section, the same eleven digest entries, none of
+   them Frank's, and `"records": []`. A request with no `grange`, or with
+   `grange=Not%20An%20Id`, is answered 400.
+
+9. **The image goes stale.** Don moves the tag. Within about 30 seconds
+   every grange built from the older commit answers 503 on all four routes,
    exactly as on `/health`, and grange-viz shows that the image is out of
    date and nothing else. After `make update` the routes answer again. The
    grange is a new process, so its counts and ledgers start from zero.
 
-9. **The control server stops.** Headscale goes down at 11:00:00. Don's sidecar
-   is still running, and its daemon still answers. Grange-viz reads
-   `/v1/tailnet` at 11:00:10: `online` is false, so `state` is `no-control`,
-   and `state_age_s` counts from the read that first showed it. `reachable` is
-   true, `backend` is still `Running`, `health` is still empty, and `tagged` is
-   still true. Every device keeps the `online` it last had, because nothing is
-   telling the sidecar otherwise. Headscale comes back at 11:05:00, and by
-   11:05:10 `online` is true and `state` is `ok` again.
+10. **The control server stops.** Headscale goes down at 11:00:00. Don's
+    sidecar is still running, and its daemon still answers. Grange-viz reads
+    `/v1/tailnet` at 11:00:10: `online` is false, so `state` is `no-control`,
+    and `state_age_s` counts from the read that first showed it. `reachable` is
+    true, `backend` is still `Running`, `health` is still empty, and `tagged`
+    is still true. Every device keeps the `online` it last had, because nothing
+    is telling the sidecar otherwise. Headscale comes back at 11:05:00, and by
+    11:05:10 `online` is true and `state` is `ok` again.
 
 ### 5.6 Key entry to grange, localhost
 
@@ -1650,7 +1721,9 @@ grange port. What farm reports is farm's concern (R5.4).
   of them this grange talks to, and how. That is the trust level R9.9
   already accepts. The ping route lets any process on the machine make the
   sidecar send one ping at a time, to a discovered grange address and
-  nowhere else.
+  nowhere else. `/v1/mesh/gossip` shows the agents of one grange, which
+  `/v1/agents` already shows for every grange, and a key entry, which is not
+  a secret (R9.17).
 - **R9.16** Text from elsewhere is served as it came. That is an agent's
   `owner`, `name`, and `state` (R4.1), a hostname, a health warning, and what
   another grange said when it refused. Any of these may hold control
@@ -1791,17 +1864,24 @@ grange port. What farm reports is farm's concern (R5.4).
     `online` and `tagged` of the sidecar's own device, and `no-control` from
     `online` false alone (R5.26); a ping that is answered, one that is not and
     stops at 2 seconds, a second ping while one runs, and an unknown peer
-    (R5.27). A test fails if answering `/v1/mesh` calls the daemon. Each of the
-    three routes answers 503 while the image is stale (R5.19).
+    (R5.27); the gossip answer for another grange, for this grange's own id,
+    and for an id with no record held, each one a message that passes the
+    checks an incoming gossip message gets (R9.10), with the digest's entry
+    equal to the body's versions, and a missing, empty, or malformed `grange`
+    refused with 400 (R5.36). A test fails if answering `/v1/mesh` calls the
+    daemon, and another if answering `/v1/mesh/gossip` moves the cursor, a
+    counter, or a ledger. Each of the four routes answers 503 while the image
+    is stale (R5.19).
   - A replay of the examples in 5.5, as for 4.3 and 6.4.
   - A check of every answer against the field tables of 5.5: each field
     present, of the stated type, null only where the table allows.
   - The simulation of R10.5 run again: its propagation and traffic figures
     must not change, since section 5.5 changes nothing about gossip.
-  - Plain-network scenarios (R10.2): each grange's `/v1/mesh` lists the
-    other four with their roles and rising counts; a killed grange appears
-    in `forgotten` as `expired` and a cleanly stopped one as `left`; a
-    grange in another group shows in `refusals`.
+  - Plain-network scenarios (R10.2): each grange's `/v1/mesh` lists the other
+    four with their roles and rising counts; `/v1/mesh/gossip` on one grange
+    gives another's record whole beside a digest of all five, and 400 with no
+    id; a killed grange appears in `forgotten` as `expired` and a cleanly
+    stopped one as `left`; a grange in another group shows in `refusals`.
   - Headscale scenarios (R10.3): `/v1/tailnet` lists the other two tagged
     devices and not the untagged one, with `online` and `tagged` both true for
     each lab sidecar; with the lab's control server stopped, `online` false and
@@ -1886,6 +1966,7 @@ grange port. What farm reports is farm's concern (R5.4).
 | 53 | an older entry in a body (2026-12-22) | the whole message refused with 403 when the body would otherwise be taken; a late body passed over as before | refuse every message that holds an older entry, which refuses the late bodies of a working mesh; skip the body and say nothing, which hides from its sender why its record is on no board, as in decision 44 |
 | 54 | the form of the signed text (2026-12-22) | the serial is a fifth line, and `format_version` stays 1 and `proto` 2 | `format_version` 2 and `proto` 3, which would mark a change from a form that no release has carried |
 | 55 | the names of the signed fields (Don, 2026-12-22) | `format_version`, `group`, `grange`, `key_serial`, `public_key`; `group` and `grange` as a record names them, since they must equal the record's | `v`, `serial`, and `key`, the first form, where a record's entry read `key.signed.key`; `grange_id` and `mesh_group`, which would differ from the record's names for the same things |
+| 56 | showing what gossip carries about a grange (Don, 2026-12-22) | a fourth local route, `GET /v1/mesh/gossip?grange=<id>`, which answers with one gossip message: the full digest and that grange's record whole | the viewer building it from `/v1/mesh` and `/v1/agents`, which shows the viewer's own reading and misses any field the protocol gains later; a capture of messages sent and received, which is traffic to keep and a history to bound; the record alone, without the top section and the digest that travel with it; every record at once, which is `/v1/agents` again in another shape |
 | 57 | how a sidecar stands with the control server (Don, 2026-12-22) | two more fields in `/v1/tailnet`, `online` and `tagged`, both of the sidecar's own device and both already in the status the route reads; and `state` is `no-control` when `online` is false | a new route, for two values the existing answer has room for; `state` from health warnings alone, as before, which would have stayed `ok` for the two minutes watched after the control server stopped; `last_seen_age_s` for each device, which the daemon does not give: with the pinned client against headscale 0.29.7 a device's `LastSeen` was the zero time while it was online and 70 seconds after it went offline, though headscale itself held the time; the sidecar's key expiry, which tagged devices do not have |
 
 ## 12. Open items
@@ -2092,6 +2173,15 @@ grange port. What farm reports is farm's concern (R5.4).
   for ten agents named as in 4.2: 830 bytes, 5921 with an entry, and 176 such
   bodies to a message, counted as the sender trims. No release has carried a
   key entry or `proto` 2, so `format_version` stays 1 and `proto` stays 2.
+- **2026-12-22, what gossip carries about one grange.** Approved by Don the day
+  it was drafted. He asked for the route. Grange-viz is to show, for one
+  grange, the gossip data as the protocol carries it, and `/v1/mesh` gives a
+  record only as a summary. New R5.36, a fourth route in section 5.5: `GET
+  /v1/mesh/gossip?grange=<id>` answers with one gossip message, the full digest
+  and that grange's record whole. R5.19 speaks of four routes, R5.20 names the
+  second route that serves agent names, R9.15 says what the route exposes, and
+  R10.6 gains its tests. One more example in 5.5, and decision 56. Nothing
+  crosses the tailnet because of it, so `proto` stays 2.
 - **2026-12-22, how a sidecar stands with the control server.** Approved by Don
   the day it was drafted, on a branch of its own, and the change to `state` is
   his. Grange-viz is to say, for the control server, what concerns the control

@@ -23,8 +23,9 @@ and, for the views of requirements section 5.5 (R10.6, R9.14):
   only the grange reaches the      the compose file publishes one port and mounts the
   sidecar                          socket's volume in the sidecar and the grange only
   each grange's mesh               /v1/mesh lists the other four with their roles and
-                                   rising counts; in plain mode /v1/tailnet says there is
-                                   no sidecar and a ping answers 502
+                                   rising counts; /v1/mesh/gossip gives another grange's
+                                   record whole beside a digest of all five; in plain mode
+                                   /v1/tailnet says there is no sidecar and a ping answers 502
   a grange in another group        its refused request shows in /v1/mesh refusals
   a grange with another super      its request is refused with 409 and counted as
   user key                         rejected.superuser
@@ -282,9 +283,20 @@ def views_scenario() -> None:
     status, tailnet = http_json(f"http://127.0.0.1:{PORTS['grange-a']}/v1/tailnet")
     no_sidecar = status == 200 and tailnet["state"] == "unknown" and not tailnet["reachable"] and not tailnet["devices"]
     ping = http_json(f"http://127.0.0.1:{PORTS['grange-a']}/v1/tailnet/ping?peer=grange-b", "POST")[0]
-    record("each grange's mesh", t is not None and rising and no_sidecar and ping == 502,
+    url = f"http://127.0.0.1:{PORTS['grange-a']}/v1/mesh/gossip"
+    status, carried = http_json(url + "?grange=grange-b")                     # R5.36
+    bodies = (carried or {}).get("records", [])
+    farmed = sorted(name for name, _ in FARMS["grange-b"].agents)
+    whole_record = (status == 200 and carried["from"] == "grange-a" and sorted(carried["digest"]) == sorted(PORTS)
+                    and [r["grange"] for r in bodies] == ["grange-b"]
+                    and sorted(a["name"] for a in bodies[0]["agents"]) == farmed)
+    no_id = http_json(url)[0]
+    record("each grange's mesh", t is not None and rising and no_sidecar and ping == 502 and whole_record
+           and no_id == 400,
            f"four bound peers with records on all five after {'never' if t is None else f'{t:.1f}s'}; "
            f"requests sent in 7s: {[after[s] - before[s] for s in PORTS]}; "
+           f"/v1/mesh/gossip for grange-b: {status}, {len(bodies)} record(s), {len((carried or {}).get('digest', {}))} "
+           f"digest entries, and {no_id} with no id; "
            f"/v1/tailnet in plain mode: {tailnet and tailnet.get('state')}; ping: {ping}")
 
 

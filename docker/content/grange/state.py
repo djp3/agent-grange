@@ -15,6 +15,7 @@ Rules implemented here:
   R5.6-8 the cursor and the long-poll wait
   R5.10  repair request and response bodies, stamped with stored liveness (4.2)
   R5.17  the record cap and trimming to the message caps
+  R5.36  what gossip carries about one grange, for the local API
   R5.18  digest entries refresh only a stored body of the same incarnation
   R6.3   farm_stale, owned by the origin, including the never-pushed case
   R6.4-7 expiry, leaving, the forget map, restart by a greater incarnation
@@ -538,6 +539,22 @@ class Store:
             sent = {id(r) for r in msg.records}
             remaining = [r for r in remaining if id(r) not in sent]
         return out
+
+    def gossip_view(self, gid: str) -> GossipMessage:
+        """GET /v1/mesh/gossip (R5.36): the full digest, and the body held for
+        `gid`, this grange's own included, as both would be sent. One moment
+        for the two, so the digest's entry for `gid` has the body's versions.
+        Not trimmed: the caps are for the tailnet, and this is one body. It
+        changes nothing."""
+        with self._lock:
+            now = self._now()
+            if gid == self.grange_id:
+                records = [self._own_body(now)]
+            elif gid in self._peers:
+                records = [self._stamp_peer(gid, now)]
+            else:
+                records = []                              # never heard of, expired, or left
+            return self._message(self._digest(now), records)
 
     def repair_request(self) -> GossipMessage:
         with self._lock:
