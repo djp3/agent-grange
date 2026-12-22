@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 from .config import MAX_FARM_BODY_BYTES, MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, PROTO, WAIT_MAX_SECONDS
 from .httpbase import JsonHandler
 from .model import HASH_FIELD, ValidationError, decode_json, parse_farm_push, parse_key_entry
+from .state import OlderKey
 from .tailnet import NoSidecar
 
 ROUTES = {"/v1/farm": ("PUT",), "/v1/key": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",), "/version": ("GET",),
@@ -93,8 +94,12 @@ class LocalApp:
                          f"in {cfg.group!r}")
         if not entry.verified_by(cfg.superuser_key):
             return 403, "the entry is not signed by this grange's super user"
-        if self.store.set_key(entry):
-            self.store.log(f"key: a new key entry, content change, rev {self.store.rev}")
+        try:
+            changed = self.store.set_key(entry)
+        except OlderKey as e:                             # R4.14, the last check of R5.29
+            return 409, f"the entry has serial {e.serial}, and this grange has taken serial {e.taken}"
+        if changed:
+            self.store.log(f"key: a new key entry, serial {entry.key_serial}, content change, rev {self.store.rev}")
         return 204, None
 
     def ping(self, query: str) -> tuple:

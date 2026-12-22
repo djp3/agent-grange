@@ -377,33 +377,33 @@ strings are cut short here:
 ```json
 {
   "signed": {
-    "v": 1,
+    "format_version": 1,
     "group": "default",
     "grange": "djp3",
-    "serial": 1,
-    "key": "ml-dsa-44:5FeAFZCdFf+oiEs1e5bBY3sQ…"
+    "key_serial": 1,
+    "public_key": "ml-dsa-44:5FeAFZCdFf+oiEs1e5bBY3sQ…"
   },
   "sig": "dSXKVc76Inj5S/ULwYe6AkmL…"
 }
 ```
 
 The whole entry, with the super user key it verifies against, is in
-`docker/tests/key_example.json`. As compact JSON it is 5071 bytes.
+`docker/tests/key_example.json`. As compact JSON it is 5095 bytes.
 
 | field | meaning |
 |---|---|
 | `signed` | everything the signature covers, and nothing else |
-| `signed.v` | which form of signed text this is; 1 |
+| `signed.format_version` | which form of signed text this is; 1 |
 | `signed.group` | the mesh the key is for |
 | `signed.grange` | the grange the key is for |
-| `signed.serial` | which of this grange's entries this is: a later one has a higher number (R4.14) |
-| `signed.key` | the grange's public key: `ml-dsa-44:` and the key's 1312 bytes in base64 |
+| `signed.key_serial` | the entry's serial: which of this grange's entries this is, a later one having a higher number (R4.14) |
+| `signed.public_key` | the grange's public key: `ml-dsa-44:` and the key's 1312 bytes in base64 |
 | `sig` | the super user's ML-DSA-44 signature over the signed text (R4.10): 2420 bytes in base64 |
 
 - **R4.10** The signed text. The signature is over five lines of UTF-8, each
   ended by a line feed: `agent-grange key v1`, then the group, the grange id,
-  the serial, and the key exactly as `signed.key` writes it. The serial is
-  written in decimal digits, with no sign and no leading zero. Grange builds
+  the serial, and the key exactly as `signed.public_key` writes it. The serial
+  is written in decimal digits, with no sign and no leading zero. Grange builds
   this text from the fields. It does not take it from the JSON as it arrived,
   so the order of the fields and the spacing of the JSON do not matter. The
   group and the id are in the text so that an entry cannot be moved to another
@@ -422,15 +422,15 @@ The whole entry, with the super user key it verifies against, is in
   ml-dsa-44:5FeAFZCdFf+oiEs1e5bBY3sQ…
   ```
 
-- **R4.11** A well-formed entry. `signed` and `sig` are present. `v` is the
-  integer 1. `group` is a string within the cap of R4.3. `grange` follows the
-  rule for `GRANGE_ID` (section 7). `serial` is an integer from 1 to
-  9007199254740991, the largest that every JSON reader keeps exact. `key` is
-  `ml-dsa-44:` followed by the 1752 characters of base64 that 1312 bytes make.
-  `sig` is the 3228 characters of base64 that 2420 bytes make. Base64 here uses
-  the standard alphabet with padding, in the one spelling that decoding and
-  encoding again gives back. Any other field is dropped (R9.10). Being well
-  formed says nothing about who signed the entry.
+- **R4.11** A well-formed entry. `signed` and `sig` are present.
+  `format_version` is the integer 1. `group` is a string within the cap of
+  R4.3. `grange` follows the rule for `GRANGE_ID` (section 7). `key_serial` is
+  an integer from 1 to 9007199254740991, the largest that every JSON reader
+  keeps exact. `public_key` is `ml-dsa-44:` followed by the 1752 characters of
+  base64 that 1312 bytes make. `sig` is the 3228 characters of base64 that 2420
+  bytes make. Base64 here uses the standard alphabet with padding, in the one
+  spelling that decoding and encoding again gives back. Any other field is
+  dropped (R9.10). Being well formed says nothing about who signed the entry.
 - **R4.12** A verified entry. An entry is verified when it is well formed and
   its signature checks against `GRANGE_SUPERUSER_PUBLIC_KEY` (section 7) over
   the text of R4.10. Every grange in a mesh has the same key (R5.34), so every
@@ -446,10 +446,10 @@ The whole entry, with the super user key it verifies against, is in
   entry for one `(incarnation, rev)` (R4.9). A grange never holds or relays an
   entry that is not verified (R5.29, R5.32). An entry adds about 5 KB to a
   body: a record with ten agents, named as the two in 4.2 are, is 830 bytes
-  without one and 5897 with one. A body travels when its content changes and
+  without one and 5921 with one. A body travels when its content changes and
   when a peer lacks it, so the idle traffic of R6.15, which is digests, does
   not grow. At the design size a repair response that carries every body is
-  about 593 KB, inside the 1 MiB of R5.17; 176 such bodies fit, and beyond that
+  about 596 KB, inside the 1 MiB of R5.17; 176 such bodies fit, and beyond that
   the sender trims as R5.17 says.
 - **R4.14** The serial. The super user gives each new key for a grange a higher
   serial than the one before. For each grange id, a grange remembers the
@@ -1629,9 +1629,9 @@ grange port. What farm reports is farm's concern (R5.4).
   characters, and grange neither removes them nor rejects them. A program that
   shows such text makes it safe for the place it shows it in: in a terminal, a
   control character is an instruction. Grange ids need no such care (R5.28),
-  nor do the `grange`, `key`, and `sig` of a key entry, each of which has a
-  fixed alphabet (R4.11). The entry's `group` does need it. It is always this
-  grange's own `GRANGE_GROUP` (R4.13, R5.11), and a group may hold any
+  nor do the `grange`, `public_key`, and `sig` of a key entry, each of which
+  has a fixed alphabet (R4.11). The entry's `group` does need it. It is always
+  this grange's own `GRANGE_GROUP` (R4.13, R5.11), and a group may hold any
   character.
 - **R9.17** What a key entry proves. A verified entry proves that whoever holds
   the super user's private key signed that public key for that grange id in
@@ -1852,7 +1852,8 @@ grange port. What farm reports is farm's concern (R5.4).
 | 51 | the signature scheme (Don, 2026-12-17) | ML-DSA-44 (FIPS 204) for the super user's key and for each grange's, so that the mesh's signatures are post-quantum | Ed25519, the first draft, with 32-byte keys and 64-byte signatures against 1312 and 2420, and not post-quantum; both schemes at once, which is two things to keep right; ML-DSA-65 or 87, which are larger still |
 | 52 | telling a grange's newer key from its older (Don, 2026-12-22) | a serial in the signed fields; each grange remembers the highest it has taken for each id and takes none lower | nothing, the first form, where a replaced key could be put back on every board; an expiry time in the entry, which needs clocks that agree and a new entry before each one runs out; a signed list of withdrawn keys, which is a second thing to gossip and to merge; refusing an equal serial with another key, which splits the mesh by which entry reached each grange first |
 | 53 | an older entry in a body (2026-12-22) | the whole message refused with 403 when the body would otherwise be taken; a late body passed over as before | refuse every message that holds an older entry, which refuses the late bodies of a working mesh; skip the body and say nothing, which hides from its sender why its record is on no board, as in decision 44 |
-| 54 | the form of the signed text (2026-12-22) | the serial is a fifth line, and `v` stays 1 and `proto` 2 | `v` 2 and `proto` 3, which would mark a change from a form that no release has carried |
+| 54 | the form of the signed text (2026-12-22) | the serial is a fifth line, and `format_version` stays 1 and `proto` 2 | `format_version` 2 and `proto` 3, which would mark a change from a form that no release has carried |
+| 55 | the names of the signed fields (Don, 2026-12-22) | `format_version`, `group`, `grange`, `key_serial`, `public_key`; `group` and `grange` as a record names them, since they must equal the record's | `v`, `serial`, and `key`, the first form, where a record's entry read `key.signed.key`; `grange_id` and `mesh_group`, which would differ from the record's names for the same things |
 
 ## 12. Open items
 
@@ -2042,16 +2043,19 @@ grange port. What farm reports is farm's concern (R5.4).
   post-quantum and what is not; additions to R4.3, R5.6, R5.9, R5.14, R8.2,
   R9.16, R10.1, and R10.2; decisions 45 to 51. A record and a message each have
   a new field, so `proto` becomes 2.
-- **2026-12-22, a serial in a key entry.** Draft, not yet approved by Don, who
-  asked for the serial. A replaced key could be put back: the older entry still
-  verifies, and nothing said which was the later. The signed fields gain
-  `serial`, the signed text a fifth line, and each grange remembers the highest
-  serial it has taken for each id and takes none lower. New R4.14 and R5.35;
-  changes to 4.4, R4.10, R4.11, R5.14, R5.29, R5.31, R9.17, R10.1, and R10.2;
-  three more steps in the example of 5.6; decisions 52 to 54. The example entry
-  is made again with new keys, so the keys, the signature, and the hash quoted
-  from it change, and it is 11 bytes longer. R4.13 gave sizes for a record it
-  did not pin down. They are measured again, for ten agents named as in 4.2:
-  830 bytes, 5897 with an entry, and 176 such bodies to a message, counted as
-  the sender trims. No release has carried a key entry or `proto` 2, so `v`
-  stays 1 and `proto` stays 2.
+- **2026-12-22, a serial in a key entry.** Approved by Don the day it was
+  drafted, with the names of the signed fields his. A replaced key could be put
+  back: the older entry still verifies, and nothing said which was the later.
+  The signed fields gain a serial, the signed text a fifth line, and each
+  grange remembers the highest serial it has taken for each id and takes none
+  lower. New R4.14 and R5.35; changes to 4.4, R4.10, R4.11, R5.14, R5.29,
+  R5.31, R9.17, R10.1, and R10.2; three more steps in the example of 5.6;
+  decisions 52 to 55. Three signed fields are renamed to say what they hold:
+  `v` to `format_version`, `key` to `public_key`, and the new `serial` to
+  `key_serial`. Names are not in the signed text, so no signature depends on
+  them. The example entry is made again with new keys, so the keys, the
+  signature, and the hash quoted from it change, and it is 35 bytes longer.
+  R4.13 gave sizes for a record it did not pin down. They are measured again,
+  for ten agents named as in 4.2: 830 bytes, 5921 with an entry, and 176 such
+  bodies to a message, counted as the sender trims. No release has carried a
+  key entry or `proto` 2, so `format_version` stays 1 and `proto` stays 2.

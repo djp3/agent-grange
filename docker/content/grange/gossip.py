@@ -18,6 +18,7 @@ Rules implemented here:
   R6.20  failed marks
   R6.22  resume: bump and repair at once
   R5.16  nothing is sent while the image is stale
+  R5.35  a repair response with an older key entry is not used
   R5.22  the exchange ledger kept for each discovered address
   6.1    startup: discovery, then up to FANOUT parallel repairs
 """
@@ -338,6 +339,10 @@ class Core:
         self.transport.send(addr, msg, kind != "push", done)
 
     def _on_result(self, addr: str, kind: str, request: GossipMessage, result: Result) -> None:
+        if result.ok and result.response is not None:
+            older = self.store.older_key(result.response.records)
+            if older is not None:                         # R5.35: not used, and the exchange has failed
+                result = Result(False, result.status, None, str(older), result.bytes_out, result.bytes_in)
         with self._lock:
             led = self.ledger.get(addr)
             if led is not None:

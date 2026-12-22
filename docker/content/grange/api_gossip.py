@@ -8,9 +8,10 @@ Checks, in order, before any field is used: the stale image (503, R5.16),
 the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON
 (400), proto and group (409, R5.11), the sender's super user key (409, R5.34),
 the schema and caps (400, 413), in tailnet mode the identity check (403,
-R5.13), and last the signature on each key entry (403, R5.32). Each refusal kind is logged
-once per peer and counted in /health, and the counted ones are kept by reason
-and source for /v1/mesh (R5.25).
+R5.13), the signature on each key entry (403, R5.32), and last the serial of
+an entry in a body that would be taken (403, R5.35). Each refusal kind is
+logged once per peer and counted in /health, and the counted ones are kept by
+reason and source for /v1/mesh (R5.25).
 
 `GossipApp.handle` is the whole of it without HTTP, so the simulation drives
 exactly what the HTTP handler does. `parse_reply` is the client side.
@@ -148,6 +149,9 @@ class GossipApp:
             return self._refuse("key", source_ip, 403,
                                 f"the key entry for {unsigned} is not signed by this mesh's super user",
                                 "key", len(raw))
+        older = self.store.older_key(msg.records)         # R5.35, after the signatures: only a verified
+        if older is not None:                             # entry is compared with what has been taken
+            return self._refuse("key", source_ip, 403, str(older), "key", len(raw))
 
         addr = self.core.address_for_source(source_ip) if self.core is not None else None
         addr = addr or source_ip

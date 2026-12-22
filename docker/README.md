@@ -114,9 +114,12 @@ than the current cursor answers at once, which covers a grange restart.
   grange takes it only if it is for this grange's id and group and the
   signature checks against `GRANGE_SUPERUSER_PUBLIC_KEY`, then carries it in
   its record, so every board shows it as that grange's `key`. It is held in
-  memory: after a restart it is put again. Keys and signatures are ML-DSA-44
-  (FIPS 204), a post-quantum signature scheme; the tailnet's encryption is not
-  post-quantum (R9.18).
+  memory: after a restart it is put again. An entry has a serial, which the
+  super user raises with each new key for a grange. A grange takes no entry
+  with a lower serial than the highest it has taken, for itself or for another
+  grange, so a replaced key cannot be put back (R4.14). Keys and signatures are
+  ML-DSA-44 (FIPS 204), a post-quantum signature scheme; the tailnet's
+  encryption is not post-quantum (R9.18).
 - All of these use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
   published, and nothing but the grange reaches into the sidecar (R9.14): a
   program that wants to know what the sidecar reports reads `/v1/tailnet`.
