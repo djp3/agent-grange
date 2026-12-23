@@ -566,11 +566,12 @@ With ten agents named as these are it is 4214, and with none 3387.
   agent it has taken, after that statement has expired as well. It takes a
   statement when the statement is verified, has not expired and does not expire
   too far ahead (R4.20), and is newer than the newest it has taken. The
-  statement taken replaces the one held. The same statement arriving again
-  changes nothing. Only a verified statement is taken, so only the lead agent
-  can raise the serial. A grange that has just started has taken nothing, and
-  takes whichever verified statement reaches it first, if that has not expired;
-  repair then brings it the newest (R5.40).
+  statement taken replaces the one held, whole: an agent disappears when its
+  lead agent stops listing it, and there are no per-agent tombstones. The same
+  statement arriving again changes nothing. Only a verified statement is taken,
+  so only the lead agent can raise the serial. A grange that has just started
+  has taken nothing, and takes whichever verified statement reaches it first,
+  if that has not expired; repair then brings it the newest (R5.40).
 - **R4.20** When a statement expires (Don, 2026-12-23). `expires_at` is the
   moment a statement stops standing, set by the lead agent and covered by its
   signature: milliseconds since the start of 1970, UTC. A lead agent has no
