@@ -1,11 +1,13 @@
 # agent-grange v1 requirements
 
-Status: approved by Don Patterson on 2026-12-03.
+Status: approved by Don Patterson on 2026-12-03. Revised on 2026-12-23 for
+release 1.2.0, in which lead agents sign what a board shows; that revision
+awaits his approval.
 
 ## 1. Purpose
 
-agent-grange ("grange") is the communication plane. Initially it serves
-three existing programs:
+agent-grange ("grange") is the communication plane. Initially it serves three
+existing programs:
 
 - **agent-farm** ("farm") runs on each developer's machine and watches that
   machine's Claude Code sessions.
@@ -18,16 +20,25 @@ It is evolving to support:
 
 - **agent-hq** ("HQ"), a game-style, team visualization.
 
-Grange carries each machine's agent status to every teammate's board. It holds
-no history, makes no decisions about pull requests, and stores nothing on disk.
+Grange carries what each lead agent says of its agents to every teammate's
+board. A lead agent signs what it says, and a grange holds and hands on only
+what is signed with a key that the group's super user has signed (section 9.2).
+What a program such as farm sees of a machine's sessions reaches grange that
+way, as a lead agent's statement (4.5); grange does not know what program holds
+a lead agent's key. Grange holds no history, makes no decisions about pull
+requests, and stores nothing on disk.
 
 ### Non-goals for v1
 
 - Matching agents to pull requests. Frolic does that from the agent name.
-- Normalizing states. Grange passes farm's vocabulary through unchanged.
-- Persistence. State is disposable and rebuilt within one heartbeat.
-- More than one team on the same mesh. The protocol reserves a group name;
-  v1 ships one group.
+- Normalizing states. Grange passes a lead agent's vocabulary through
+  unchanged.
+- Persistence. State is disposable and rebuilt from the mesh within a few
+  repair exchanges.
+- Keeping one group's status from the granges of another by anything but the
+  group's name. A group that others must not see needs its own tag (R9.13).
+- Holding or using a private key. Grange checks signatures and makes none
+  (R3.11), and how a lead agent comes by its key is outside this repo (R9.21).
 - Carrying repo, branch, or folder per agent. Planned for v2.
 - Standing up the team's control server. That is outside this repo (R9.0).
 
@@ -37,19 +48,21 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 |---|---|
 | grange | one instance of this service; one per user, on that user's machine |
 | grange id | a short name set in that machine's `.env`; stable across restarts |
-| owner | the human a session belongs to, as reported by farm |
-| agent | one Claude Code session as farm sees it |
-| record | everything one grange publishes about itself; the body plus its versions |
+| group | a mesh by name: the granges that carry it, its super user, and the lead agents whose key entries name it (R5.39). A grange may carry several |
+| lead agent | the agent that speaks for a set of agents: it holds a private key and signs the list of them. Grange cannot tell what kind of program holds the key, and does not need to |
+| lead agent id | the name of a lead agent, under the rule for `GRANGE_ID` (section 7) |
+| agent | one Claude Code session as its lead agent reports it |
+| statement | a lead agent's list of its agents, with its signature over it (4.5) |
+| statement serial | the number in a statement that says which of a lead agent's statements is the later (R4.19) |
 | incarnation | a number chosen once per grange start; separates restarts |
-| rev | the content version of a record; moves only when its content changes |
-| counter | the liveness version of a record; moves on every heartbeat and every content change |
-| digest | one line per grange: its id and the versions the sender holds for it |
-| super user | the person whose key signs each grange's key; one for a mesh |
-| key entry | a grange's public key together with the super user's signature over it (4.4) |
-| serial | the number in a key entry that says which of a grange's entries is the later (R4.14) |
+| counter | the liveness version of a grange; moves on every heartbeat |
+| entry in `granges` | all a grange says of itself: its incarnation, its counter, and whether it is leaving (4.2) |
+| super user | the person whose key signs each lead agent's key; one for a group |
+| key entry | a lead agent's public key together with the signature of its group's super user over it (4.4) |
+| key serial | the number in a key entry that says which of a lead agent's key entries is the later (R4.14) |
 | discovered peer | a device carrying the grange tag in the sidecar's peer list |
-| live peer | a discovered peer in the live set of R6.10: unexpired record, or online hint and no failed mark |
-| mesh | all granges that gossip with each other |
+| live peer | a discovered peer in a group's live set (R6.10): an unexpired entry, or an online hint, and no failed mark |
+| mesh | all granges that gossip one group with each other |
 | sidecar | the Tailscale client container that gives a grange its tailnet address |
 | control server | the headscale server the sidecars register with |
 | tag | the tailnet tag that marks a device as a grange, `tag:grange` |
@@ -59,7 +72,7 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 ```
   laptop A                                           laptop B
  ┌───────────────────────────────────────┐         ┌────────────────────────────┐
- │ agent-farm ──push──▶ 127.0.0.1:7788   │         │                            │
+ │ lead agent ──put───▶ 127.0.0.1:7788   │         │                            │
  │ agent-frolic ◀─long-poll─┐            │         │                            │
  │ agent-grange-viz ◀─reads─┤            │         │                            │
  │                          │            │         │                            │
@@ -75,24 +88,27 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 ```
 
 - **R3.1** One grange per user, running on that user's machine. The design size
-  is 100 granges. Typical load is up to about 10 agents per grange.
+  is 100 granges carrying 100 lead agents in one group. Typical load is up to
+  about 10 agents per lead agent.
 - **R3.2** A grange is one docker compose project with two containers: a
   Tailscale client sidecar and the grange itself. The grange container shares
   the sidecar's network namespace. A one-shot configuration check runs before
   either starts (R8.1).
-- **R3.3** Farm, frolic, and grange-viz reach grange only on localhost, on a
-  fixed port that compose publishes to `127.0.0.1` and that is set in `.env`.
+- **R3.3** A lead agent, frolic, and grange-viz reach grange only on localhost,
+  on a fixed port that compose publishes to `127.0.0.1` and that is set in
+  `.env`.
 - **R3.4** Granges reach each other only over the tailnet, through the sidecar.
   The gossip port is never published to the host and never reachable from the
   LAN.
 - **R3.5** The control server is headscale, operated outside this repo. This
   repo documents what it must provide (section 9) and ships a headscale
   container for local testing only.
-- **R3.6** Farm pushes to its local grange. Grange never polls farm.
+- **R3.6** A lead agent puts its statements to a grange (5.1). Grange never
+  asks a lead agent for anything.
 - **R3.7** Frolic long-polls its local grange and always receives the whole
   merged picture, never a difference.
-- **R3.8** Granges gossip with peers to spread the full status. There is no
-  central hub.
+- **R3.8** Granges gossip with peers to spread the full status of each group
+  they carry. There is no central hub.
 - **R3.9** Names. The kill-switch tag is `agent-grange-latest`, the compose
   project is `agent-grange`, the container label is
   `agent-grange.service=grange`. The current `agentic-grange` names are renamed
@@ -101,6 +117,16 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
   appears anywhere in the repo, the documents, or the implementation.
 - **R3.10** Grange-viz reads its local grange: the views of section 5.5. It
   reaches the sidecar through grange only, never by itself (R9.14).
+- **R3.11** A grange checks signatures and makes none (Don, 2026-12-23). It
+  holds no private key, the super user's, a lead agent's, or one of its own. So
+  a grange that is broken into can hold a statement back, and cannot make one.
+- **R3.12** A key names a lead agent, and not a grange (Don, 2026-12-23). A
+  lead agent signs what it has to say about its agents and puts it to any
+  grange that carries its group. Every grange of the group takes it and hands
+  it on, on the signature alone. Which grange it came through decides nothing,
+  and a lead agent has no grange of its own.
+
+
 
 ## 4. Data model
 
