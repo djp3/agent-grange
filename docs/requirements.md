@@ -2485,12 +2485,11 @@ for that device. It rests on two rules.
 
 ### 14.2 What a grange says of itself
 
-A grange still has a record. It no longer holds agents or a key.
+A grange still has a record. It no longer holds agents, a key, or the mesh's
+`proto` and `group`.
 
 ```json
 {
-  "proto": 3,
-  "group": "default",
   "grange": "alice",
   "incarnation": 1763323200123,
   "counter": 418,
@@ -2504,12 +2503,16 @@ A grange still has a record. It no longer holds agents or a key.
   digest that holds them is `grange_digest` in a gossip message (14.6).
   Everything sections 4.2 and 6.2 to 6.6 say of incarnations, counters,
   liveness, expiry, and the forgetting of a removed peer stays as it is, and so
-  does discovery (6.4). The record above is 112 bytes as compact JSON. A record
-  is not signed, because a grange signs nothing (R14.1). A device with the tag
-  can therefore still send a false one, as it can today. A false record cannot
-  add, change, or remove an agent on any board, since no record holds an agent.
-  What it can do to how fast statements spread is for the simulation to measure
-  (R10.5).
+  does discovery (6.4). The record above is 84 bytes as compact JSON. It
+  carries no `proto` and no `group` (Don, 2026-12-23). Both are at the top of
+  every gossip message, where a grange that differs refuses the whole message
+  (R5.11), and each sender wrote its own into every record it sent, so a record
+  that repeated them said nothing more. The group is then in two places only:
+  the top of a message, and a key entry (R14.4). A record is not signed,
+  because a grange signs nothing (R14.1). A device with the tag can therefore
+  still send a false one, as it can today. A false record cannot add, change,
+  or remove an agent on any board, since no record holds an agent. What it can
+  do to how fast statements spread is for the simulation to measure (R10.5).
 
 ### 14.3 Key entry
 
@@ -2972,8 +2975,8 @@ UTC on 2026-12-23.
   `expires_at` is the one exception (R14.25). Decision 52 turned an expiry time
   down for key entries on that ground, and an entry still has none.
 - 4.2 and R4.5 to R4.9. The record loses `agents`, `farm_age_s`, `farm_stale`,
-  and `key`. Its versions and its merge rule stand (R14.3). The example of 4.3
-  is written again.
+  `key`, `proto`, and `group`. Its versions and its merge rule stand (R14.3).
+  The example of 4.3 is written again.
 - 4.4. `signed.grange` becomes `signed.lead_agent` (R14.4). R4.13 goes, and
   R4.14 becomes R14.5.
 - 5.1. `PUT /v1/farm` and R5.1 to R5.4 give way to `PUT /v1/statement` (R14.11,
@@ -2990,7 +2993,9 @@ UTC on 2026-12-23.
 - 5.6. R5.29 stands. R5.30, R5.31, R5.35, R5.37, and R5.38, which bring an
   entry to the grange it is for, go: no entry is for a grange (R14.5). R5.32
   becomes R14.15.
-- 6.2 and section 7. `farm_stale` and `FARM_STALE_SECONDS` go (R14.17).
+- 6.2 and section 7. `farm_stale` and `FARM_STALE_SECONDS` go (R14.17), and
+  `GRANGE_GROUP` is carried at the top of every message and no longer in every
+  record (R14.3).
 - 6.5. R6.23 becomes R14.14, and the budget of R6.15 is worked out again
   (R14.24).
 - 8. In the tool of R8.16, `ID` is a lead agent id. What signs statements is
