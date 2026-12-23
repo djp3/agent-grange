@@ -2443,12 +2443,12 @@ grange port. What farm reports is farm's concern (R5.4).
 
 ## 14. Proposed: lead agents and signed statements
 
-Status: draft of 2026-12-23, not approved. Until it is, sections 1 to 13 stand,
-and they describe what release v1.1.0 does. 14.10 lists what in them this
-section would replace, and 14.11 the choices that are still open. Some field
-names here are Don's and the rest are proposals (14.11, choice 4). The JSON is
-from a real entry and a real statement made with throwaway keys, their long
-strings cut short; the files join `docker/tests/` with the code.
+Status: draft of 2026-12-23, not approved as a text. Until it is, sections 1 to
+13 stand, and they describe what release v1.1.0 does. 14.10 lists what in them
+this section would replace, and 14.11 the choices it rests on, each of which
+Don settled on 2026-12-23. The JSON is from a real entry and a real statement
+made with throwaway keys, their long strings cut short; the files join
+`docker/tests/` with the code.
 
 ### 14.1 The model
 
@@ -3186,8 +3186,7 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
 
 ### 14.11 Open choices
 
-Each needs Don's word before the sections above are written again. The first
-option of each is what this draft assumes.
+Each has had Don's word, and what was turned down is kept beside it.
 
 1. **How a lead agent leaves the boards.** Settled by Don on 2026-12-23: its
    statement expires at a time it signs, `expires_at`, and it signs again to
@@ -3231,8 +3230,10 @@ option of each is what this draft assumes.
    `lead_agents`, and `PUT /v1/statement`. In an agent, `github_account` takes
    the place of `owner`, and `agent_name` of `name`; for a few minutes `owner`
    was to be `lead_agent`, which the statement already gives. The board gives
-   `expires_at` and not the `expires_in_s` this draft had beside it. Still a
-   proposal: `rejected.statement` in `/health`.
+   `expires_at` and not the `expires_in_s` this draft had beside it. So are the
+   last three: `rejected.statement` as the count in `/health`, and
+   `format_version` and `key_serial` in a statement. No name in this section is
+   still a proposal.
 5. **Whose account an agent is listed under.** Settled by Don on 2026-12-23:
    the field is `github_account`, where `owner` was, and a lead agent may write
    any account there (R14.27). Nothing holds it to one. The signature says
