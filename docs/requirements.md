@@ -2654,15 +2654,15 @@ With ten agents named as these are it is 4036, and with none 3369.
   earlier than `expires_at`. When its clock reaches that time it drops the
   statement, moves the cursor, and does not send it again. A statement that has
   already expired by this grange's clock is not taken. Neither is one whose
-  `expires_at` is more than 3600 seconds ahead of it, so that a lead agent that
-  stops cannot have left a statement standing for days. Nothing unsigned
-  travels with a statement, so no device without the key can make one last
-  longer or end it sooner. A lead agent that signs again when a third of the
-  time has passed leaves room for the new statement to cross the mesh by repair
-  (R14.14). A short time takes a stopped lead agent off the boards sooner and
-  means signing more often, and each signing is traffic for every grange
-  (R14.24). A lead agent that is stopping signs an empty list, and it shows
-  with no agents until that expires.
+  `expires_at` is more than 72 hours ahead of it, which is 259,200 seconds
+  (Don, 2026-12-23): that is the longest a lead agent that stops can have left
+  a statement standing. Nothing unsigned travels with a statement, so no device
+  without the key can make one last longer or end it sooner. A lead agent that
+  signs again when a third of the time has passed leaves room for the new
+  statement to cross the mesh by repair (R14.14). A short time takes a stopped
+  lead agent off the boards sooner and means signing more often, and each
+  signing is traffic for every grange (R14.24). A lead agent that is stopping
+  signs an empty list, and it shows with no agents until that expires.
 - **R14.25** Clocks. `expires_at` is the one place where a grange holds a time
   from another machine against its own clock; everywhere else the rule stands
   that no clocks are compared across machines (R4.5, R4.7, and the opening of
@@ -2702,9 +2702,9 @@ nothing unsigned puts an agent on a board.
   says which serial it remembers, or that it remembers none, so that the lead
   agent knows whether the entry has to be put first or it has to sign with the
   newer key. The statement is verified (R14.8), or 403. It has not expired, and
-  does not expire more than 3600 seconds ahead (R14.10), or 409, and the
-  refusal gives the statement's time and this grange's clock. It is newer than
-  the newest this grange has taken (R14.9), or 409, and the refusal gives the
+  does not expire more than 72 hours ahead (R14.10), or 409, and the refusal
+  gives the statement's time and this grange's clock. It is newer than the
+  newest this grange has taken (R14.9), or 409, and the refusal gives the
   serials on both sides. Which grange the statement is put to does not matter.
   A refusal says which of these failed and changes nothing. The route is on the
   local API, with no authentication (R9.9), and answers 503 while the image is
