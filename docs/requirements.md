@@ -815,100 +815,237 @@ puts an agent on a board.
 
 ### 5.3 Grange to grange, tailnet
 
-`POST /v1/gossip`. One endpoint, one body schema, two uses.
+`POST /v1/gossip`. One endpoint, one body schema, two uses. All that a message
+says of its group is in one object, `group`. A repair request for the group
+`default`:
 
 ```json
 {
-  "proto": 2,
-  "group": "default",
-  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
-  "from": "djp3",
-  "digest": {
-    "djp3":  [1763323200123, 418, 12, 7.2],
-    "alice": [1763300000000,  77,  3, 20.5]
-  },
-  "records": [ { "...": "full grange records as in 4.2" } ],
-  "key_entries": [ { "...": "key entries as in 4.4" } ]
+  "proto": 3,
+  "group": {
+    "name": "default",
+    "group_superuser_public_key_hash": "sha256:4eeccbb6c7d3b14688137238b9287aa342c4993b2f5136ec0a763900c3fb5152",
+    "sending_grange": "alice",
+    "granges": {
+      "alice": [1763323200123, 418, false],
+      "djp3":  [1763300000000,  77, false]
+    },
+    "lead_agent_digest": {
+      "alice-web": [1, 12],
+      "bob-docs":  [2, 40]
+    },
+    "key_entries": [],
+    "lead_agent_statements": []
+  }
 }
 ```
 
-A digest entry is `[incarnation, counter, rev, farm_age_s]` for one grange id,
-as the sender holds it at that moment. `key_entries` holds key entries that
-travel beside the records (R5.37); it is most often empty.
+A push of one statement has no digest and no grange to tell of. The statement
+travels exactly as it was signed, with nothing added:
 
+```json
+{
+  "proto": 3,
+  "group": {
+    "name": "default",
+    "group_superuser_public_key_hash": "sha256:4eeccbb6c7d3b14688137238b9287aa342c4993b2f5136ec0a763900c3fb5152",
+    "sending_grange": "alice",
+    "granges": {},
+    "key_entries": [],
+    "lead_agent_statements": [
+      {
+        "signed": { "...": "as in 4.5" },
+        "sig": "a8R2yqwT9vcWiIFiWjvHaANs…"
+      }
+    ]
+  }
+}
+```
+
+With the statement of 4.5 in it this push is 3779 bytes. `sending_grange` is
+the id of the grange that sends this one message, and it is what `from` was,
+under a name that says so (Don, 2026-12-23). It changes at every hop, while the
+statement inside stays as it was signed. It need have nothing to do with the
+lead agent, and nothing in a message says which grange a statement first came
+in through. It is not signed and proves nothing: it serves to bind an address
+to a grange id (R6.19). It sits in the group object, because each group sends
+its own messages (R5.39).
+
+- **R5.39** Groups (Don, 2026-12-23). A gossip message holds `group`, a group
+  object, where up to release 1.1.0 it had a name under that word at its top. A
+  group object has the group's `name`, its `group_superuser_public_key_hash`,
+  the `sending_grange`, and what that group's gossip is made of: `granges`,
+  `lead_agent_digest` in a repair, `key_entries`, and `lead_agent_statements`.
+  All that is left at the top is `proto`.
+  - Each group sends its own messages, and no group's gossip bears on
+    another's. A message a grange sends only ever has one group in it (Don,
+    2026-12-23), whether it is a push, a repair request, or the answer to one.
+    So a gossip message holds a single group object, `group`, and not a list of
+    them, and one without it is refused with 400, as any malformed body is
+    (R9.10). The board is where a grange shows every group it carries, and
+    there `groups` is a list of one object for each (R5.5).
+  - A group is a mesh of its own. All that sections 4 to 6 say of a mesh holds
+    for each group by itself: its granges' entries and their liveness, the live
+    set and the neighbours, the ticks of repair, push, key entries, and
+    statements. A grange's id, `incarnation`, and `counter` are the grange's
+    own, and the same in every group it carries.
+  - Which groups a grange carries, and the public key of each group's super
+    user, are set in its `.env` as `GRANGE_GROUPS` (Don, 2026-12-23). Its value
+    is one JSON object: each name in it is a group, and each value is that
+    group's super user's public key, `ml-dsa-44:` and its 1312 bytes in base64,
+    or `null` for a group with no super user key.
+
+    ```
+    GRANGE_GROUPS='{"default": "ml-dsa-44:0X…", "staging": "ml-dsa-44:Jq…"}'
+    ```
+
+    The value is written in single quotes, or in none. A `.env` holds one
+    string to a name and nothing with parts, so the object is one line, about
+    3,600 characters with two groups. A grange carries at most 16 groups. A
+    value that is not such an object stops the grange at start with a one-line
+    reason, as a bad `GRANGE_ID` does (R8.1): text that is not JSON, a name
+    that breaks the rule for one, a name given twice, a value that is neither a
+    key nor `null`, no group at all, or more than 16. When `GRANGE_GROUPS` is
+    empty or absent the grange reads `GRANGE_GROUP` and
+    `GRANGE_SUPERUSER_PUBLIC_KEY` as it did up to release 1.1.0 and carries
+    that one group, so a `.env` written for 1.1.0 goes on working.
+  - A group's name follows the rule for `GRANGE_ID` (section 7; Don,
+    2026-12-23), so that it needs no care where it is shown (R9.16).
+  - A grange that gets a message about a group it does not carry answers 409,
+    as R5.11 says, and the sender marks that address failed for that group
+    alone (R6.20). That is how a grange learns which of its groups a discovered
+    peer carries: it tries the peer for each, and what comes back says.
+  - Each group has its own super user (Don, 2026-12-23).
+    `group_superuser_public_key_hash` is what `superuser_public_key_hash` was
+    at the top of a message, moved into the group object and named for it
+    (R5.34): which super user key the sender has for that group, or `null`. Two
+    granges that carry a group under different keys are shut out of each
+    other's gossip for that group, and go on exchanging any other group they
+    share.
+  - A key entry and a statement each sit in the object of the group they name:
+    one whose `signed.group` is not that object's `name` has the whole message
+    refused with 400 (R5.41).
+  - A build that is being tried beside the mesh still keeps apart by a group of
+    its own (R6.21): no other grange carries that group, so nothing passes
+    between them.
 - **R5.10** Two uses.
-  *Push:* `records` carries one or more bodies, or `key_entries` one or more
-  entries, or both, and `digest` is omitted. The receiver merges the bodies
-  under R4.5, takes the entries under R5.37, and answers 204 with no body.
-  Used by R6.11, R6.12, and R6.23.
-  *Repair:* `records` is empty and `digest` is the sender's full digest. The
-  receiver merges the digest for liveness under R4.5 and answers 200 with the
-  same schema: its own full digest, plus the bodies of every grange whose
-  `(incarnation, rev)` it holds greater than the requester's entry or that the
-  requester's digest lacks. The requester merges the response and then pushes
-  to that peer the bodies it holds that are greater than, or missing from, the
-  response digest. A repair is one round trip plus at most one push. Bodies
-  in either direction carry the sender's stored liveness (4.2) and are trimmed
-  to the caps (R5.17). The request and the response may each carry key entries
-  (R5.38). Used by R6.13 and by startup.
-- **R5.11** `proto` or `group` mismatch is rejected with 409, logged once per
-  peer, and counted in `/health`.
+  *Push:* the group object carries what has changed, any or all of entries in
+  `granges`, key entries, and statements, and no `lead_agent_digest`. The
+  receiver merges the entries (R4.5), takes the key entries and the statements
+  (R5.41), and answers 204 with no body. Used by R6.11, R6.12, and R6.23.
+  *Repair:* the group object carries the sender's whole `granges`, its own
+  entry included, and its `lead_agent_digest`, and no key entries or
+  statements. The receiver merges the list and answers 200 with the same
+  schema: its own whole `granges`, its own `lead_agent_digest`, and the key
+  entries and statements the requester lacks (R5.40). The requester merges the
+  answer, and then pushes to that peer the key entries and statements that the
+  answer's digest shows the peer to lack. A repair is one round trip plus at
+  most one push. What goes in either direction is trimmed to the caps (R5.17).
+  Used by R6.13 and by startup.
+- **R5.40** Repair of key entries and statements. In its group object (R5.39) a
+  repair request carries, beside the whole of `granges` (R4.5), a
+  `lead_agent_digest`: for each lead agent the sender remembers an entry for,
+  `[key_serial, statement_serial]`. `key_serial` is that of the entry it
+  remembers. `statement_serial` is that of the newest statement under that key
+  that it has taken (R4.19), whether or not it still holds it, and 0 when there
+  is none. The answer carries the answerer's own `lead_agent_digest`, and in
+  `key_entries` and `lead_agent_statements` what the requester lacks. That is
+  each entry whose serial is higher than the requester's digest gives for the
+  lead agent, or whose lead agent the digest does not list; and each statement
+  the answerer holds that is newer than the requester's digest gives, or whose
+  lead agent it does not list. It sends none that has expired by its own clock.
+  The requester takes them, and then pushes to that peer what it holds that the
+  answer's `lead_agent_digest` shows the peer to lack. Key entries and
+  statements are compared by digest because they are too large to send whole
+  each time; the list of granges is small, and goes whole (R4.5). It is how an
+  entry and a statement reach a grange that has just started, and how a refresh
+  crosses the mesh.
+- **R5.41** Refused, and passed over. In a gossip message `granges` is merged
+  first, then the key entries are taken, then the statements, each in its
+  order, so a statement may come in the same message as the entry that checks
+  it. An entry or a statement that is not well formed, or is for another group
+  than the object it sits in names (R5.39), has the whole message refused with
+  400. An entry that is not verified (R4.12), or a statement whose signature
+  does not check against the entry this grange remembers with that
+  `key_serial`, has the whole message refused with 403: nothing in it is
+  merged, and it is counted in `/health` as `rejected.key` or
+  `rejected.statement`. A repair answer with any of these faults is not used,
+  and the exchange counts as failed (R6.20). No working grange is refused by
+  this, since a grange holds and sends only what it has verified, against the
+  same super user key as every other grange of that group (R5.39). The rest is
+  passed over, with no refusal and no count, because in a working mesh it has
+  only come late: an entry or a statement that is not newer; a statement with a
+  lower `key_serial` than the entry remembered, which a replaced key signed; a
+  statement whose `key_serial` this grange remembers no entry for yet; and a
+  statement that has expired, or expires too far ahead, by this grange's clock
+  (R4.20). A statement that is not newer is passed over before its signature is
+  checked, so sending old ones costs a grange nothing.
+- **R5.11** A message with another `proto` is refused with 409, logged once per
+  peer, and counted in `/health` as `rejected.proto`. So is a message about a
+  group this grange does not carry, counted as `rejected.group` (R5.39).
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
-  answers only connections whose source is a tailnet address. Any other
-  source is refused with 403.
+  answers only connections whose source is a tailnet address. Any other source
+  is refused with 403.
 - **R5.13** Before merging, grange asks the sidecar's local API who the source
   address is. The exchange is accepted only if that device carries the grange
   tag; otherwise it is refused with 403. Failure to answer is treated as
   rejection, logged once per peer, and counted in `/health`. The headscale ACL
   is the mandatory floor; this check is the belt on top.
-- **R5.17** Caps. A request or response body is at most 1 MiB; a message
-  carries at most 200 bodies, at most 1000 digest entries, and at most 16 key
-  entries beside the records; a grange holds at
-  most 1000 records, its own included, so its digest always fits, and ignores
-  further ids, counting them in `/health`. Senders trim to the caps: as many
-  bodies as fit go in this exchange and the rest follow in later ones.
-  Over-limit messages, which only a violator sends, are rejected with 413 and
-  logged once per peer.
-- **R5.18** Bodies are accepted only under R4.5. A digest entry refreshes
-  liveness only for an id whose body is already stored, and only when the
-  entry's incarnation equals the stored body's. An entry for an unknown id, or
-  with a different incarnation, refreshes nothing; the body arrives by the
-  repair response or the follow-up push. Digest entries never readmit an
-  expired peer (R6.6).
-- **R5.28** Ids from other granges. Every grange id in a gossip message must
-  follow the rule for `GRANGE_ID` (section 7): the sender's in `from`, the key
-  of each digest entry, and `grange` in each record. A message with one that
-  does not is refused whole with 400, like any malformed body (R9.10), and
-  nothing in it is merged. A repair response with one is not used, and the
-  exchange counts as failed. No working grange is refused by this: each holds
-  its own id to the same rule at startup, and so never holds another's that
-  breaks it. Example: a device with the grange tag sends a record whose
-  `grange` is `bob` followed by an escape sequence. Without this rule every
-  board would list it, and a program that shows the board in a terminal could
-  pass the sequence on to it. With it the sender gets 400 and no board changes.
-- **R5.34** One super user for a mesh. `superuser_public_key_hash` in the top
-  section of every gossip message says which super user key its sender has:
-  `sha256:` and the SHA-256 of the key's 1312 bytes in 64 hexadecimal digits,
-  or `null` when the sender has none. A grange whose own value differs refuses
-  the message with 409 and merges nothing, as for another `group` (R5.11): it
-  is logged once per peer and counted in `/health` as `rejected.superuser`. A
-  repair response that differs is not used, and the exchange counts as failed.
-  The two granges are then shut out of each other's gossip. Each refuses what
-  the other sends, each marks the other's address failed (R6.20) and tries it
-  again only as R6.10 and R6.20 allow, and each drops the other's record from
-  its board within about `EXPIRE_SECONDS`. No list of refused granges is kept:
-  when the `.env` is corrected and the grange starts again, its next message is
-  taken. `null` equals `null`, so a mesh in which no grange has a super user
-  key runs as it did. The hash is for comparing and not for trust: a grange
-  verifies entries only against the key in its own `.env` (R4.12). Example: the
-  key of R4.12 gives
-  `sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345`.
-  Bob mistypes one character of the key in his `.env`. His grange starts, and
-  every exchange with the others is refused in both directions: he never
-  appears on their boards and they never appear on his. `/health` on each side
-  shows `rejected.superuser` climbing, and `/v1/mesh` lists the refusals
-  (R5.25). He corrects the line and starts again, and within the 5 seconds of
-  R6.14 he is on every board.
+- **R5.17** Caps. A request or response body is at most 1 MiB. A message
+  carries one group object (R5.39), and in it at most 1000 entries in
+  `granges`, at most 1000 `lead_agent_digest` entries, at most 200 key entries,
+  and at most 200 statements. In each group a grange holds entries for at most
+  1000 granges, its own included, so its list always fits, and remembers key
+  entries for at most 1000 lead agents; further ids it ignores, and counts them
+  in `/health`. Only a group's super user can sign an entry into it, so only
+  that super user can reach the cap on lead agents. Senders trim to the caps:
+  as many key entries and statements as fit go in this exchange and the rest
+  follow in later ones. Over-limit messages, which only a violator sends, are
+  rejected with 413 and logged once per peer. At the design size, taken as 100
+  lead agents with 10 agents each, a statement is 4214 bytes and a key entry
+  about 5.1 KB, so the answer to a grange that has just started is about
+  932,000 bytes, inside the 1 MiB.
+- **R5.28** Ids from other granges. Every id in a gossip message must follow
+  the rule for `GRANGE_ID` (section 7): the group's `name`, the sender's id in
+  `sending_grange`, the id of each entry in `granges`, the id of each entry in
+  `lead_agent_digest`, and `group` and `lead_agent` in each key entry and each
+  statement. A message with one that does not is refused whole with 400, like
+  any malformed body (R9.10), and nothing in it is merged. A repair answer with
+  one is not used, and the exchange counts as failed. No working grange is
+  refused by this: each holds its own id and its groups' names to the same rule
+  at startup, and takes a key entry or a statement only when it is well formed
+  (R4.11, R4.16), so it never holds an id that breaks the rule. Example: a
+  device with the grange tag sends an entry in `granges` whose id is `bob`
+  followed by an escape sequence. Without this rule every grange would list it,
+  and a program that shows the list in a terminal could pass the sequence on to
+  it. With it the sender gets 400 and nothing changes.
+- **R5.34** One super user for a group. `group_superuser_public_key_hash` in
+  the group object of every gossip message says which super user key its sender
+  has for that group: `sha256:` and the SHA-256 of the key's 1312 bytes in 64
+  hexadecimal digits, or `null` when the sender has none. A grange whose own
+  value for the group differs refuses the message with 409 and merges nothing,
+  as for another `proto` (R5.11): it is logged once per peer and counted in
+  `/health` as `rejected.superuser`. A repair answer that differs is not used,
+  and the exchange counts as failed. The two granges are then shut out of each
+  other's gossip for that group, and go on exchanging any other group they
+  share. Each refuses what the other sends of it, each marks the other's
+  address failed for it (R6.20) and tries it again only as R6.10 and R6.20
+  allow, and each drops the other's entry from its list of the group's granges
+  within about `EXPIRE_SECONDS`. No list of refused granges is kept: when the
+  `.env` is corrected and the grange starts again, its next message is taken.
+  `null` equals `null`, so a group in which no grange has a super user key
+  still gossips its granges; it has no key entries and no statements, since a
+  grange with no key for a group verifies nothing in it (R4.12). The hash is
+  for comparing and not for trust: a grange verifies entries only against the
+  key in its own `.env`. Example: Don's key for `default` gives
+  `sha256:4eeccbb6c7d3b14688137238b9287aa342c4993b2f5136ec0a763900c3fb5152`.
+  Bob mistypes one character of that key in his `GRANGE_GROUPS`. His grange
+  starts, and every exchange with the others about `default` is refused in both
+  directions: his grange is in none of their lists and none of them is in his,
+  and his board for `default` stays empty. `/health` on each side shows
+  `rejected.superuser` climbing, and `/v1/mesh` lists the refusals (R5.25). He
+  corrects the line and starts again, and within the 5 seconds of R6.14 his
+  board has every lead agent.
 
 ### 5.4 Health and version
 
