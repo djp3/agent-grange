@@ -1962,28 +1962,29 @@ lists is its concern (R5.4).
   named volume for its state so the device identity survives restarts, a
   hostname of `grange-<GRANGE_ID>`, the login server and pre-auth key from
   `.env`, a healthcheck, the label `agent-grange.service=tailscale`, and
-  publishes `127.0.0.1:${GRANGE_PORT}` to the grange API port. The sidecar
-  does not request the tag: the pre-auth key carries it (R9.3), and headscale
+  publishes `127.0.0.1:${GRANGE_PORT}` to the grange API port. The sidecar does
+  not request the tag: the pre-auth key carries it (R9.3), and headscale
   refuses a device that asks for a tag only the admin owns (R9.1). `TS_TAG` is
   read by `grange` alone, to pick out its peers (R6.8). `grange` uses
   `network_mode: service:tailscale`, starts after the sidecar is healthy,
   carries the label `agent-grange.service=grange`, mounts the sidecar's daemon
   socket, and has a healthcheck start period of at least 75 seconds to cover
-  the tailnet wait. `check` runs the configuration check of 6.1 step 2 from
-  the grange image, on the values from `.env` as given, with no network and no
+  the tailnet wait. `check` runs the configuration check of 6.1 step 2 from the
+  grange image, on the values from `.env` as given, with no network and no
   freshness check; an id with spaces around it is refused there, not stripped,
-  since the hostname would carry them. `tailscale` starts only after `check`
-  exits 0, so a `GRANGE_ID` the grange would refuse never reaches the control
-  server as a device name. When `check` or `grange` refuses, `make up` shows
-  the reason from its log.
+  since the hostname would carry them, and a `GRANGE_GROUPS` that is not what
+  R5.39 asks is refused there too. `tailscale` starts only after `check` exits
+  0, so a `GRANGE_ID` the grange would refuse never reaches the control server
+  as a device name. When `check` or `grange` refuses, `make up` shows the
+  reason from its log.
 - **R8.2** The grange image stays `python:3.12-slim` with the standard library
-  only. Any dependency needs a stated reason. Checking a signature (R4.12) is
-  not one: it uses the OpenSSL library that the image's Python is already built
-  on, called through the standard library's `ctypes`, and nothing is installed
-  for it. That library must be OpenSSL 3.5 or later, the first with ML-DSA, and
-  the image's is. A grange with a super user key checks one signature whose
-  answer it knows when it starts, and refuses to start if the library cannot do
-  that.
+  only. Any dependency needs a stated reason. Checking a signature (R4.12,
+  R4.17) is not one: it uses the OpenSSL library that the image's Python is
+  already built on, called through the standard library's `ctypes`, and nothing
+  is installed for it. That library must be OpenSSL 3.5 or later, the first
+  with ML-DSA, and the image's is. A grange with a super user key checks one
+  signature whose answer it knows when it starts, and refuses to start if the
+  library cannot do that.
 - **R8.3** Makefile targets: `make up`, `make down`, `make update`, `make logs`
   (follows the grange service), `make info`, `make test`, `make test-sim`,
   `make test-host`, `make test-plain`, `make test-headscale` (R8.8). `make
@@ -1995,7 +1996,7 @@ lists is its concern (R5.4).
   click.
 - **R8.4** A developer who has never joined needs only: clone, copy
   `.env.example` to `.env`, fill in `GRANGE_ID`, `TS_AUTHKEY`, `HEADSCALE_URL`,
-  run `make up`.
+  and the group's super user key, which is public (section 7), run `make up`.
 - **R8.5** Build-time git metadata and the freshness check are unchanged,
   except for the tag name in R3.9.
 - **R8.6** Supported runtimes for v1 are Docker Desktop for Mac and Docker
@@ -2074,72 +2075,102 @@ lists is its concern (R5.4).
   start every 2 seconds, so that grew without limit: about 400 MiB of
   kernel cache charged to the container after ten days, while the grange
   itself held 38 MiB.
-- **R8.16** The super user's tool. Two commands in `docker/`, on the super
-  user's machine: `make new-key` makes a grange's key and its entry, and `make
+- **R8.16** The super user's tool. Two commands in `docker/`, on a super user's
+  machine: `make new-key` makes a lead agent's key and its entry, and `make
   reload-key` makes a new entry for a key that already exists. Each puts the
-  entry to the local grange, from where gossip takes it to the grange it is for
-  (R5.30). They run `tools/grange_key.py` on the host, with the standard
+  entry to the local grange, from where gossip takes it to every grange of the
+  group (R5.30). They run `tools/grange_key.py` on the host, with the standard
   library and the `openssl` command, version 3.5 or later (R8.8). Nothing of it
   is in the image, no grange runs it, and it talks to no password manager.
-  - `make new-key ID=<grange id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
-    ML-DSA-44 key pair for the id, and then signs and puts as below. It leaves
-    two files in a directory of the id's own under the one given as `OUT=`, by
-    default `~/agent-grange-keys/<id>/`: `<id>-private.pem`, the grange's
-    private key, and `<id>-entry-<serial>.json`, the entry. It never writes
-    over a private key that is already there.
-  - `make reload-key ID=<grange id> PRIVATE_KEY=<file>
+  - `make new-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
+    ML-DSA-44 key pair for the lead agent, and then signs and puts as below. It
+    leaves two files in a directory of the id's own under the one given as
+    `OUT=`, by default `~/agent-grange-keys/<group>/<id>/`: `<id>-private.pem`,
+    the lead agent's private key, and `<id>-entry-<serial>.json`, the entry. It
+    never writes over a private key that is already there. Keys made with
+    release 1.1.0 lie one level up, in `~/agent-grange-keys/<id>/`; the super
+    user moves each under its group's directory, so that the tool sees the
+    serials already used.
+  - `make reload-key ID=<lead agent id> PRIVATE_KEY=<file>
     SUPERUSER_PRIVATE_KEY=<file>`. It makes no key. It reads the public half
-    out of the grange's private key file, and then signs and puts as below. It
-    is for the case of R5.31 where no grange remembers the entry, and for any
-    other time an entry has to be made again from the key the super user keeps.
-    If the local grange's board shows a key for that id and it is another key
-    than the one in the file, the tool stops: that is the wrong file, or a new
-    key, and a new key is said with `REPLACE=1`, and with nothing else. It
-    leaves the entry file in the same directory as `new-key` would.
+    out of the lead agent's private key file, and then signs and puts as below.
+    It is for the case of R5.31 where no grange remembers the entry, and for
+    any other time an entry has to be made again from a private key. If the
+    local grange remembers a key for that lead agent and it is another key than
+    the one in the file, which the tool learns from `/v1/mesh/gossip` (R5.36),
+    the tool stops: that is the wrong file, or a new key, and a new key is said
+    with `REPLACE=1`, and with nothing else. It leaves the entry file in the
+    same directory as `new-key` would.
+  - The group. `GROUP=<name>` says which group the entry is for. It may be left
+    out when the local grange carries one group.
   - Signing and putting. The tool works out the serial: the one given as
-    `SERIAL=`, or one more than the highest it can find for that id, looking at
-    what the local grange remembers (`key_entries` in `/v1/mesh`) and at the
-    entry files already under `OUT=`, or 1 when it finds none. The files count
-    because a grange forgets on a restart, and two entries with one serial are
-    what R4.14 warns against. So an entry made again has a higher serial than
-    the one before, and every grange takes it as the newer. The tool writes the
-    signed text of R4.10 with the group from `docker/.env`, read as compose
-    reads that file, since compose is what gives the grange its group, has
-    `openssl` sign it with the super user's private key, and checks the
-    signature against `GRANGE_SUPERUSER_PUBLIC_KEY` from `docker/.env`. A
-    private key that is not that key's other half stops it there, with nothing
-    put, no entry written, and a key that `new-key` had just made removed.
-    Otherwise it writes the entry file, puts the entry to the local grange with
-    `PUT /v1/key`, and says what the grange answered and whether that grange's
-    record shows the entry yet.
+    `SERIAL=`, or one more than the highest it can find for that lead agent in
+    that group, looking at what the local grange remembers (`lead_agents` in
+    `/v1/mesh`) and at the entry files already under `OUT=`, or 1 when it finds
+    none. The files count because a grange forgets on a restart, and two
+    entries with one serial are what R4.14 warns against. So an entry made
+    again has a higher serial than the one before, and every grange takes it as
+    the newer. A lead agent names its key's serial in each statement (R4.17),
+    so after `reload-key` it signs with the new serial, which the refusal of
+    R5.1 tells it. The tool writes the signed text of R4.10, has `openssl` sign
+    it with the super user's private key, and checks the signature against that
+    group's super user key from `docker/.env` (`GRANGE_GROUPS`, or
+    `GRANGE_SUPERUSER_PUBLIC_KEY`; section 7), read as compose reads that file,
+    since compose is what gives the grange its settings. A private key that is
+    not that key's other half stops it there, with nothing put, no entry
+    written, and a key that `new-key` had just made removed. Otherwise it
+    writes the entry file, puts the entry to the local grange with `PUT
+    /v1/key`, and says what the grange answered and which serial the grange now
+    remembers for the lead agent.
   - The files and the secrets. The directory must be outside the repository's
     checkout, wherever a link in its path leads, and it is made readable by its
     owner alone. One run for an id works in it at a time, and a second is
     turned away, so that two cannot choose one serial or undo each other's
-    work. Only a private key is a secret. The super user moves a new one to
-    where secrets are kept, a password manager for one, and deletes it here;
-    the tool says so when it ends, and does not do it. For `reload-key` the
-    super user brings the file back from there for as long as the command runs.
+    work. Only a private key is a secret. The super user gets a new one, and
+    its passphrase, to the lead agent's user over a secure side channel
+    (R9.21), and deletes it here or moves it to where secrets are kept; the
+    tool says so when it ends, and does none of it. `reload-key` needs the
+    private key file again for as long as the command runs.
   - The passphrases. Every private key file is passphrase-protected: the super
-    user's, and each grange's. `openssl` asks for a passphrase at the terminal
-    whenever it reads or writes one, a new one twice, and the tool never sees
-    it. The tool keeps no private key and no passphrase anywhere else, and
-    prints neither.
-  - Example. Don runs `make new-key ID=alice
+    user's, and each lead agent's. `openssl` asks for a passphrase at the
+    terminal whenever it reads or writes one, a new one twice, and the tool
+    never sees it. The tool keeps no private key and no passphrase anywhere
+    else, and prints neither.
+  - Example. Don runs `make new-key ID=alice-web
     SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is asked for a new
-    passphrase for Alice's key, twice, and for the super user key's passphrase,
-    once. The tool writes `alice-private.pem` and `alice-entry-1.json` in
-    `~/agent-grange-keys/alice/`, his grange answers 204, and within the 5
-    seconds of R6.14 every board shows Alice's `key`. He moves
-    `alice-private.pem` into his password manager and deletes the file. Weeks
-    later every grange has restarted while Alice's laptop was closed, and no
-    grange remembers her entry. He saves her private key from the password
-    manager to a file and runs `make reload-key ID=alice
-    PRIVATE_KEY=~/Downloads/alice-private.pem
+    passphrase for the lead agent's key, twice, and for the super user key's
+    passphrase, once. The tool writes `alice-web-private.pem` and
+    `alice-web-entry-1.json` in `~/agent-grange-keys/default/alice-web/`, his
+    grange answers 204, and within the 5 seconds of R6.14 every grange
+    remembers the entry. He gets the private key and its passphrase to Alice
+    over the channel the two use for secrets, and she keeps both in her
+    password manager. Weeks later every grange has restarted within the same
+    hour, and none remembers the entry. Alice sends him the private key file
+    again, and he runs `make reload-key ID=alice-web
+    PRIVATE_KEY=~/Downloads/alice-web-private.pem
     SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is asked for the
     passphrase of each key, once. The new entry has the same public key and
-    serial 2, his grange answers 204, and Alice's grange takes it when it is
-    next reached. He deletes the file he saved.
+    serial 2, his grange answers 204, and every grange takes it. The lead
+    agent's next statement, signed as before with key serial 1, is refused with
+    409, and the refusal names serial 2; it signs with that and is taken. Don
+    deletes the file he was sent.
+- **R8.17** A program that signs a list and puts it.
+  `tools/grange_statement.py`, run on a host with `openssl` 3.5 or later. It is
+  given a group, a lead agent id, the serial and the file of that lead agent's
+  private key, a list of agents as JSON, and how long the statement is to
+  stand. It builds the signed text of R4.15 with the next statement serial and
+  an `expires_at` that far ahead by the machine's clock, has `openssl` sign it,
+  and puts the statement to the local grange with `PUT /v1/statement`, saying
+  what the grange answered. The next statement serial is one more than the one
+  the local grange has taken for the lead agent (`lead_agents` in `/v1/mesh`),
+  or the time in milliseconds when the grange has taken none, so that a grange
+  which has restarted does not lead it to use a serial again. It is what the
+  tests use where they once used a stand-in for farm (R10.2), and it serves a
+  lead agent that has nothing of its own; a lead agent may as well build and
+  sign its statements itself. A lead agent signs with no person there (R9.21),
+  so the program takes the passphrase from wherever `openssl` is told to read
+  it, and keeps none.
+
 
 ## 9. Control server, security, privacy
 
@@ -2160,90 +2191,141 @@ lists is its concern (R5.4).
 - **R9.4** Rotation: create a new key, let the old one expire or expire it.
   Devices already joined are unaffected; only new laptops need the new key.
 - **R9.5** Removal: delete the device on the server. Its grange leaves the mesh
-  at once and its record ages out of boards within about `EXPIRE_SECONDS`.
+  at once and its entry ages out of the other granges' lists within about
+  `EXPIRE_SECONDS`. That removes a grange and no lead agent: a lead agent is
+  removed by its group's super user (R9.17).
 - **R9.6** Headscale 0.28 or later, where tags are tied to the key rather than a
   user.
 
 ### 9.2 Security
 
-- **R9.7** There is no application-level mesh secret. Peer identity comes from
-  the tailnet: the ACL and the whois check (R5.13). Nothing in the repo or the
-  image authenticates a peer.
+Three things protect a mesh, each inside the one before.
+
+1. **The invitation.** A device joins the tailnet only with a key the control
+   server gave out, and reaches a gossip port only when it carries the grange
+   tag (9.1, R5.12, R5.13).
+2. **The tailnet.** What two granges say to each other is encrypted by it
+   (R9.18).
+3. **The signature.** What a board shows about agents is signed by the lead
+   agent they work under, with a key its group's super user signed (R9.17).
+
+The first two keep out a device that was not invited. They do nothing about one
+that was: up to release 1.1.0 any device with the tag could send a record for
+any grange id, with any agents in it, and every board showed them. The third is
+for that device, and it rests on two rules: a grange checks signatures and
+makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
+
+- **R9.7** There is no application-level mesh secret. That a peer is a grange
+  comes from the tailnet: the ACL and the whois check (R5.13). Nothing in the
+  repo or the image authenticates a grange, and what a grange says of itself is
+  not signed (R4.22). What a board shows does not rest on that. It rests on the
+  signatures of lead agents and of super users (R9.17).
 - **R9.8** The kill-switch (freshness check) governs code and protocol versions
   only. It never carries or implies a secret.
-- **R9.9** The local API has no authentication. Anyone with a process on the
-  developer's machine can push status or read the board. Accepted for
-  single-user laptops; recorded as a known limitation.
+- **R9.9** The local API has no authentication. Any process on the developer's
+  machine can read the board, and can put a statement or a key entry, but only
+  a signed one is taken (R5.1, R5.29). So a process with no key cannot change a
+  board, which up to release 1.1.0 it could. Reading without a key is accepted
+  for single-user laptops, and recorded as a known limitation.
 - **R9.10** Every incoming body is size-limited and schema-checked before any
   field is used (R4.3, R5.1, R5.17). A body that is not valid JSON, or whose
   known fields have the wrong type, is refused with 400. Unknown fields are
   dropped, not rejected.
 - **R9.14** Only the grange reaches the sidecar. It does so through the
   daemon's socket in the volume the two containers share, as a non-root user
-  (R8.7). Nothing this repository ships for a deployment runs a command
-  inside the sidecar's container or reads that socket from outside the pair.
-  The one place that does is the driver of the headscale test (R10.3), which
-  asks the sidecars of its own lab for their addresses, in containers it
-  created for the test. The compose file publishes one port, the local
-  API's, and mounts the socket's volume in the sidecar and the grange
-  only. A program on the machine that wants to know
-  what the sidecar reports reads `/v1/tailnet`. This rule covers what this
-  repository ships. It cannot bind someone who controls Docker on the
-  machine: they can run commands in any container, and nothing in a compose
-  file prevents that.
+  (R8.7). Nothing this repository ships for a deployment runs a command inside
+  the sidecar's container or reads that socket from outside the pair. The one
+  place that does is the driver of the headscale test (R10.3), which asks the
+  sidecars of its own lab for their addresses, in containers it created for the
+  test. The compose file publishes one port, the local API's, and mounts the
+  socket's volume in the sidecar and the grange only. A program on the machine
+  that wants to know what the sidecar reports reads `/v1/tailnet`. This rule
+  covers what this repository ships. It cannot bind someone who controls Docker
+  on the machine: they can run commands in any container, and nothing in a
+  compose file prevents that.
 - **R9.15** What section 5.5 exposes. Its routes show any process on the
-  machine the tailnet addresses and hostnames of the team's granges, which
-  of them this grange talks to, and how. That is the trust level R9.9
-  already accepts. The ping route lets any process on the machine make the
-  sidecar send one ping at a time, to a discovered grange address and
-  nowhere else. `/v1/mesh/gossip` shows the agents of one grange, which
-  `/v1/agents` already shows for every grange, and a key entry, which is not
-  a secret (R9.17).
+  machine the tailnet addresses and hostnames of the team's granges, which of
+  them this grange talks to, and how. That is the trust level R9.9 already
+  accepts. The ping route lets any process on the machine make the sidecar send
+  one ping at a time, to a discovered grange address and nowhere else.
+  `/v1/mesh/gossip` shows the agents of one lead agent, which `/v1/agents`
+  already shows for every lead agent, and a key entry, which is not a secret
+  (R9.17).
 - **R9.16** Text from elsewhere is served as it came. That is an agent's
-  `owner`, `name`, and `state` (R4.1), a hostname, a health warning, and what
-  another grange said when it refused. Any of these may hold control
-  characters, and grange neither removes them nor rejects them. A program that
-  shows such text makes it safe for the place it shows it in: in a terminal, a
-  control character is an instruction. Grange ids need no such care (R5.28),
-  nor do the `grange`, `public_key`, and `sig` of a key entry, each of which
-  has a fixed alphabet (R4.11). The entry's `group` does need it. It is always
-  this grange's own `GRANGE_GROUP` (R4.13, R5.11), and a group may hold any
-  character.
-- **R9.17** What a key entry proves, and who may hand one on. A verified entry
-  proves that whoever holds the super user's private key signed that public key
-  for that grange id in that group. It proves nothing about who sent a message
-  or a record: gossip is not signed, and a peer's identity still comes from the
-  tailnet alone (R9.7). An entry cannot be withdrawn, but a later one replaces
-  it: a grange that has taken an entry with a higher serial for the same id
-  takes no older one (R4.14, R5.35). The older entry still verifies. A grange
-  that has just started remembers nothing, and takes the older one from a
-  device with the grange tag if that device reaches it first; the granges it
-  exchanges with then send it the newest (R5.38). Neither the super user's
-  public key nor an entry is a secret. No private key is given to a grange, and
-  none is in the repo or the image. Any process on the machine can put an entry
-  for any grange (R9.9), and any device with the grange tag can send one beside
-  the records (R5.37), but only an entry the super user signed is taken, and a
-  grange takes an entry for itself from anywhere on those terms alone. So what
-  decides a grange's key is the super user's signature and the serial, and not
-  which grange the entry came through. Whoever holds the super user's private
-  key can give any grange a new key; that key's safety is the mesh's.
-- **R9.18** Post-quantum, and what is not. The super user's key, each grange's
-  key, and the signature on an entry are ML-DSA-44 (FIPS 204), so no key entry
-  rests on a problem a quantum computer is expected to solve. That covers
-  signatures only. What granges say to each other is encrypted by the tailnet,
-  with WireGuard, which is not post-quantum, and grange adds no encryption of
-  its own (R9.7). Post-quantum encryption will come with the Tailscale client,
-  when the client has it (R8.11). Until then the board is as private as the
-  tailnet makes it.
+  `github_account`, `agent_name`, and `state` (R4.1), a hostname, a health
+  warning, and what another grange said when it refused. Any of these may hold
+  control characters, and grange neither removes them nor rejects them. A
+  program that shows such text makes it safe for the place it shows it in: in a
+  terminal, a control character is an instruction. A grange id, a lead agent
+  id, and a group's name need no such care (R5.28), nor do the `public_key` and
+  `sig` of a key entry and the `sig` of a statement, each of which has a fixed
+  alphabet (R4.11, R4.16).
+- **R9.17** What the signatures prove, and what replaces a key. A verified
+  statement proves that whoever holds the lead agent's private key signed that
+  list, for that group, under that id, with those serials. Its key entry proves
+  that whoever holds the private key of that group's super user signed that
+  public key for that id in that group, and that is all that puts a statement
+  in a group. Neither proves which grange or device it came through, and
+  nothing needs to. An entry cannot be withdrawn, but a later one replaces it:
+  a grange that has taken an entry with a higher serial for a lead agent takes
+  no older one, and drops the statement the older key signed (R4.14). The older
+  entry still verifies. A grange that has just started remembers nothing, and
+  takes the older entry, and with it a statement the older key signed that has
+  not expired, from a device with the tag that reaches it first; its first
+  repair brings the newer entry, which drops them (R5.40). A lead agent is
+  removed the same way: its group's super user signs an entry for its id with
+  the next serial and a key that nobody holds. Neither a super user's public
+  key, nor an entry, nor a statement is a secret. Whoever holds the private key
+  of a group's super user can give any lead agent of that group a new key, and
+  that key's safety is the group's. It reaches no further: a key signed into
+  one group speaks in no other (R4.18).
+- **R9.18** Post-quantum, and what is not. A super user's key, each lead
+  agent's key, the signature on a key entry, and the signature on a statement
+  are ML-DSA-44 (FIPS 204), so no signature here rests on a problem a quantum
+  computer is expected to solve. That covers signatures only. What granges say
+  to each other is encrypted by the tailnet, with WireGuard, which is not
+  post-quantum, and grange adds no encryption of its own (R9.7). Post-quantum
+  encryption will come with the Tailscale client, when the client has it
+  (R8.11). Until then the board is as private as the tailnet makes it.
+- **R9.19** What a device with the tag and no key can still do. It can send
+  false entries for granges (R4.22). It can hold a statement back. It can send
+  an older statement that has not yet expired to a grange that has just
+  started, which shows it until repair brings the newest or it expires (R4.19).
+  It cannot add, change, or remove an agent in any lead agent's list, make an
+  older statement take the place of a newer one on a grange that has taken the
+  newer, or keep a statement on any board past the time its lead agent signed
+  (R4.20).
+- **R9.20** What a lead agent can do. A lead agent can say anything about its
+  own agents, and can list an agent under any `github_account` (R4.1). It
+  speaks under its own id alone, and in the group its key was signed for alone
+  (R4.18). It cannot speak as another lead agent, or put an agent in another's
+  list.
+- **R9.21** Private keys. None is in a grange, the repo, or the image (R3.11).
+  The super user of a group makes the key pair of each of its lead agents, with
+  the tool of R8.16, and gets the private key to the lead agent's user over a
+  secure side channel (Don, 2026-12-23); what channel is outside this repo. The
+  user is the person who runs that lead agent, and keeps the key in a password
+  manager (Don, 2026-12-23). A private key the tool makes has a passphrase
+  (R8.16), and the user needs that as well. A lead agent signs at every change
+  in its agents, a change of `state` included, and again before each statement
+  expires (R4.20), with no person there. So it is handed its key when it starts
+  and holds it while it runs. A key that only a person opening the password
+  manager could use, once for each signature, could not keep a lead agent on
+  the boards. How the key gets from the password manager to the lead agent is
+  outside this repo, and nothing this repo ships reads a password manager
+  (decision 64).
 
 ### 9.3 Privacy
 
-- **R9.11** Only `owner`, `name`, `state` ever leave a machine (R4.4).
-- **R9.12** Farm decides which sessions leave a machine before it pushes;
-  grange publishes what farm gives it and nothing else (R5.4).
-- **R9.13** Every grange holds the whole team's status. A team that must not
-  see another team's agents needs its own tag, ACL rule, and group name; v1
-  does not provide that.
+- **R9.11** Of a session, only `github_account`, `agent_name`, and `state` ever
+  leave a machine (R4.4).
+- **R9.12** A lead agent decides which sessions leave a machine before it
+  signs; grange passes on what it is given and nothing else (R5.4).
+- **R9.13** Every grange that carries a group holds that group's whole status.
+  A grange learns nothing of a group it does not carry, but only because the
+  other granges do not send it: the tailnet lets every device with the tag
+  reach every other. A group that others must not see needs its own tag and ACL
+  rule as well as its own name; v1 does not provide that.
 
 ## 10. Testing
 
