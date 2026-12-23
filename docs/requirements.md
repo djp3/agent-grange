@@ -2819,8 +2819,8 @@ sends its own messages (R14.26).
   - Which groups a grange carries is set in its `.env`, as `GRANGE_GROUPS`, a
     list of names with commas between them, in place of `GRANGE_GROUP`. Empty
     means `default` alone, and a grange carries at most 16. A group's name
-    follows the rule for `GRANGE_ID` (section 7), so that names can stand in
-    one line and need no care where they are shown (R9.16).
+    follows the rule for `GRANGE_ID` (section 7; Don, 2026-12-23), so that
+    names can stand in one line and need no care where they are shown (R9.16).
   - A grange that gets a message about a group it does not carry answers 409,
     as R5.11 does now for another group, and the sender marks that address
     failed for that group alone (R6.20). That is how a grange learns which of
@@ -3057,9 +3057,15 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
   only a signed one is taken. So a process with no key can no longer change a
   board, which today it can.
 - **R14.22** Private keys. None is in a grange, the repo, or the image (R14.1).
-  A lead agent's private key is on the machine it runs on, and it must be
-  usable there without a person, since a lead agent signs again every few
-  minutes (14.11, choice 2).
+  A lead agent's private key is kept in its user's password manager (Don,
+  2026-12-23), the user being the person who runs that lead agent, and not with
+  the super user. A lead agent signs at every change in its agents, a change of
+  `state` included, and again before each statement expires (R14.10), with no
+  person there. So it is handed its key when it starts and holds it while it
+  runs. A key that only a person opening the password manager could use, once
+  for each signature, could not keep a lead agent on the boards. How the key
+  gets from the password manager to the lead agent is outside this repo, and
+  nothing this repo ships reads a password manager (decision 64).
 
 ### 14.10 What this replaces
 
@@ -3125,18 +3131,20 @@ option of each is what this draft assumes.
    replaced, with an unsigned count that the grange it is put to raises, where
    a device with the tag could keep a lead agent that has gone on every board
    without end, or take a live one off them.
-2. **Where a lead agent's private key is, and who makes it.** A lead agent
-   signs every few minutes with no person there, so its private key cannot be
-   behind a passphrase in a password manager, which is where decision 64 puts
-   every key. *Draft:* the pair is made on the machine the lead agent runs on,
-   and its owner sends the public key to the super user, who signs it. The
-   super user then never holds a key that can speak for another's agents, and
-   the tool of R8.16 gains a command that signs a public key it is given. The
-   entries made under v1.1.0 still verify (R14.4), but their private keys are
-   with the super user, so in practice each key is made again. *Or:* the super
-   user goes on making every pair and hands each private key to its owner.
-   Either way this repo would ship a small program that signs a list and puts
-   it, for the tests and for a lead agent that has nothing of its own.
+2. **Where a lead agent's private key is, and who makes it.** Settled in part
+   by Don on 2026-12-23: the key is kept in its user's password manager
+   (R14.22). That is a change from decision 64, where the super user keeps
+   every key. Two things are left. *Who makes the pair. Draft:* the user, who
+   sends the public key to the group's super user to sign. The super user then
+   never holds a key that can speak for another's agents, and the tool of R8.16
+   gains a command that signs a public key it is given. The entries made under
+   v1.1.0 still verify (R14.4), but their private keys are with the super user,
+   so in practice each key is made again. *Or:* the super user makes each pair,
+   as now, and hands the private key to its user. *How the lead agent comes by
+   its key when it starts,* which is outside this repo but decides what the
+   user has to do each day. Either way this repo would ship a small program
+   that signs a list and puts it, for the tests and for a lead agent that has
+   nothing of its own.
 3. **The change-over.** *Draft:* one release, `proto` 3. `PUT /v1/farm` goes
    and `/v1/agents` changes, so farm, frolic, and grange-viz change with it,
    and it is v2.0.0. A mesh with no super user key shows no agents, where today
@@ -3169,11 +3177,11 @@ option of each is what this draft assumes.
    grange's liveness once but lets every grange hear of every other and of the
    groups it carries. He has also settled that a message a grange sends only
    ever has one group in it, so a gossip message holds one group object and the
-   board a list of them. Three smaller things are still this draft's own: the
-   groups a grange carries are a list in its `.env`; their super user keys are
-   a second list in the same order; and a group's name follows the rule for an
-   id. One thing follows from a super user for each group together with a
-   statement that names no group: a statement can be carried into a second
+   board a list of them. And that a group's name follows the rule for an id.
+   Two smaller things are still this draft's own: the groups a grange carries
+   are a list in its `.env`, and their super user keys are a second list in the
+   same order. One thing follows from a super user for each group together with
+   a statement that names no group: a statement can be carried into a second
    group whose super user has signed the same key (R14.23). Putting the group
    back into the signed text of a statement would close that, at the cost of a
    lead agent having to know its group.
