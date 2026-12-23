@@ -1899,16 +1899,16 @@ into the image and never committed.
 | key | default | meaning |
 |---|---|---|
 | `GRANGE_ID` | required | this grange's id; also the sidecar's hostname suffix |
-| `GRANGE_PORT` | `7788` | localhost port farm, frolic, and grange-viz use |
+| `GRANGE_PORT` | `7788` | localhost port a lead agent, frolic, and grange-viz use |
 | `GRANGE_GOSSIP_PORT` | `7789` | tailnet port for `/v1/gossip` |
-| `GRANGE_GROUP` | `default` | mesh name carried in every record |
-| `GRANGE_SUPERUSER_PUBLIC_KEY` | empty | the super user's public key: `ml-dsa-44:` and its 1312 bytes in base64, 1762 characters in all. Empty means this grange has no super user key (R4.12, R5.34) |
+| `GRANGE_GROUPS` | empty | the groups this grange carries, and each group's super user's public key, as one JSON object (R5.39). When it is empty the next two are read |
+| `GRANGE_GROUP` | `default` | read when `GRANGE_GROUPS` is empty: the name of the one group this grange carries |
+| `GRANGE_SUPERUSER_PUBLIC_KEY` | empty | read when `GRANGE_GROUPS` is empty: that one group's super user's public key, `ml-dsa-44:` and its 1312 bytes in base64, 1762 characters in all. Empty means this grange has no super user key for the group (R4.12, R5.34) |
 | `TS_AUTHKEY` | required for tailnet mode | reusable tagged pre-auth key from headscale |
 | `HEADSCALE_URL` | required for tailnet mode | login server for the sidecar |
 | `TS_TAG` | `tag:grange` | tag that marks peers |
 | `GRANGE_PEERS` | empty | static `host:port` list of the other granges; disables tag discovery when set |
 | `HEARTBEAT_SECONDS` | `10` | own counter increase interval |
-| `FARM_STALE_SECONDS` | `60` | farm silence before `farm_stale` |
 | `EXPIRE_SECONDS` | `60` | peer silence before removal |
 | `FORGET_SECONDS` | `600` | how long a removed peer's version is remembered |
 | `REPAIR_SECONDS` | `3` | periodic exchange interval |
@@ -1921,31 +1921,37 @@ into the image and never committed.
 
 An empty value means the default. `GRANGE_ID` is 1 to 56 characters from
 lowercase letters, digits, and hyphens, and neither starts nor ends with a
-hyphen, so that `grange-<GRANGE_ID>` is a valid hostname (R8.1). The rule
-holds for the sidecar's hostname as well as for the grange: an id that breaks
-it stops the deployment before the sidecar joins the tailnet.
+hyphen, so that `grange-<GRANGE_ID>` is a valid hostname (R8.1). The rule holds
+for the sidecar's hostname as well as for the grange: an id that breaks it
+stops the deployment before the sidecar joins the tailnet. A lead agent id and
+a group's name follow the same rule (R4.11, R5.39).
 
-Three keys must be equal on every grange in a mesh: `GRANGE_GOSSIP_PORT`,
-because peers are dialled on the local value and the ACL names it,
-`GRANGE_GROUP`, and `TS_TAG`. The timing keys are local to each grange, but a
+Two keys must be equal on every grange that shares a tailnet and a tag:
+`GRANGE_GOSSIP_PORT`, because peers are dialled on the local value and the ACL
+names it, and `TS_TAG`. Granges gossip a group only with granges that carry a
+group of that name (R5.39). The timing keys are local to each grange, but a
 grange's `HEARTBEAT_SECONDS` must stay well under every peer's
 `EXPIRE_SECONDS`. One teammate can try a timing value in their own `.env`; a
 team-wide change is a new default in the code, which is a release and a tag
 move.
 
-`GRANGE_SUPERUSER_PUBLIC_KEY` must be equal on every grange in a mesh as well,
-and gossip holds each grange to it: one with a different value, or with none
-where the others have one, is refused by the rest (R5.34). So a team sets it
-together. It is a public key and not a secret. A value that is not a key stops
-the grange at start with a one-line reason, as a bad `GRANGE_ID` does (R8.1).
+A group's super user key must be equal on every grange that carries the group,
+and gossip holds each grange to it: one with a different key for the group, or
+with none where the others have one, is refused by the rest for that group
+(R5.34). So the people of a group set it together. It is a public key and not a
+secret. A value that is not a key, in `GRANGE_GROUPS` or in
+`GRANGE_SUPERUSER_PUBLIC_KEY`, stops the grange at start with a one-line
+reason, as a bad `GRANGE_ID` does (R8.1).
 
-The caps in R4.3 and R5.17, the resume gap in R6.22, and the limits of
-section 5.5 (the 2 seconds a read of the daemon stays current, the 2 seconds
-a read or a ping may take, the 256 refusals kept) are constants in code, not
-configuration.
+The caps in R4.3 and R5.17, the 72 hours of R4.20, the 16 groups of R5.39, the
+resume gap in R6.22, and the limits of section 5.5 (the 2 seconds a read of the
+daemon stays current, the 2 seconds a read or a ping may take, the 256 refusals
+kept) are constants in code, not configuration.
 
-Farm-side configuration, in farm's own settings and outside this repo: the
-grange port. What farm reports is farm's concern (R5.4).
+A lead agent's configuration is its own, and outside this repo: the grange
+port, its group, its id, and where its private key comes from (R9.21). What it
+lists is its concern (R5.4).
+
 
 ## 8. Deployment
 
