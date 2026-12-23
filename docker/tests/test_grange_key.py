@@ -280,6 +280,69 @@ class KeyToolTest(unittest.TestCase):
         self.assertEqual((code, inside.exists(), self.remembered()), (1, False, []))
         self.assertIn("inside the repository's checkout", printed)
 
+    def test_a_link_that_leads_into_the_checkout_is_refused_too(self):
+        """R8.16: where the directory really is is what counts."""
+        inside = REPO / "docker" / "keys-made-by-a-test"
+        self.out.mkdir()
+        (self.out / "alice").symlink_to(inside, target_is_directory=True)       # the id's own directory is a link
+        code, printed = self.tool("new-key", "alice")
+        self.assertEqual((code, inside.exists(), self.remembered()), (1, False, []))
+        self.assertIn("inside the repository's checkout, or leads there", printed)
+        linked = self.dir / "a-link"
+        linked.symlink_to(REPO / "docker", target_is_directory=True)             # and so is the one given as OUT
+        code, printed = self.tool("new-key", "keys-made-by-a-test", out=linked)
+        self.assertEqual((code, inside.exists()), (1, False))
+        elsewhere = self.dir / "elsewhere"
+        elsewhere.mkdir()
+        (self.out / "bob").symlink_to(elsewhere, target_is_directory=True)       # a link to a place outside is fine
+        self.assertEqual(self.tool("new-key", "bob")[0], 0)
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), ["bob-entry-1.json", "bob-private.pem"])
+
+    def test_one_run_for_an_id_at_a_time(self):
+        """Two at once could choose one serial, or one could clean up what the other made."""
+        self.assertEqual(self.tool("new-key", "alice")[0], 0)
+        alice = self.out / "alice"
+        with grange_key.one_at_a_time(alice, "alice"):
+            code, printed = self.tool("reload-key", "alice", "--private-key", str(alice / "alice-private.pem"))
+            self.assertEqual(code, 1)
+            self.assertIn("another run for alice is going on", printed)
+            self.assertEqual(self.tool("new-key", "bob")[0], 0)                  # another id is not held up
+        self.assertEqual(self.files("alice"), ["alice-entry-1.json", "alice-private.pem"])
+        self.assertEqual(self.tool("reload-key", "alice", "--private-key", str(alice / "alice-private.pem"))[0], 0)
+
+    def test_the_name_of_a_new_private_key_is_taken_in_one_step(self):
+        """A file that appears between the look and the write is not written over."""
+        alice = self.out / "alice"
+        alice.mkdir(parents=True)
+        (alice / "alice-private.pem").write_text("somebody else's, made a moment ago\n")
+        code, printed = self.tool("new-key", "alice")
+        self.assertEqual((code, (alice / "alice-private.pem").read_text()), (1, "somebody else's, made a moment ago\n"))
+        self.assertIn("already there", printed)
+
+    def test_replace_is_asked_for_with_one_and_nothing_else(self):
+        """The make target passes --replace for REPLACE=1 alone."""
+        def passed(*settings):
+            done = subprocess.run(["make", "-n", "-C", str(TOOLS.parent), "reload-key", "ID=alice", "PRIVATE_KEY=a.pem",
+                                   "SUPERUSER_PRIVATE_KEY=s.pem", *settings], capture_output=True, text=True)
+            line = [text for text in done.stdout.splitlines() if "grange_key.py" in text][-1]
+            return "--replace" in line
+        self.assertEqual([passed(), passed("REPLACE=0"), passed("REPLACE="), passed("REPLACE=no"), passed("REPLACE=1")],
+                         [False, False, False, False, True])
+
+    def test_the_env_file_is_read_as_compose_reads_it(self):
+        """A comment after a value is not part of it; a `#` inside quotes is."""
+        for text, value in (("team", "team"), ("team # the mesh's name", "team"), ("team\t# x", "team"),
+                            ("team#one", "team#one"), ('"team # one"', "team # one"),
+                            ("'team # one' # note", "team # one"), ('"team" # note', "team"), ("", ""),
+                            ("  spaced  ", "spaced"), ("# only a comment", "# only a comment")):
+            self.assertEqual(grange_key.env_value(text), value, text)
+        self.env.write_text(f"GRANGE_GROUP=default # the mesh's name\n"
+                            f"GRANGE_SUPERUSER_PUBLIC_KEY={self.superuser_public} # public, not a secret\n"
+                            f"GRANGE_PORT=   # empty means the default\n")
+        code, printed = self.tool("new-key", "alice")
+        self.assertEqual((code, parse_key_entry(self.entry("alice", 1)).group), (0, "default"))
+        self.assertEqual(grange_key.read_env(self.env)["GRANGE_PORT"], "")
+
     def test_a_grange_that_does_not_answer(self):
         code, printed = self.tool("new-key", "alice", url="http://127.0.0.1:9")
         self.assertEqual((code, self.files("alice")), (1, ["alice-entry-1.json", "alice-private.pem"]))

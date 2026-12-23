@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -60,8 +62,22 @@ def say(text: str = "") -> None:
 
 # ---------------------------------------------------------------------- settings
 
+def env_value(text: str) -> str:
+    """What compose takes a `.env` value to be, since compose is what hands
+    the grange its settings. A value in quotes ends at the closing quote, and
+    a `#` inside it is part of it. A bare value ends where a comment begins,
+    and a comment begins at a `#` that has a space before it."""
+    quoted = text.strip()
+    if quoted[:1] in ("'", '"'):
+        end = quoted.find(quoted[0], 1)
+        if end > 0:
+            return quoted[1:end]
+    comment = re.search(r"\s#", text)                   # in the text as written: `KEY=  # note` is empty
+    return (text[:comment.start()] if comment else text).strip()
+
+
 def read_env(path: Path) -> dict:
-    """KEY=VALUE lines of a `.env`, as compose reads the simple ones."""
+    """KEY=VALUE lines of a `.env`, as compose reads them."""
     if not path.is_file():
         raise Stop(f"{path} is not there; the tool reads GRANGE_SUPERUSER_PUBLIC_KEY and GRANGE_GROUP from it")
     out = {}
@@ -70,10 +86,7 @@ def read_env(path: Path) -> dict:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        out[key.strip()] = value
+        out[key.strip()] = env_value(value)
     return out
 
 
@@ -190,14 +203,33 @@ class Grange:
 # -------------------------------------------------------------------- the files
 
 def key_directory(out: Path, gid: str) -> Path:
-    """The id's own directory under `out`, made if need be, for its owner alone."""
-    out = out.expanduser().resolve()
-    if out == REPO or REPO in out.parents:
-        raise Stop(f"{out} is inside the repository's checkout; give OUT= a directory outside it")
-    directory = out / gid
+    """The id's own directory under `out`, made if need be, for its owner
+    alone. Where it really is is what counts: a link is followed before it is
+    asked whether the place is inside the checkout, and nothing is made or
+    changed until it is known not to be."""
+    directory = (out.expanduser() / gid).resolve()
+    if directory == REPO or REPO in directory.parents:
+        raise Stop(f"{out.expanduser() / gid} is inside the repository's checkout, or leads there; "
+                   "give OUT= a directory outside it")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(directory, 0o700)
     return directory
+
+
+@contextlib.contextmanager
+def one_at_a_time(directory: Path, gid: str):
+    """One run for an id at a time. Two at once could choose the same serial,
+    and the cleaning up of one could remove what the other had made. The lock
+    is on the directory itself, so it leaves no file behind."""
+    lock = os.open(directory, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Stop(f"another run for {gid} is going on in {directory}; let it finish") from None
+        yield
+    finally:
+        os.close(lock)
 
 
 def serials_on_file(directory: Path, gid: str) -> list:
@@ -298,12 +330,15 @@ def put(grange: Grange, entry: dict, gid: str, serial: int, wait: float) -> int:
 # ------------------------------------------------------------------ the commands
 
 def new_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
-    directory = key_directory(args.out, args.id)
+    directory = args.directory
     private_file = directory / f"{args.id}-private.pem"
     public_file = directory / ".new-public"
-    if private_file.exists():
+    try:                                                # the name is taken in one step, or not at all
+        os.close(os.open(private_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
         raise Stop(f"{private_file} is already there, and this tool does not write over a private key. "
-                   "Move it to where you keep secrets first, or use `make reload-key` to make its entry again.")
+                   "Move it to where you keep secrets first, or use `make reload-key` to make its entry "
+                   "again.") from None
     say(f"making a key pair for {args.id}; openssl asks for a new passphrase for its private key, twice")
     try:
         openssl.run("genpkey", "-algorithm", "ML-DSA-44", "-aes256", "-out", str(private_file),
@@ -328,9 +363,7 @@ def new_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
 
 def reload_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
     private_file = Path(args.private_key).expanduser()
-    if not private_file.is_file():
-        raise Stop(f"{private_file} is not there; PRIVATE_KEY= is the grange's private key file")
-    directory = key_directory(args.out, args.id)
+    directory = args.directory
     public_file = directory / ".reload-public"
     say(f"reading the public half of {private_file}; openssl asks for that key's passphrase")
     try:
@@ -387,6 +420,8 @@ def main(argv=None) -> int:
             raise Stop(f"{args.superuser_private_key} is not there; SUPERUSER_PRIVATE_KEY= is the super user's "
                        "private key file")
         args.superuser_private_key = Path(args.superuser_private_key).expanduser()
+        if args.command == "reload-key" and not Path(args.private_key).expanduser().is_file():
+            raise Stop(f"{args.private_key} is not there; PRIVATE_KEY= is the grange's private key file")
         env = read_env(args.env_file)
         if not env.get("GRANGE_SUPERUSER_PUBLIC_KEY"):
             raise Stop(f"GRANGE_SUPERUSER_PUBLIC_KEY is not set in {args.env_file}, so no grange here would take "
@@ -395,7 +430,9 @@ def main(argv=None) -> int:
         openssl = OpenSSL(find_openssl())
         port = env.get("GRANGE_PORT") or DEFAULT_PORT
         grange = Grange(args.grange_url or f"http://127.0.0.1:{port}")
-        return (new_key if args.command == "new-key" else reload_key)(args, openssl, env, grange)
+        args.directory = key_directory(args.out, args.id)
+        with one_at_a_time(args.directory, args.id):
+            return (new_key if args.command == "new-key" else reload_key)(args, openssl, env, grange)
     except Stop as stop:
         print(f"stopped: {stop}", file=sys.stderr, flush=True)
         return 1

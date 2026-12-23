@@ -1790,8 +1790,8 @@ grange port. What farm reports is farm's concern (R5.4).
     other time an entry has to be made again from the key the super user keeps.
     If the local grange's board shows a key for that id and it is another key
     than the one in the file, the tool stops: that is the wrong file, or a new
-    key, and a new key is said with `REPLACE=1`. It leaves the entry file in
-    the same directory as `new-key` would.
+    key, and a new key is said with `REPLACE=1`, and with nothing else. It
+    leaves the entry file in the same directory as `new-key` would.
   - Signing and putting. The tool works out the serial: the one given as
     `SERIAL=`, or one more than the highest it can find for that id, looking at
     what the local grange remembers (`key_entries` in `/v1/mesh`) and at the
@@ -1799,20 +1799,23 @@ grange port. What farm reports is farm's concern (R5.4).
     because a grange forgets on a restart, and two entries with one serial are
     what R4.14 warns against. So an entry made again has a higher serial than
     the one before, and every grange takes it as the newer. The tool writes the
-    signed text of R4.10 with the group from `docker/.env`, has `openssl` sign
-    it with the super user's private key, and checks the signature against
-    `GRANGE_SUPERUSER_PUBLIC_KEY` from `docker/.env`. A private key that is not
-    that key's other half stops it there, with nothing put, no entry written,
-    and a key that `new-key` had just made removed. Otherwise it writes the
-    entry file, puts the entry to the local grange with `PUT /v1/key`, and says
-    what the grange answered and whether that grange's record shows the entry
-    yet.
+    signed text of R4.10 with the group from `docker/.env`, read as compose
+    reads that file, since compose is what gives the grange its group, has
+    `openssl` sign it with the super user's private key, and checks the
+    signature against `GRANGE_SUPERUSER_PUBLIC_KEY` from `docker/.env`. A
+    private key that is not that key's other half stops it there, with nothing
+    put, no entry written, and a key that `new-key` had just made removed.
+    Otherwise it writes the entry file, puts the entry to the local grange with
+    `PUT /v1/key`, and says what the grange answered and whether that grange's
+    record shows the entry yet.
   - The files and the secrets. The directory must be outside the repository's
-    checkout, and it is made readable by its owner alone. Only a private key is
-    a secret. The super user moves a new one to where secrets are kept, a
-    password manager for one, and deletes it here; the tool says so when it
-    ends, and does not do it. For `reload-key` the super user brings the file
-    back from there for as long as the command runs.
+    checkout, wherever a link in its path leads, and it is made readable by its
+    owner alone. One run for an id works in it at a time, and a second is
+    turned away, so that two cannot choose one serial or undo each other's
+    work. Only a private key is a secret. The super user moves a new one to
+    where secrets are kept, a password manager for one, and deletes it here;
+    the tool says so when it ends, and does not do it. For `reload-key` the
+    super user brings the file back from there for as long as the command runs.
   - The passphrases. Every private key file is passphrase-protected: the super
     user's, and each grange's. `openssl` asks for a passphrase at the terminal
     whenever it reads or writes one, a new one twice, and the tool never sees
@@ -2107,10 +2110,13 @@ grange port. What farm reports is farm's concern (R5.4).
   put, no entry written, and a key just made removed; `reload-key` with a key
   other than the one the board shows stopped, and let through with `REPLACE=1`;
   `new-key` refusing to write over a private key; an `OUT` inside the checkout
-  refused; the directory and the files written readable by their owner alone;
-  and no passphrase or private key in what the tool prints. CI's hosts have an
-  older `openssl`, so these run where the tool is used, on the super user's
-  machine, and `make test-host` runs them.
+  refused, and one that leads there by a link; a second run for an id turned
+  away while the first goes on; `REPLACE` passed on for 1 alone; `.env` values
+  with a comment after them, and in quotes, read as compose reads them; the
+  directory and the files written readable by their owner alone; and no
+  passphrase or private key in what the tool prints. CI's hosts have an older
+  `openssl`, so these run where the tool is used, on the super user's machine,
+  and `make test-host` runs them.
 
 ## 11. Decision log
 

@@ -77,7 +77,7 @@ KEY_ARGS = --id="$(ID)" --superuser-private-key="$(SUPERUSER_PRIVATE_KEY)" \
 new-key:             ## make a grange's key pair and its entry, and put the entry to this grange
 	@$(KEY_TOOL) new-key $(KEY_ARGS)
 reload-key:          ## make an entry again from a grange's private key file, and put it
-	@$(KEY_TOOL) reload-key $(KEY_ARGS) --private-key="$(PRIVATE_KEY)" $(if $(REPLACE),--replace)
+	@$(KEY_TOOL) reload-key $(KEY_ARGS) --private-key="$(PRIVATE_KEY)" $(if $(filter 1,$(REPLACE)),--replace)
 
 # ---------------------------------------------------------------- tests (R8.8)
 # The unit tests run inside the built image, on the interpreter it ships, with
