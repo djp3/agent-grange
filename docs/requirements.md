@@ -3179,12 +3179,12 @@ option of each is what this draft assumes.
    user has to do each day. Either way this repo would ship a small program
    that signs a list and puts it, for the tests and for a lead agent that has
    nothing of its own.
-3. **The change-over.** *Draft:* one release, `proto` 3. `PUT /v1/farm` goes
-   and `/v1/agents` changes, so farm, frolic, and grange-viz change with it,
-   and it is v2.0.0. A mesh with no super user key shows no agents, where today
-   it runs unsigned. *Or:* a mesh in which no grange has a super user key keeps
-   today's unsigned records, which is two paths to keep right and leaves a mesh
-   one missing line away from no protection.
+3. **The change-over.** Settled by Don on 2026-12-23: there is none to plan,
+   since everything breaks while it is rolled out. It is one release, `proto`
+   3. `PUT /v1/farm` goes and `/v1/agents` changes, so farm, frolic, and
+   grange-viz change with it, and it is v2.0.0. No unsigned mode is kept: a
+   group with no super user key shows no agents, where today a mesh runs
+   unsigned.
 4. **Names.** Settled by Don on 2026-12-23: `sending_grange` in place of
    `from`; one list of granges in place of `digest` and `records`, which for a
    while was to be `grange_digest`; `lead_agent` for what a key names, where
