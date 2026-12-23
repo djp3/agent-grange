@@ -2505,12 +2505,12 @@ in one list, and the entry holds no agents and no key.
   granges. The shape is the compact one the digest had (Don, 2026-12-23):
   written as objects with named fields the list would be about 8.2 KB, and it
   goes out in every repair.
-  - `rev` goes. It was the version of a record's content, the content is
-    `leaving` alone, and a grange raises its `counter` when it sets that (4.2).
-    `proto` and `group` go too (Don, 2026-12-23): `proto` is at the top of
-    every gossip message, and the group is the `name` of the group object the
-    list sits in (R14.26). A group is then named in two places only: a group
-    object, and a key entry (R14.4).
+  - `rev` goes (Don, 2026-12-23). It was the version of a record's content, the
+    content is `leaving` alone, and a grange raises its `counter` when it sets
+    that (4.2). `proto` and `group` go too (Don, 2026-12-23): `proto` is at the
+    top of every gossip message, and the group is the `name` of the group
+    object the list sits in (R14.26). A group is then named in two places only:
+    a group object, and a key entry (R14.4).
   - One rule for what is newer. Of two entries for one grange the newer is the
     one with the greater `(incarnation, counter)`, and the newer takes the
     older's place. That stands where R4.5 had two rules, one for content and
@@ -3185,9 +3185,9 @@ option of each is what this draft assumes.
    `groups` on the board; and `group_superuser_public_key_hash` inside each
    group, in place of `superuser_public_key_hash` at the top, with
    `sending_grange` beside it. He wrote `lead-agent`; it has an underscore here
-   because every other field has. The shape of that list is settled too:
-   compact, an id with `[incarnation, counter, leaving]`. Still proposals:
-   `granges` as its name, and leaving `rev` out of it; `statement_serial`,
+   because every other field has. That list is settled as well: its name,
+   `granges`; its shape, compact, an id with `[incarnation, counter, leaving]`;
+   and that `rev` is left out of it. Still proposals: `statement_serial`,
    `expires_in_s` on the board, `lead_agent_digest`, `lead_agent_statements`,
    `lead_agents`, `GRANGE_GROUPS`, `PUT /v1/statement`, and
    `rejected.statement`.
