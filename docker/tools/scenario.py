@@ -13,6 +13,8 @@ later, standard library only (R8.8). Run it with `make test-plain`.
   kill one grange                  gone from all boards within EXPIRE_SECONDS + 15 s
   kill, serving again within 20 s  new incarnation on all boards within 5 s of serving,
                                    never absent from a board in between
+  a key entry back after a restart that grange's key entry on all boards again within 5 s
+                                   of serving, with nobody putting it
   clean stop                       gone from all boards within 3 s
   pause past EXPIRE_SECONDS        removed, then readmitted within 5 s of unpause
   stale image                      gossip answers 503 and the grange ages out
@@ -351,6 +353,22 @@ def key_scenario() -> None:
            f"serial 2: {later}, on all five boards after {'never' if t is None else f'{t:.2f}s'} (bound 5s); "
            f"serial 1 put again: {back}")
 
+    # R5.30, R5.37: an entry for grange-d, put to grange-a, is carried to grange-d, whose record then shows it
+    # everywhere. The restart scenario kills grange-d later and looks for the entry to come back by itself.
+    carried = http_json(url, "PUT", KEYS["entry_for_d"])[0]
+    t = wait_for(lambda: key_everywhere("grange-d", KEYS["entry_for_d"]), 15, step=0.05)
+    listed = [e for e in mesh("grange-a").get("key_entries", []) if e["grange"] == "grange-d"]
+    record("a key entry put to another grange", carried == 204 and t is not None and t <= 5
+           and listed == [{"grange": "grange-d", "key_serial": 1, "in_record": True}]
+           and (board("grange-a") or {}).get("grange-a", {}).get("key") == KEYS["later_entry"],
+           f"put to grange-a for grange-d: {carried}, on all five boards after "
+           f"{'never' if t is None else f'{t:.2f}s'} (bound 5s); grange-a remembers {listed}")
+
+
+def key_everywhere(service: str, entry: dict) -> bool:
+    """Every board, the grange's own included, shows `entry` as that grange's key."""
+    return all((board(s) or {}).get(service, {}).get("key") == entry for s in PORTS)
+
 
 def change_scenario(name: str, service: str = "grange-a") -> None:
     farm = FARMS[service]
@@ -419,6 +437,13 @@ def restart_scenario() -> None:
     record("kill, serving again within 20 s", ok,
            f"served {served - killed:.1f}s after the kill; new record on all boards {t:.2f}s later "
            f"(bound 5s); absent from a board {len(absent)} time(s)")
+    # R5.31, R5.38: it started with no key entry, and nobody puts one. The granges it talks to remember its
+    # entry and send it, so its record carries the entry again.
+    back = wait_for(lambda: key_everywhere(service, KEYS["entry_for_d"]), 10, step=0.05)
+    since = None if back is None else time.monotonic() - served
+    record("a key entry back after a restart", since is not None and since <= 5,
+           f"on all five boards {'never' if since is None else f'{since:.2f}s'} after it served again (bound 5s), "
+           f"with nobody putting it")
 
 
 def clean_stop_scenario() -> None:
@@ -453,7 +478,7 @@ def gossip_status_from(service: str, target: str, group: str = "default",
                        superuser=KEYS["superuser_public_key_hash"]) -> int:
     """The status `target` answers a repair request sent from inside `service`."""
     top = {"proto": 2, "group": group, "superuser_public_key_hash": superuser, "from": "probe",
-           "digest": {}, "records": []}
+           "digest": {}, "records": [], "key_entries": []}
     probe = ("import json,urllib.request,urllib.error\n"
              f"b=json.dumps({top!r}).encode()\n"
              f"r=urllib.request.Request('http://{target}:7789/v1/gossip',data=b,method='POST')\n"

@@ -682,6 +682,7 @@ reaches `develop` by fast-forward, on Don's word, once its checks pass.
 | R5.29 to R5.31, R5.33: `PUT /v1/key` and where an entry shows | after 10 | `test_key_route.py`, the plain driver |
 | R5.32, R5.34: one super user key for a mesh, and entries from other granges | after 10 | `test_key_gossip.py`, the plain driver |
 | R4.14, R5.35: the serial of a key entry, and an older entry refused | after 10 | `test_key_serial.py`, `test_key_route.py`, the plain driver |
+| R5.37, R5.38, R6.23, and R4.14, R5.29 to R5.31 as changed: an entry put to any grange, remembered, and carried to its grange | after 10 | unit tests, the plain driver |
 | R5.36: what gossip carries about one grange, `GET /v1/mesh/gossip` | after 10 | unit tests, replay of 5.5, field check, the plain driver |
 | R10.1 to R10.6 | 1 to 9 | they are the checks above |
 

@@ -1,7 +1,7 @@
 """The local API, on loopback and the container's bridge address (5.1, 5.2, 5.4).
 
   PUT /v1/farm      farm's complete list of sessions; 204 (R5.1 to R5.3)
-  PUT /v1/key       this grange's key entry, signed by the super user; 204 (R5.29 to R5.31)
+  PUT /v1/key       a key entry for any grange, signed by the super user; 204 (R5.29 to R5.31)
   GET /v1/agents    the whole merged picture, long-polled (R5.5 to R5.9)
   GET /health       freshness plus the mesh summary (R5.14)
   GET /version      the baked git metadata (R5.15)
@@ -69,7 +69,7 @@ class LocalApp:
             "grange": self.store.grange_id, "address": core["address"], "group": self.store.cfg.group,
             "proto": PROTO,
             "incarnation": store["incarnation"], "rev": store["rev"], "counter": store["counter"],
-            "key": store["key"], HASH_FIELD: self.store.cfg.superuser_hash,
+            "key": store["key"], "key_entries": store["key_entries"], HASH_FIELD: self.store.cfg.superuser_hash,
             "cursor": store["cursor"], "uptime_s": store["uptime_s"],
             "image": image, "freshness": fresh, "farm": store["farm"],
             "local_api": {"long_polls": store["long_polls"]},
@@ -101,17 +101,19 @@ class LocalApp:
         cfg = self.store.cfg
         if not cfg.superuser_key:
             return 409, "this grange has no GRANGE_SUPERUSER_PUBLIC_KEY, so it takes no key entry"
-        if entry.grange != cfg.grange_id or entry.group != cfg.group:
-            return 409, (f"the entry is for another grange or group; this is {cfg.grange_id} "
-                         f"in {cfg.group!r}")
+        if entry.group != cfg.group:
+            return 409, f"the entry is for another group; this grange is in {cfg.group!r}"
         if not entry.verified_by(cfg.superuser_key):
             return 403, "the entry is not signed by this grange's super user"
         try:
             changed = self.store.set_key(entry)
         except OlderKey as e:                             # R4.14, the last check of R5.29
-            return 409, f"the entry has serial {e.serial}, and this grange has taken serial {e.taken}"
-        if changed:
+            return 409, (f"the entry has serial {e.serial}, and this grange remembers serial {e.taken} "
+                         f"for {e.grange}")
+        if changed and entry.grange == cfg.grange_id:
             self.store.log(f"key: a new key entry, serial {entry.key_serial}, content change, rev {self.store.rev}")
+        elif changed:
+            self.store.log(f"key: an entry for {entry.grange}, serial {entry.key_serial}, remembered")
         return 204, None
 
     def ping(self, query: str) -> tuple:

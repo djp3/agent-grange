@@ -26,6 +26,7 @@ MAX_FARM_BODY_BYTES = 1 << 20   # R5.1: PUT /v1/farm
 MAX_KEY_BODY_BYTES = 1 << 13    # R5.29: PUT /v1/key; an entry is about 5 KB
 MAX_GOSSIP_BYTES = 1 << 20      # R5.17: one gossip request or response
 MAX_BODIES_PER_MESSAGE = 200    # R5.17
+MAX_KEY_ENTRIES_PER_MESSAGE = 16  # R5.17: key entries beside the records
 MAX_DIGEST_ENTRIES = 1000       # R5.17
 MAX_RECORDS = 1000              # R5.17: records held, the own one included
 RESUME_GAP_SECONDS = 5.0        # R6.22

@@ -15,8 +15,10 @@ def record_json(**overrides):
 
 
 def message_json(sender, **fields):
-    """The top section of a gossip message from a grange with no super user key."""
-    return {"proto": 2, "group": "default", "superuser_public_key_hash": None, "from": sender, **fields}
+    """The top section of a gossip message from a grange with no super user
+    key, and no key entries beside its records."""
+    return {"proto": 2, "group": "default", "superuser_public_key_hash": None, "from": sender, "key_entries": [],
+            **fields}
 
 
 class JsonTest(unittest.TestCase):
@@ -178,6 +180,10 @@ class DigestAndMessageTest(unittest.TestCase):
         repair = parse_gossip(message_json("djp3", digest={}, records=[]))
         self.assertTrue(repair.is_repair)
         self.assertEqual(parse_gossip(repair.to_json()).to_json(), repair.to_json())
+        self.assertEqual(list(repair.to_json()), ["proto", "group", "superuser_public_key_hash", "from", "digest",
+                                                  "records", "key_entries"])
+        self.assertEqual(list(push.to_json()), ["proto", "group", "superuser_public_key_hash", "from", "records",
+                                                "key_entries"])
 
     def test_body_cap_is_413(self):
         with self.assertRaises(ValidationError) as cm:

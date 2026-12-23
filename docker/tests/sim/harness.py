@@ -104,6 +104,8 @@ class Node:
 
     def _on_event(self, ev) -> None:
         r = ev.record
+        if r is None:                             # a key entry being handed on (R6.23), not a body
+            return
         self.accepted.setdefault((r.grange, r.incarnation, r.rev), self.sim.now)
 
     def holds(self, gid: str, rev: int, incarnation: Optional[int] = None) -> bool:

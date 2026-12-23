@@ -12,6 +12,8 @@ Rules implemented here:
          choice of repair peer
   R6.11  own content changes and corrections pushed at once to all neighbours
   R6.12  new bodies forwarded once to all neighbours except the sender
+  R6.23  a newer key entry for another grange handed on once, the same way
+  R5.38  a message carries the entry remembered for the grange it goes to
   R6.13  one repair every REPAIR_SECONDS
   R6.16  leaving
   R6.19  address-to-id binding from the most recent successful exchange
@@ -31,7 +33,7 @@ from typing import Callable, NamedTuple, Optional
 
 from .config import ERROR_TEXT_MAX
 from .model import GossipMessage
-from .state import FORWARD, OlderKey
+from .state import ENTRY, FORWARD, OlderKey
 
 
 class Result(NamedTuple):
@@ -380,24 +382,30 @@ class Core:
             if followup and self._can_send() and not self.leaving:
                 self.push(addr, followup)
 
-    def push(self, addr: str, records: list) -> None:
-        for msg in self.store.push_messages(records):
+    def push(self, addr: str, records: list, entries=()) -> None:
+        """`entries` go beside the records. The grange at `addr`, when an id is
+        bound to it, also gets its own entry if R5.38 says so."""
+        for msg in self.store.push_messages(records, self.bound_id(addr), entries):
             self._send(addr, msg, "push")
 
     def repair(self, addr: str, kind: str = "repair", on_done=None) -> None:
-        self._send(addr, self.store.repair_request(), kind, on_done)
+        self._send(addr, self.store.repair_request(self.bound_id(addr)), kind, on_done)
 
     def on_store_events(self, events: list) -> None:
-        """R6.11 and R6.12: event-driven, no scheduler tick involved."""
+        """R6.11, R6.12, and R6.23: event-driven, no scheduler tick involved.
+        A body or a key entry goes to every neighbour but the one it came
+        from."""
         if not self._can_send() or self.leaving:
             return
         targets = {}
         for n in self.neighbours():
-            records = [ev.record for ev in events if not (ev.kind == FORWARD and ev.source == n)]
-            if records:
-                targets[n] = records
-        for n, records in targets.items():
-            self.push(n, records)
+            records = [ev.record for ev in events
+                       if ev.kind != ENTRY and not (ev.kind == FORWARD and ev.source == n)]
+            entries = [ev.entry for ev in events if ev.kind == ENTRY and ev.source != n]
+            if records or entries:
+                targets[n] = (records, entries)
+        for n, (records, entries) in targets.items():
+            self.push(n, records, entries)
 
     # ------------------------------------------------------------------- timers
 
@@ -410,6 +418,24 @@ class Core:
         addr = self.rng.choice(outside)
         self.repair(addr, kind="probe")
         return addr
+
+    def offer_pending(self) -> list:
+        """R6.23: once every DISCOVERY_SECONDS, a push to each live grange that
+        is still owed its key entry. The push has no records; R5.38 puts the
+        entry in it. It is what makes up for a hand-on that was lost: a grange
+        repairs with a neighbour only when it has no other live peer, so in a
+        quiet mesh nothing else would send it. Returns the addresses pushed
+        to."""
+        if not self._can_send():
+            return []
+        live = set(self.live())
+        owed = []
+        for gid in self.store.pending():
+            addr = self.find_address(gid)                 # the address the id is bound to, if any
+            if addr in live:
+                self.push(addr, [])
+                owed.append(addr)
+        return owed
 
     def repair_tick(self) -> Optional[str]:
         if not self._can_send():
@@ -432,6 +458,7 @@ class Core:
             self.next_discovery = self._next(self.next_discovery, self.cfg.discovery_s, now)
             self.refresh_discovery()
             self.probe()                              # every DISCOVERY_SECONDS
+            self.offer_pending()
         if now >= self.next_repair:
             self.next_repair = self._next(self.next_repair, self.cfg.repair_s, now)
             self.repair_tick()
@@ -489,8 +516,7 @@ class Core:
         if not self._can_send():
             return 0
         for n in nbrs:
-            for msg in self.store.push_messages([body]):
-                self._send(n, msg, "push")
+            self.push(n, [body])                  # the last message to a grange is a message to it (R5.38)
         return len(nbrs)
 
     def set_stale(self, stale: bool) -> None:
