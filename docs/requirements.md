@@ -448,17 +448,18 @@ The whole entry, with the super user key it verifies against, is in
   moves, and the lead agent is off this board until it signs with the new key.
   No entry is for a grange, so none has to be delivered to one. Every grange
   comes to remember every lead agent's entry, by that push and by repair
-  (R5.40). The same entry arriving again changes nothing, and two different
-  entries with one serial are equally current, which the super user avoids by
-  never using a serial twice for one lead agent. Only a verified entry is
-  remembered, so only the group's super user can raise the serial. At the
-  design size that is 100 entries of about 5 KB each, half a megabyte. A grange
-  that has just started remembers nothing and takes whichever entry reaches it
-  first (R9.17); repair then brings it the newest (R5.40). Example: Don signs a
-  second key for `alice-web` with serial 2 and puts it to his own grange.
-  Within the 5 seconds of R6.14 every grange has taken it, and from then on
-  each answers 409 to her first entry, serial 1, when it is put, and passes it
-  over when it comes by gossip.
+  (R5.40). An entry with the serial and the public key of the one remembered is
+  the same entry, whatever the bytes of its signature, and changes nothing. Two
+  entries with one serial and different keys are equally current, which the
+  super user avoids by never giving a second key a serial that a first has had
+  (R8.16). Only a verified entry is remembered, so only the group's super user
+  can raise the serial. At the design size that is 100 entries of about 5 KB
+  each, half a megabyte. A grange that has just started remembers nothing and
+  takes whichever entry reaches it first (R9.17); repair then brings it the
+  newest (R5.40). Example: Don signs a second key for `alice-web` with serial 2
+  and puts it to his own grange. Within the 5 seconds of R6.14 every grange has
+  taken it, and from then on each answers 409 to her first entry, serial 1,
+  when it is put, and passes it over when it comes by gossip.
 
 ### 4.5 Statement
 
@@ -2114,28 +2115,35 @@ lists is its concern (R5.4).
     the one in the file, which the tool learns from `/v1/mesh/gossip` (R5.36),
     the tool stops: that is the wrong file, or a new key, and a new key is said
     with `REPLACE=1`, and with nothing else. It leaves the entry file in the
-    same directory as `new-key` would.
+    same directory as `new-key` would, and writes over the one of that serial
+    when there is one: an entry is no secret.
   - The group. `GROUP=<name>` says which group the entry is for. It may be left
     out when the local grange carries one group.
-  - Signing and putting. The tool works out the serial: the one given as
-    `SERIAL=`, or one more than the highest it can find for that lead agent in
-    that group, looking at what the local grange remembers (`lead_agents` in
-    `/v1/mesh`) and at the entry files already under `OUT=`, or 1 when it finds
-    none. The files count because a grange forgets on a restart, and two
-    entries with one serial are what R4.14 warns against. So an entry made
-    again has a higher serial than the one before, and every grange takes it as
-    the newer. A lead agent names its key's serial in each statement (R4.17),
-    so after `reload-key` it signs with the new serial, which the refusal of
-    R5.1 tells it. The tool writes the signed text of R4.10, has `openssl` sign
-    it with the super user's private key, and checks the signature against that
-    group's super user key from `docker/.env` (`GRANGE_GROUPS`, or
-    `GRANGE_SUPERUSER_PUBLIC_KEY`; section 7), read as compose reads that file,
-    since compose is what gives the grange its settings. A private key that is
-    not that key's other half stops it there, with nothing put, no entry
-    written, and a key that `new-key` had just made removed. Otherwise it
-    writes the entry file, puts the entry to the local grange with `PUT
-    /v1/key`, and says what the grange answered and which serial the grange now
-    remembers for the lead agent.
+  - Signing and putting. The tool works out the serial. It is the one given as
+    `SERIAL=`. Otherwise the tool looks for the newest entry there is for that
+    lead agent in that group: in what the local grange remembers (`lead_agents`
+    in `/v1/mesh`, and the entry itself from `/v1/mesh/gossip`), and in the
+    entry files already under `OUT=`, which count because a grange forgets on a
+    restart. When that entry has the public key that is being signed, the
+    serial is that entry's own (Don, 2026-12-23). A lead agent names its key's
+    serial in each statement (R4.17), so an entry made again for a key that has
+    not changed must not move the serial, or every statement the lead agent
+    signs would be refused until it signed with the new one. When that entry
+    has another key, the key being signed is a new key, and the serial is one
+    more. When there is no entry, the serial is 1. So a new serial is for a new
+    key, and for nothing else. An entry with the serial and the key of one a
+    grange remembers changes nothing there, and a grange that has forgotten it
+    takes it (R4.14). Two entries with one serial and different keys are what
+    R4.14 warns against, and the tool never makes them. The tool writes the
+    signed text of R4.10, has `openssl` sign it with the super user's private
+    key, and checks the signature against that group's super user key from
+    `docker/.env` (`GRANGE_GROUPS`, or `GRANGE_SUPERUSER_PUBLIC_KEY`; section
+    7), read as compose reads that file, since compose is what gives the grange
+    its settings. A private key that is not that key's other half stops it
+    there, with nothing put, no entry written, and a key that `new-key` had
+    just made removed. Otherwise it writes the entry file, puts the entry to
+    the local grange with `PUT /v1/key`, and says what the grange answered and
+    which serial the grange now remembers for the lead agent.
   - The files and the secrets. The directory must be outside the repository's
     checkout, wherever a link in its path leads, and it is made readable by its
     owner alone. One run for an id works in it at a time, and a second is
@@ -2163,11 +2171,12 @@ lists is its concern (R5.4).
     again, and he runs `make reload-key ID=alice-web
     PRIVATE_KEY=~/Downloads/alice-web-private.pem
     SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is asked for the
-    passphrase of each key, once. The new entry has the same public key and
-    serial 2, his grange answers 204, and every grange takes it. The lead
-    agent's next statement, signed as before with key serial 1, is refused with
-    409, and the refusal names serial 2; it signs with that and is taken. Don
-    deletes the file he was sent.
+    passphrase of each key, once. The tool finds serial 1 in
+    `alice-web-entry-1.json` with the same public key, so the new entry has
+    serial 1 again. His grange answers 204, and every grange takes it. The lead
+    agent's statements, signed as before with key serial 1, are taken again,
+    and nothing on Alice's machine had to change. Don deletes the file he was
+    sent.
 - **R8.17** A program that signs a list and puts it.
   `tools/grange_statement.py`, run on a host with `openssl` 3.5 or later. It is
   given a group, a lead agent id, the serial and the file of that lead agent's
@@ -2524,27 +2533,30 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   is 3.5 or later, skipped elsewhere: `new-key` with keys made for the test,
   the entry verified by grange's own check (R4.12) and taken by an in-process
   grange; `reload-key` from that private key file giving an entry with the same
-  public key and the next serial; the serial given, the serial worked out from
-  what the grange remembers and from the entry files already there, whichever
-  is higher, and 1 when there is neither; a super user private key that does
-  not match the group's super user key in `.env` stopping either command with
-  nothing put, no entry written, and a key just made removed; `reload-key` with
-  a key other than the one the grange remembers stopped, and let through with
-  `REPLACE=1`; `GROUP` given, left out with one group carried, and refused when
-  the grange carries several and none is named; the group's super user key read
-  from `GRANGE_GROUPS`, and from `GRANGE_SUPERUSER_PUBLIC_KEY` when that is
-  empty; `new-key` refusing to write over a private key; an `OUT` inside the
-  checkout refused, and one that leads there by a link; a second run for an id
-  turned away while the first goes on; `REPLACE` passed on for 1 alone; `.env`
-  values with a comment after them, and in quotes, read as compose reads them;
-  the directory and the files written readable by their owner alone; and no
-  passphrase or private key in what the tool prints. CI's hosts have an older
-  `openssl`, so these run where the tool is used, on the super user's machine,
-  and `make test-host` runs them. The program of R8.17 is tested the same way:
-  a statement it signs verified by grange's own check (R4.17) and taken by an
-  in-process grange; the next statement serial worked out from what the grange
-  has taken, and from the clock when it has taken none; `expires_at` as far
-  ahead as it is told; and no passphrase or private key in what it prints.
+  public key and the same serial, which a grange that remembers the first takes
+  as no change and one that has forgotten it takes; `reload-key` with another
+  key and `REPLACE=1` giving the next serial; the serial given, the serial
+  worked out from what the grange remembers and from the entry files already
+  there, whichever is higher, and 1 when there is neither; a super user private
+  key that does not match the group's super user key in `.env` stopping either
+  command with nothing put, no entry written, and a key just made removed;
+  `reload-key` with a key other than the one the grange remembers stopped, and
+  let through with `REPLACE=1`; `GROUP` given, left out with one group carried,
+  and refused when the grange carries several and none is named; the group's
+  super user key read from `GRANGE_GROUPS`, and from
+  `GRANGE_SUPERUSER_PUBLIC_KEY` when that is empty; `new-key` refusing to write
+  over a private key; an `OUT` inside the checkout refused, and one that leads
+  there by a link; a second run for an id turned away while the first goes on;
+  `REPLACE` passed on for 1 alone; `.env` values with a comment after them, and
+  in quotes, read as compose reads them; the directory and the files written
+  readable by their owner alone; and no passphrase or private key in what the
+  tool prints. CI's hosts have an older `openssl`, so these run where the tool
+  is used, on the super user's machine, and `make test-host` runs them. The
+  program of R8.17 is tested the same way: a statement it signs verified by
+  grange's own check (R4.17) and taken by an in-process grange; the next
+  statement serial worked out from what the grange has taken, and from the
+  clock when it has taken none; `expires_at` as far ahead as it is told; and no
+  passphrase or private key in what it prints.
 
 ## 11. Decision log
 
@@ -2631,6 +2643,7 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 79 | a program that signs a list (2026-12-23) | `tools/grange_statement.py`, for the tests and for a lead agent that has nothing of its own (R8.17) | none, with the tests keeping a stand-in that signs in their own code and every lead agent writing its own |
 | 80 | a grange asked about a group it does not carry (Don, 2026-12-23) | answers 409 and names the groups it does carry; the sender does not ask that address about the group again until the grange is seen to have started again | 409 alone, with the address marked failed and tried again at every discovery refresh, so that two granges with different groups refuse each other every 30 seconds for good, and it shows in both counts and in the viewer as a fault |
 | 81 | two things known and left as they are (Don, 2026-12-23) | a grange that has just started takes an old statement that has not yet expired, for as long as the 72 hours of decision 71 allow; and every change of an agent's state is a new signed statement to every grange | a lower ceiling, or the serials kept across a restart, which grange has no disk for; the changes of a second or so bundled into one statement by whatever signs |
+| 82 | an entry made again for a key that has not changed (Don, 2026-12-23) | keeps its serial; a new serial is for a new key | the next serial every time, the first form of the tool, where a running lead agent's statements were refused until it signed with the new serial, since a statement names the serial of its key |
 
 ## 12. Open items
 
@@ -2651,9 +2664,6 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 - What program a lead agent is in the first rollout: farm with a key, or the
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
-- What `make reload-key` should do to a lead agent that is running. A new entry
-  has a new serial, and the lead agent then has to sign with it (R8.16).
-  Keeping the serial when the public key has not changed would spare it that.
 
 ## 13. Revision history
 
@@ -2921,4 +2931,5 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   Decisions 65 to 79 take the place of decisions 1, 14, 15, 18, 19, 26, 45, 47,
   50, 53, 55, 56, and 58 to 63. Decisions 80 and 81 came of reading the whole
   text through: a grange asked about a group it does not carry names the ones
-  it does (R5.11), and two concerns are left as they are.
+  it does (R5.11), two concerns are left as they are, and `make reload-key`
+  keeps the serial of a key that has not changed (R8.16, decision 82).
