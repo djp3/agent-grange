@@ -1607,17 +1607,17 @@ grange.
 1. Freshness check against the kill-switch tag, exactly as built. A stale or
    unverifiable image refuses to start.
 2. Read configuration (section 7). A missing or invalid `GRANGE_ID` refuses to
-   start. Compose also runs this check on its own, before the sidecar starts
-   (R8.1).
+   start, and so does a `GRANGE_GROUPS` that is not what R5.39 asks. Compose
+   also runs this check on its own, before the sidecar starts (R8.1).
 3. Wait for the sidecar to report a tailnet IPv4 address, up to 60 seconds,
    then refuse to start. Plain mode skips this step (R6.9).
 4. Bind the local API to loopback and the container's bridge address. Bind the
    gossip listener to the tailnet address. Never bind either to all interfaces.
-5. Run discovery once, then repair exchanges with up to `FANOUT` peers in
-   parallel, bounded to 5 seconds in total. Peers that do not answer are simply
-   not live yet. There is no separate first push: the follow-up push of these
-   repairs delivers this grange's first record (R5.10), and forward-once
-   spreads it (R6.12).
+5. Run discovery once, then, for each group this grange carries, repair
+   exchanges with up to `FANOUT` peers in parallel, bounded to 5 seconds in
+   total. Peers that do not answer are simply not live yet. There is no
+   separate first push: the list each of these repairs sends has this grange's
+   first entry in it (R5.10), and forward-once spreads it (R6.12).
 6. Serve. The picture fills in over the next repair ticks.
 - **R6.1** Steps 3 to 6 complete within 10 seconds of the sidecar being ready
   under normal conditions. The compose healthcheck's start period covers the
@@ -1626,45 +1626,40 @@ grange.
 ### 6.2 Heartbeat and liveness of this grange
 
 - **R6.2** Grange increases its own `counter` every `HEARTBEAT_SECONDS`
-  (default 10) regardless of whether farm has pushed. The heartbeat travels
-  only in digests, through repair exchanges. It is never pushed and never
+  (default 10) whatever its lead agents do. The heartbeat travels only in the
+  lists of granges that repair exchanges carry. It is never pushed and never
   forwarded.
-- **R6.3** `farm_stale` is owned by the origin. It is true when no farm push
-  has arrived within `FARM_STALE_SECONDS` (default 60), measured from the last
-  push, or from grange start if none has arrived yet. `farm_age_s` is `null`
-  until the first push. A flip is a content change: `rev` increases and the
-  record is pushed. The last known agents keep being published, so boards show
-  them flagged rather than removed. A dead farm is distinguishable from a
-  closed laptop.
 - **R6.22** Resume. The ticker records the monotonic time of each run. When a
   run finds a gap longer than 5 seconds, the process was paused or the machine
-  slept: grange increases its `counter` and runs one repair exchange at once
-  instead of waiting for the next tick. That repair's follow-up push carries
-  its own body with the new counter, which readmits it at the peer (R6.6) and
-  spreads by forward-once (R6.12). Without this, a grange that resumes while
-  peers still remember its version, which they do until `FORGET_SECONDS`
-  after expiring it (R6.6), would wait for the next heartbeat and the next
-  repair tick to be readmitted. Once they have forgotten it, the next repair
-  readmits it whatever its counter.
+  slept: grange increases its `counter` and runs one repair exchange at once in
+  each group it carries, instead of waiting for the next tick. The list that
+  repair sends has its own entry with the new counter, which readmits it at the
+  peer (R6.6) and spreads by forward-once (R6.12). Without this, a grange that
+  resumes while peers still remember its version, which they do until
+  `FORGET_SECONDS` after expiring it (R6.6), would wait for the next heartbeat
+  and the next repair tick to be readmitted. Once they have forgotten it, the
+  next repair readmits it whatever its counter. Statements do not wait on any
+  of this: each expires by the wall clock (R4.20), so those that expired while
+  the process was paused are dropped as soon as it runs again.
 
 ### 6.3 Liveness of peers
 
-- **R6.4** A peer whose seen age (time since its last liveness refresh, R4.5)
-  exceeds `EXPIRE_SECONDS` (default 60) is removed from the picture and the
-  cursor moves.
-- **R6.5** A body with `leaving: true` that is accepted under R4.5 removes the
-  peer immediately. A `leaving` body that R4.5 ignores, such as one from an
-  older incarnation, removes nothing.
-- **R6.6** Flapping guard: the `(incarnation, counter)` of a removed peer is
-  remembered for `FORGET_SECONDS` (default 600). A body for that peer is
-  readmitted only if its `(incarnation, counter)` is greater than the
-  remembered one, so a lagging neighbour cannot resurrect it. Digest entries
-  never readmit (R5.18). Because a body on the wire carries its sender's
-  current liveness (4.2), a grange that returns after expiry is readmitted by
-  whichever peer first receives any copy of its body with a later counter, not
-  only by direct contact.
+- **R6.4** A grange whose seen age, the time since a newer entry for it was
+  last taken (R4.5), exceeds `EXPIRE_SECONDS` (default 60) is removed from the
+  group's list of granges. No board changes for that: a board lists lead
+  agents, and a statement stands until it expires (R4.20), whichever granges
+  are up.
+- **R6.5** An entry that says `leaving` and is taken under R4.5 removes the
+  grange immediately. One that R4.5 ignores, such as one from an older
+  incarnation, removes nothing.
+- **R6.6** Flapping guard: the `(incarnation, counter)` of a removed grange is
+  remembered for `FORGET_SECONDS` (default 600). An entry for that grange is
+  taken again only if its `(incarnation, counter)` is greater than the
+  remembered one, so a lagging neighbour cannot resurrect it. A grange that
+  returns after expiry is readmitted by whichever peer first receives a copy of
+  its entry with a later counter, not only by direct contact.
 - **R6.7** A peer that restarts arrives with a greater incarnation and replaces
-  its old record under R4.5 without waiting for expiry.
+  its old entry under R4.5 without waiting for expiry.
 
 ### 6.4 Peer discovery and topology
 
@@ -1683,71 +1678,75 @@ grange.
   gossip port, which must equal what the other granges list. An incoming
   request is matched to the listed peer whose host resolves to its source
   address (R6.19). A mesh that carries real status never runs in plain mode.
-- **R6.10** Live set and neighbours. The live set is built from discovered
-  addresses. An address is live when either (a) it is bound (R6.19) to an id
-  whose record is unexpired, or (b) no unexpired record is held for it and the
-  daemon's online hint says it is online. Case (b) applies to every address
-  at all times, not only before the first record is held, so two groups that
-  expired each other still find each other. An address marked failed under
-  R6.20 is outside the live set in either case. Until discovery has answered,
-  the live set is empty. Probe: every `DISCOVERY_SECONDS`, and on every repair
-  tick while the live set is empty, grange makes one repair attempt to a
-  random discovered address outside the live set, whatever its hint and
-  failed mark say. Neighbours are drawn from the live set: the successor of
+- **R6.10** Live set and neighbours. A live set is built for each group a
+  grange carries, from the discovered addresses, which are the same for all of
+  them. An address is live in a group when either (a) it is bound (R6.19) to an
+  id whose entry in that group is unexpired, or (b) no unexpired entry is held
+  for it there and the daemon's online hint says it is online. Case (b) applies
+  to every address at all times, not only before the first entry is held, so
+  two halves of a mesh that expired each other still find each other, and a
+  discovered address is tried for each group until it says it does not carry
+  one (R5.39). An address marked failed for the group under R6.20 is outside
+  its live set in either case. Until discovery has answered, the live set is
+  empty. Probe: every `DISCOVERY_SECONDS`, and on every repair tick while the
+  live set is empty, grange makes one repair attempt, in each group, to a
+  random discovered address outside that group's live set, whatever its hint
+  and failed mark say. Neighbours are drawn from the live set: the successor of
   this grange's own address in sorted order, which keeps the ring connected,
   plus the `FANOUT - 1` (default 4) other live addresses with the lowest
   `hashlib.sha256` digest of this grange's id joined to the address, so the
-  choice is stable, differs per grange, and one peer joining or leaving
-  changes at most one neighbour. Sorted order means comparing addresses as
-  `host:port` strings, byte by byte; every grange uses this same order, which
-  is what makes the successor edges form one ring. Python's built-in `hash()`
-  is salted per process and must not be used. Neighbours are recomputed only
-  when the live set changes. The repair peer is drawn uniformly from the live
-  addresses that are not neighbours, or from the whole live set when every
-  live address is a neighbour.
-- **R6.19** Address and id. An address is bound to a grange id by the `from`
-  field of the most recent successful exchange with it, in either direction:
-  a request this grange sent there, or an accepted request whose source is
-  that address. A binding that changes is logged once. In tag mode the
-  sidecar hostname `grange-<id>` is a hint only; a disagreement is logged
-  once. Topology (sorting, successor) uses addresses; records and digests use
-  ids.
-- **R6.20** Timeouts and failed addresses. Connecting to a peer times out
-  after `CONNECT_TIMEOUT_SECONDS` (default 1) and a whole exchange after
-  `EXCHANGE_TIMEOUT_SECONDS` (default 3). Exchanges run on a worker pool of
-  `2 x FANOUT`. A gossip request, push or repair, that does not get a 2xx
-  answer has failed, whether it timed out, was refused, or was answered with
-  an error such as 403, 409, 413, or 503. A failed request marks the address
-  failed; the mark clears on a later successful request to it, on an accepted
-  request from it, or when the next discovery refresh reports it online. A
-  failed address is outside the live set (R6.10), so closed laptops do not
-  fill the pool or become neighbours.
+  choice is stable, differs per grange, and one peer joining or leaving changes
+  at most one neighbour. Sorted order means comparing addresses as `host:port`
+  strings, byte by byte; every grange uses this same order, which is what makes
+  the successor edges form one ring. Python's built-in `hash()` is salted per
+  process and must not be used. Neighbours are recomputed only when the live
+  set changes. The repair peer is drawn uniformly from the live addresses that
+  are not neighbours, or from the whole live set when every live address is a
+  neighbour.
+- **R6.19** Address and id. An address is bound to a grange id by
+  `sending_grange` in the most recent successful exchange with it, about any
+  group, in either direction: a request this grange sent there, or an accepted
+  request whose source is that address. A binding that changes is logged once.
+  In tag mode the sidecar hostname `grange-<id>` is a hint only; a disagreement
+  is logged once. Topology (sorting, successor) uses addresses; lists of
+  granges use ids.
+- **R6.20** Timeouts and failed addresses. Connecting to a peer times out after
+  `CONNECT_TIMEOUT_SECONDS` (default 1) and a whole exchange after
+  `EXCHANGE_TIMEOUT_SECONDS` (default 3). Exchanges run on a worker pool of `2
+  x FANOUT`. A gossip request, push or repair, that does not get a 2xx answer
+  has failed, whether it timed out, was refused, or was answered with an error
+  such as 403, 409, 413, or 503. A failed request marks the address failed; the
+  mark clears on a later successful request to it, on an accepted request from
+  it, or when the next discovery refresh reports it online. A failed address is
+  outside the live set (R6.10), so closed laptops do not fill the pool or
+  become neighbours. A mark is for the group the request was about: an address
+  that answers 409 for a group it does not carry is marked for that group and
+  stays live in the ones it shares (R5.39).
 
 **Examples.** A team of twelve, each with one grange. Tailnet addresses are
 `100.64.0.1` to `100.64.0.12`; Don is `100.64.0.5` and Alice `100.64.0.6`.
 Defaults apply: `FANOUT` 5, discovery every 30 seconds, repair every 3
 seconds, expiry at 60 seconds.
 
-1. **A new teammate joins.** Carol clones the repo, fills in `GRANGE_ID`,
-   the pre-auth key, and the headscale address, and runs `make up`. Her
-   sidecar registers with headscale under `tag:grange` as `grange-carol` and
-   gets `100.64.0.13`. Within 30 seconds every other grange's discovery
-   refresh lists a new tagged device, online. Nobody edits anything. Her
-   address has no record yet, so the online hint alone makes it live
-   everywhere (case b). Her own grange discovers the twelve at startup,
-   repairs with five of them in parallel, and has the full board within a
-   few seconds. Neighbours recompute: Carol becomes the successor of
-   `100.64.0.12`, and on any grange whose ranking puts her in its top four
-   she displaces exactly one existing neighbour; the rest keep theirs. The
-   team is now thirteen.
+1. **A new teammate joins.** Carol clones the repo, fills in `GRANGE_ID`, the
+   pre-auth key, and the headscale address, and runs `make up`. Her sidecar
+   registers with headscale under `tag:grange` as `grange-carol` and gets
+   `100.64.0.13`. Within 30 seconds every other grange's discovery refresh
+   lists a new tagged device, online. Nobody edits anything. Her address has no
+   entry yet, so the online hint alone makes it live everywhere (case b). Her
+   own grange discovers the twelve at startup, repairs with five of them in
+   parallel, and has the full board within a few seconds. Neighbours recompute:
+   Carol becomes the successor of `100.64.0.12`, and on any grange whose
+   ranking puts her in its top four she displaces exactly one existing
+   neighbour; the rest keep theirs. The team is now thirteen.
 
-2. **Binding an address to a name.** Don's grange first talks to
-   `100.64.0.13` in a repair; the reply says `from: carol`, so that address
-   is Carol for topology and `carol` is the key for her record. The latest
-   successful exchange with an address always decides, in either direction.
-   The sidecar hostname `grange-carol` agrees. If Bob had set `GRANGE_ID=bob`
-   but renamed his sidecar `grange-robert`, grange would log the disagreement
-   once and go by `bob`, which is what his records say.
+2. **Binding an address to a name.** Don's grange first talks to `100.64.0.13`
+   in a repair; the answer says `sending_grange: carol`, so that address is
+   Carol for topology and `carol` is the id of her entry. The latest successful
+   exchange with an address always decides, in either direction. The sidecar
+   hostname `grange-carol` agrees. If Bob had set `GRANGE_ID=bob` but renamed
+   his sidecar `grange-robert`, grange would log the disagreement once and go
+   by `bob`, which is what his messages say.
 
 3. **How Don's neighbours are chosen.** Sorted by address, Don's successor is
    Alice at `100.64.0.6`; she is always a neighbour while she is live, and
@@ -1767,46 +1766,48 @@ seconds, expiry at 60 seconds.
    pushes already reach the five neighbours, so repairs are how his
    heartbeats, and anything a push missed, reach the rest of the team.
 
-5. **A laptop closes.** At 17:30 Frank shuts his lid. Don's next push to
-   him waits one second for a connection, gives up, and marks the address
-   failed; it drops out of Don's live set, his neighbours recompute without
-   it, and repairs stop choosing it. Headscale still reports Frank online for
-   a few minutes, so at Don's next discovery refresh the mark clears, Frank
-   re-enters the live set, the next attempt fails again, and he is marked
-   again: at most one wasted second per 30 seconds. After 60 seconds without
-   a heartbeat Frank's record expires and boards drop him. Once headscale
-   notices his sidecar is gone, the hint turns offline and his address leaves
-   the live set until he returns. The probe still tries one outside address
-   every 30 seconds, so a hint that is simply wrong cannot hide a reachable
-   peer for good.
+5. **A laptop closes.** At 17:30 Frank shuts his lid. Don's next push to him
+   waits one second for a connection, gives up, and marks the address failed;
+   it drops out of Don's live set, his neighbours recompute without it, and
+   repairs stop choosing it. Headscale still reports Frank online for a few
+   minutes, so at Don's next discovery refresh the mark clears, Frank re-enters
+   the live set, the next attempt fails again, and he is marked again: at most
+   one wasted second per 30 seconds. After 60 seconds without a heartbeat
+   Frank's entry expires and the granges drop him from their lists. His lead
+   agent's agents leave the boards when its statement expires (R4.20). Once
+   headscale notices his sidecar is gone, the hint turns offline and his
+   address leaves the live set until he returns. The probe still tries one
+   outside address every 30 seconds, so a hint that is simply wrong cannot hide
+   a reachable peer for good.
 
 6. **The team splits in two.** Frank's laptop is still closed, so twelve
    granges are running. A relay outage leaves the six in the office able to
-   reach each other but not the six at home, and the reverse, while both
-   halves can still reach headscale. After 60 seconds each half has
-   expired the other; every board shows six granges. The hints still say the
-   far half is online, so far addresses stay in each live set, fail, get
-   marked, and re-enter at each refresh. When the path heals, the next
-   attempt to a far address simply works: one repair response brings all six
-   missing bodies, and forward-once pushes carry them around the half within
-   a second or two. Both halves have the full picture within 30 plus 15
-   seconds at worst. If one half had also lost headscale, so its hints went
-   stale and offline, the probe to a random outside address would find the
-   far half instead.
+   reach each other but not the six at home, and the reverse, while both halves
+   can still reach headscale. After 60 seconds each half has expired the other;
+   every list shows six granges, and each half's boards keep the other half's
+   lead agents until their statements expire. The hints still say the far half
+   is online, so far addresses stay in each live set, fail, get marked, and
+   re-enter at each refresh. When the path heals, the next attempt to a far
+   address simply works: one repair's answer lists all six missing granges and
+   brings the statements that side lacks, and forward-once pushes carry them
+   around the half within a second or two. Both halves have the full picture
+   within 30 plus 15 seconds at worst. If one half had also lost headscale, so
+   its hints went stale and offline, the probe to a random outside address
+   would find the far half instead.
 
-7. **Cut off, then back.** Don's grange keeps running but his network drops
-   for ten minutes. Every attempt fails and marks its address, and after 60
-   seconds everyone on his board expires. Each discovery refresh clears the
-   marks on addresses still hinted online, so there is usually something left
-   in the live set to try; if the live set does empty, the probe takes over
-   and tries a random discovered address on every repair tick. Either way one
-   attempt goes out every 3 seconds. The first one to reach a running peer
-   after the network returns succeeds, the response carries the bodies of the
-   eleven others still running, and his board refills within a few seconds.
-   The lid-closed case is different and is step 8 of the example in 4.3:
-   nothing runs while the machine sleeps, so on wake the addresses are
-   unmarked and still hinted online, and the first repair brings the board
-   up to date at once.
+7. **Cut off, then back.** Don's grange keeps running but his network drops for
+   ten minutes. Every attempt fails and marks its address, and after 60 seconds
+   everyone in his list expires. Each discovery refresh clears the marks on
+   addresses still hinted online, so there is usually something left in the
+   live set to try; if the live set does empty, the probe takes over and tries
+   a random discovered address on every repair tick. Either way one attempt
+   goes out every 3 seconds. The first one to reach a running peer after the
+   network returns succeeds, the answer lists the eleven others still running
+   and brings the statements he lacks, and his list and his board refill within
+   a few seconds. The lid-closed case is different and is step 8 of the example
+   in 4.3: nothing runs while the machine sleeps, so on wake the addresses are
+   unmarked and still hinted online, and the first repair brings the list and
+   the board up to date at once.
 
 8. **A device that is not a grange.** A teammate's second laptop is joined to
    the same headscale without `tag:grange`. No grange ever discovers it: it
@@ -1817,68 +1818,77 @@ seconds, expiry at 60 seconds.
 
 9. **Local testing without a tailnet.** In the plain-network harness there is
    no sidecar and no hint. `GRANGE_PEERS` lists the other containers'
-   `host:port`, and every listed address counts as online. The same rules
-   then apply: a killed container's address fails and is marked, re-enters
-   at the next refresh, fails again, and its record expires after 60 seconds.
+   `host:port`, and every listed address counts as online. The same rules then
+   apply: a killed container's address fails and is marked, re-enters at the
+   next refresh, fails again, and its entry expires after 60 seconds.
 
 ### 6.5 Propagation
 
-- **R6.11** On a content change to its own record, grange pushes the body to
-  all neighbours within one second, driven by the event, not by a scheduler
-  tick. An incarnation correction (R4.8) is pushed the same way.
-- **R6.12** On accepting a body with a new `(incarnation, rev)` from any
-  source, grange pushes it once to all neighbours except the one it came from,
-  again event-driven. Bodies it already held are not forwarded. Digests are
-  never forwarded.
-- **R6.23** On taking an entry for another grange that is newer than the one it
-  remembered, or the first it remembers for that id, whether it was put to it
-  (R5.30) or came beside the records (R5.37), grange pushes it once to all
-  neighbours except the one it came from, in `key_entries` with no records,
-  again event-driven. An entry it already remembered is not handed on, unless
-  it is put again while its grange's record does not show it (R5.30). A hand-on
-  can be lost, and a grange repairs with a neighbour only when it has no other
-  live peer (R6.10), so in a quiet mesh nothing else would send it again. At
-  every discovery refresh (R6.8) a grange therefore pushes its entry, with no
-  records, to each grange that is still owed one under R5.38, when an address
-  is bound to that grange's id and is in the live set. So an entry put to any
-  grange reaches the grange it is for in the hops a body takes (R6.14), and
-  that grange's record then carries it to every board.
-- **R6.13** Every `REPAIR_SECONDS` (default 3) grange runs one repair exchange
-  with one random live peer (R5.10). This is how heartbeats and `farm_age_s`
-  spread.
-- **R6.14** Target: a state change on one laptop is visible on every teammate's
-  board within 5 seconds at 100 granges. With a successor plus four
+- **R6.11** When a grange sets `leaving` (R6.16) or corrects its incarnation
+  (R4.8), it pushes its own entry to all neighbours, in every group it carries,
+  within one second, driven by the event, not by a scheduler tick.
+- **R6.12** On taking an entry in `granges` that makes a grange known, brings a
+  later incarnation, brings back one that was removed (R6.6), or says it is
+  leaving, from any source, grange pushes it once to all neighbours except the
+  one it came from, again event-driven. An entry it takes for a later counter
+  alone is a heartbeat, and is not pushed on.
+- **R6.23** On taking a key entry with a higher serial than the one remembered,
+  or the first for a lead agent (R4.14), or a statement that is a change
+  (R5.3), whether it was put to this grange or came by gossip, grange pushes it
+  once to all neighbours except the one it came from, again event-driven and
+  within one second. A refresh is not pushed: it spreads by repair (R5.40). A
+  key entry that is put again is pushed again (R5.30). So a key entry, and a
+  change in a lead agent's agents, cross the mesh in the hops of R6.14, and a
+  refresh within a few repair ticks.
+- **R6.13** Every `REPAIR_SECONDS` (default 3), for each group it carries,
+  grange runs one repair exchange with one random live peer of that group
+  (R5.10). This is how heartbeats and refreshed statements spread.
+- **R6.14** Target: a change in a lead agent's agents is on every board of its
+  group within 5 seconds at 100 granges. With a successor plus four
   pseudo-random neighbours and forward-once, a change crosses the mesh in about
   three to four hops; the repair exchange covers anything missed within a few
   ticks. The simulation in R10.5 verifies this against a per-hop latency
   parameter.
 - **R6.15** Traffic budget: under 10 KB per second per grange, sent plus
-  received, averaged over a minute, with 100 granges of 10 agents each and no
-  content changes. Model: a 100-entry digest is about 5 KB, a grange initiates
-  one repair every 3 seconds and is the target of about one more, so about
-  6 KB per second idle. Verified by the simulation in R10.5; measured on real
-  laptops in rollout, not in the five-grange harness.
+  received, averaged over a minute, in a group of 100 granges and 100 lead
+  agents of 10 agents each, with no change in any list. Model: a grange starts
+  one repair every 3 seconds and is the target of about one more, and each
+  carries the list of granges and the digest of lead agents both ways. The list
+  is about 3.9 KB, which makes 5.2 KB per second, and the digest about 1.8 KB,
+  which makes 2.4. Each time a lead agent signs again, every grange receives
+  the statement once and sends it about once, 4214 bytes each with ten agents:
+  with every lead agent signing again every 300 seconds that is 2.8 KB per
+  second. The three together are about 10.4, a little over the budget, and with
+  every lead agent signing every 100 seconds they would be about 16. So in a
+  group of that size statements are given longer to stand, and a lead agent
+  that stops without a word stays on the boards for that long (R4.20). The
+  arithmetic is not yet a measurement: the simulation in R10.5 is what verifies
+  the budget, and section 12 has the question of what gives way if it is not
+  met. Six lead agents signing every 100 seconds cost a grange about 0.5 KB per
+  second. A grange that carries several groups pays all of this for each.
+  Measured on real laptops in rollout, not in the five-grange harness.
 
 ### 6.6 Shutdown and restart
 
-- **R6.16** On SIGTERM grange sends a `leaving` body to all neighbours, waits
-  at most 2 seconds for the pushes, and exits.
+- **R6.16** On SIGTERM grange sets `leaving`, pushes its entry to all
+  neighbours in every group it carries (R6.11), waits at most 2 seconds for the
+  pushes, and exits.
 - **R6.17** On start, a new incarnation is chosen. Nothing is read from disk.
 
 ### 6.7 Stale image
 
-- **R6.18** When the freshness poll finds the tag has moved, every route returns
-  503 including gossip, the scheduler stops sending, the Docker healthcheck
-  fails, and the operator fixes it with `make update`. The team-wide
-  consequence, that boards go blank until each teammate updates, is accepted
-  because it guarantees one protocol version across the mesh.
+- **R6.18** When the freshness poll finds the tag has moved, every route
+  returns 503 including gossip, the scheduler stops sending, the Docker
+  healthcheck fails, and the operator fixes it with `make update`. The
+  team-wide consequence, that boards go blank until each teammate updates, is
+  accepted because it guarantees one protocol version across the mesh.
 
 ### 6.8 Protocol work in progress
 
-- **R6.21** A build whose protocol or record schema differs from the tagged
-  release runs with a private `GRANGE_GROUP`, so it neither disturbs nor is
-  disturbed by the team mesh. Mismatches are counted in `/health` either way,
-  so a split mesh is visible.
+- **R6.21** A build whose protocol or schema differs from the tagged release
+  runs with a group of its own in `GRANGE_GROUPS` and no other, so it neither
+  disturbs nor is disturbed by the team mesh (R5.39). Mismatches are counted in
+  `/health` either way, so a split mesh is visible.
 
 ## 7. Configuration
 
