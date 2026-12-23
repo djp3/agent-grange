@@ -2500,14 +2500,16 @@ A grange still has a record. It no longer holds agents or a key.
 ```
 
 - **R14.3** The record. Its one content field is `leaving`, and `rev` versions
-  that. A digest entry is `[incarnation, counter, rev]`. Everything sections
-  4.2 and 6.2 to 6.6 say of incarnations, counters, liveness, expiry, and the
-  forgetting of a removed peer stays as it is, and so does discovery (6.4). The
-  record above is 112 bytes as compact JSON. A record is not signed, because a
-  grange signs nothing (R14.1). A device with the tag can therefore still send
-  a false one, as it can today. A false record cannot add, change, or remove an
-  agent on any board, since no record holds an agent. What it can do to how
-  fast statements spread is for the simulation to measure (R10.5).
+  that. A digest entry for a grange is `[incarnation, counter, rev]`, and the
+  digest that holds them is `grange_digest` in a gossip message (14.6).
+  Everything sections 4.2 and 6.2 to 6.6 say of incarnations, counters,
+  liveness, expiry, and the forgetting of a removed peer stays as it is, and so
+  does discovery (6.4). The record above is 112 bytes as compact JSON. A record
+  is not signed, because a grange signs nothing (R14.1). A device with the tag
+  can therefore still send a false one, as it can today. A false record cannot
+  add, change, or remove an agent on any board, since no record holds an agent.
+  What it can do to how fast statements spread is for the simulation to measure
+  (R10.5).
 
 ### 14.3 Key entry
 
@@ -2729,7 +2731,7 @@ request:
   "group": "default",
   "superuser_public_key_hash": "sha256:2b7baa145265e7f17db26f0b7dc04dcb44060b9d260b3980f20358c77426efb5",
   "sending_grange": "alice",
-  "digest": {
+  "grange_digest": {
     "alice": [1763323200123, 418, 1],
     "djp3":  [1763300000000,  77, 1]
   },
@@ -2772,7 +2774,7 @@ It is not signed and proves nothing: it serves to bind an address to a grange
 id (R6.19), as `from` does now. `group` is the mesh's name, and it stays at the
 top of the message, where the granges that exchange it are held to it (R5.11).
 
-- **R14.13** Repair. A repair request carries, beside `digest`, a
+- **R14.13** Repair. A repair request carries, beside `grange_digest`, a
   `lead_agent_digest`: for each lead agent the sender remembers an entry for,
   `[key_serial, statement_serial]`. `key_serial` is that of the entry it
   remembers. `statement_serial` is that of the newest statement under that key
@@ -2979,7 +2981,10 @@ UTC on 2026-12-23.
 - 5.2. The board lists lead agents (R14.17), in place of R5.5, R5.6, and R5.9.
 - 5.3. `proto` becomes 3. The message gains `lead_agent_digest` and
   `lead_agent_statements`, and R5.10 and R5.17 change with it (R14.13 to
-  R14.16). `from` becomes `sending_grange`, there and in R5.28 and R6.19.
+  R14.16). `from` becomes `sending_grange`, there and in R5.28 and R6.19, and
+  `digest` becomes `grange_digest`, there and in the answer of
+  `/v1/mesh/gossip` (R5.36), so that each of the two digests says what it is
+  of.
 - 5.5. `/v1/mesh` and `/v1/mesh/gossip` show lead agents and statements where
   they showed a grange's agents and key (R5.33, R5.36).
 - 5.6. R5.29 stands. R5.30, R5.31, R5.35, R5.37, and R5.38, which bring an
@@ -3032,11 +3037,12 @@ option of each is what this draft assumes.
    today's unsigned records, which is two paths to keep right and leaves a mesh
    one missing line away from no protection.
 4. **Names.** Settled by Don on 2026-12-23: `sending_grange` in place of
-   `from`; `lead_agent` for what a key names, where the first draft said
-   `team`; and `expires_at`. He wrote `lead-agent`; it has an underscore here
-   because every other field has. Still proposals: `statement_serial`,
-   `expires_in_s` on the board, `lead_agent_digest`, `lead_agent_statements`,
-   `lead_agents`, `PUT /v1/statement`, and `rejected.statement`.
+   `from`; `grange_digest` in place of `digest`; `lead_agent` for what a key
+   names, where the first draft said `team`; and `expires_at`. He wrote
+   `lead-agent`; it has an underscore here because every other field has. Still
+   proposals: `statement_serial`, `expires_in_s` on the board,
+   `lead_agent_digest`, `lead_agent_statements`, `lead_agents`, `PUT
+   /v1/statement`, and `rejected.statement`.
 5. **`owner`.** *Draft:* as now, each agent carries its `owner` and a lead
    agent writes what it likes there, so one lead agent can list an agent under
    another person's name; a board shows which lead agent said so. *Or:* a lead
