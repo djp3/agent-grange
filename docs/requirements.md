@@ -910,10 +910,19 @@ its own messages (R5.39).
     that one group, so a `.env` written for 1.1.0 goes on working.
   - A group's name follows the rule for `GRANGE_ID` (section 7; Don,
     2026-12-23), so that it needs no care where it is shown (R9.16).
-  - A grange that gets a message about a group it does not carry answers 409,
-    as R5.11 says, and the sender marks that address failed for that group
-    alone (R6.20). That is how a grange learns which of its groups a discovered
-    peer carries: it tries the peer for each, and what comes back says.
+  - A grange that gets a message about a group it does not carry answers 409
+    and names the groups it does carry (R5.11; Don, 2026-12-23). The sender
+    then knows, for each of its own groups, whether that address carries it. It
+    sends the address nothing more about a group it does not carry: the address
+    is outside that group's live set, and is not probed for it (R6.10). So two
+    granges that carry different groups refuse each other once, and not at
+    every refresh. A grange forgets what it knows of an address when the
+    address is bound to another id (R6.19) and when it sees a later incarnation
+    of that grange in any group, either of which can mean a grange started
+    again with other groups; and it takes an address to carry a group once a
+    message about that group has come from it. Until it has heard from a
+    discovered address at all, it takes the address to carry each of its
+    groups.
   - Each group has its own super user (Don, 2026-12-23).
     `group_superuser_public_key_hash` is what `superuser_public_key_hash` was
     at the top of a message, moved into the group object and named for it
@@ -981,7 +990,10 @@ its own messages (R5.39).
   checked, so sending old ones costs a grange nothing.
 - **R5.11** A message with another `proto` is refused with 409, logged once per
   peer, and counted in `/health` as `rejected.proto`. So is a message about a
-  group this grange does not carry, counted as `rejected.group` (R5.39).
+  group this grange does not carry, counted as `rejected.group`. That refusal
+  names the groups this grange does carry, as `groups`, a list of their names
+  beside its `error` text (Don, 2026-12-23), so that the sender need not ask
+  again (R5.39).
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
   answers only connections whose source is a tailnet address. Any other source
   is refused with 403.
@@ -1127,7 +1139,7 @@ none of them.
   "peers": [
     {
       "address": "100.64.0.6:7789", "id": "alice", "hostname": "grange-alice",
-      "hint": true, "failed": false, "role": "successor",
+      "hint": true, "failed": false, "carries": true, "role": "successor",
       "last_ok_age_s": 0.8, "last_status": 204,
       "fails": 0, "last_fail_age_s": null, "last_fail_status": null, "last_error": "",
       "sent": {"push": 96, "repair": 1, "probe": 0}, "recv": {"push": 88, "repair": 204},
@@ -1178,11 +1190,14 @@ none of them.
   walks. `id` is the grange id bound to the address under R6.19, and null until
   an exchange has bound one. `hostname` is the sidecar hostname the daemon
   lists for the address, empty in plain mode. `hint` is the online hint of the
-  last discovery refresh and `failed` the mark of R6.20. `role` is the
-  address's place in this group under R6.10 at this moment: `successor`, the
-  first neighbour; `neighbour`, one of the other `FANOUT` minus 1; `pool`, live
-  but not a neighbour, so a candidate for the periodic repair; `outside`, not
-  in the live set, so only the probe tries it. `entry` is what this grange
+  last discovery refresh and `failed` the mark of R6.20. `carries` says whether
+  the address carries this group: true once an exchange about the group with it
+  has succeeded, false when it has said it does not (R5.39), and null until
+  either. `role` is the address's place in this group under R6.10 at this
+  moment: `successor`, the first neighbour; `neighbour`, one of the other
+  `FANOUT` minus 1; `pool`, live but not a neighbour, so a candidate for the
+  periodic repair; `outside`, not in the live set, so only the probe tries it,
+  and not even the probe when `carries` is false. `entry` is what this grange
   holds for `id` in this group's `granges` (R5.23), and null when `id` is null
   or no unexpired entry is held for it.
 - **R5.22** The exchange ledger. For each discovered address grange keeps,
@@ -1683,24 +1698,25 @@ grange.
   for it there and the daemon's online hint says it is online. Case (b) applies
   to every address at all times, not only before the first entry is held, so
   two halves of a mesh that expired each other still find each other, and a
-  discovered address is tried for each group until it says it does not carry
-  one (R5.39). An address marked failed for the group under R6.20 is outside
-  its live set in either case. Until discovery has answered, the live set is
-  empty. Probe: every `DISCOVERY_SECONDS`, and on every repair tick while the
-  live set is empty, grange makes one repair attempt, in each group, to a
-  random discovered address outside that group's live set, whatever its hint
-  and failed mark say. Neighbours are drawn from the live set: the successor of
-  this grange's own address in sorted order, which keeps the ring connected,
-  plus the `FANOUT - 1` (default 4) other live addresses with the lowest
-  `hashlib.sha256` digest of this grange's id joined to the address, so the
-  choice is stable, differs per grange, and one peer joining or leaving changes
-  at most one neighbour. Sorted order means comparing addresses as `host:port`
-  strings, byte by byte; every grange uses this same order, which is what makes
-  the successor edges form one ring. Python's built-in `hash()` is salted per
-  process and must not be used. Neighbours are recomputed only when the live
-  set changes. The repair peer is drawn uniformly from the live addresses that
-  are not neighbours, or from the whole live set when every live address is a
-  neighbour.
+  discovered address is tried for each group until it says which groups it
+  carries. An address known not to carry a group is outside that group's live
+  set whatever its hint, and the probe does not try it for that group (R5.39).
+  An address marked failed for the group under R6.20 is outside its live set in
+  either case. Until discovery has answered, the live set is empty. Probe:
+  every `DISCOVERY_SECONDS`, and on every repair tick while the live set is
+  empty, grange makes one repair attempt, in each group, to a random discovered
+  address outside that group's live set, whatever its hint and failed mark say.
+  Neighbours are drawn from the live set: the successor of this grange's own
+  address in sorted order, which keeps the ring connected, plus the `FANOUT -
+  1` (default 4) other live addresses with the lowest `hashlib.sha256` digest
+  of this grange's id joined to the address, so the choice is stable, differs
+  per grange, and one peer joining or leaving changes at most one neighbour.
+  Sorted order means comparing addresses as `host:port` strings, byte by byte;
+  every grange uses this same order, which is what makes the successor edges
+  form one ring. Python's built-in `hash()` is salted per process and must not
+  be used. Neighbours are recomputed only when the live set changes. The repair
+  peer is drawn uniformly from the live addresses that are not neighbours, or
+  from the whole live set when every live address is a neighbour.
 - **R6.19** Address and id. An address is bound to a grange id by
   `sending_grange` in the most recent successful exchange with it, about any
   group, in either direction: a request this grange sent there, or an accepted
@@ -1717,9 +1733,10 @@ grange.
   mark clears on a later successful request to it, on an accepted request from
   it, or when the next discovery refresh reports it online. A failed address is
   outside the live set (R6.10), so closed laptops do not fill the pool or
-  become neighbours. A mark is for the group the request was about: an address
-  that answers 409 for a group it does not carry is marked for that group and
-  stays live in the ones it shares (R5.39).
+  become neighbours. A mark is for the group the request was about. An address
+  that answers 409 because it does not carry the group is not marked failed,
+  since no refresh should bring it back: it is known not to carry the group,
+  for as long as R5.39 says, and it stays live in the groups the two share.
 
 **Examples.** A team of twelve, each with one grange. Tailnet addresses are
 `100.64.0.1` to `100.64.0.12`; Don is `100.64.0.5` and Alice `100.64.0.6`.
@@ -2318,10 +2335,11 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 - **R9.12** A lead agent decides which sessions leave a machine before it
   signs; grange passes on what it is given and nothing else (R5.4).
 - **R9.13** Every grange that carries a group holds that group's whole status.
-  A grange learns nothing of a group it does not carry, but only because the
-  other granges do not send it: the tailnet lets every device with the tag
-  reach every other. A group that others must not see needs its own tag and ACL
-  rule as well as its own name; v1 does not provide that.
+  A grange learns nothing of a group it does not carry but its name, which a
+  grange that carries it gives when it refuses (R5.11), and it learns no more
+  only because the other granges do not send it: the tailnet lets every device
+  with the tag reach every other. A group that others must not see needs its
+  own tag and ACL rule as well as its own name; v1 does not provide that.
 
 ## 10. Testing
 
@@ -2360,13 +2378,14 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   entry that checks it, a statement whose entry has not come passed over, and a
   forged statement refusing the whole message (R5.40, R5.41); two groups
   carried by one grange keeping their granges, key entries, statements, and
-  failed marks apart, and an address that carries one of them marked for the
-  other alone (R5.39, R6.10, R6.20); `GRANGE_GROUPS` stopping the start in each
-  way it can be wrong, and `GRANGE_GROUP` with `GRANGE_SUPERUSER_PUBLIC_KEY`
-  read when it is empty (R5.39, section 7); repair request and answer
-  construction (R5.10); live set, failed marks, and neighbour selection (R6.10,
-  R6.20); the resume gap (R6.22); and a replay of the examples of 4.3, 4.6, and
-  5.6.
+  failed marks apart, and an address that carries one of them refusing the
+  other once, with the groups it carries, and not being asked again until it is
+  seen to have started again (R5.11, R5.39, R6.10, R6.20); `GRANGE_GROUPS`
+  stopping the start in each way it can be wrong, and `GRANGE_GROUP` with
+  `GRANGE_SUPERUSER_PUBLIC_KEY` read when it is empty (R5.39, section 7);
+  repair request and answer construction (R5.10); live set, failed marks, and
+  neighbour selection (R6.10, R6.20); the resume gap (R6.22); and a replay of
+  the examples of 4.3, 4.6, and 5.6.
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
   on an ordinary Docker network with `GRANGE_PEERS`, lead agents played by the
   program of R8.17 with keys made for the run, and the mock GitHub server from
@@ -2610,6 +2629,8 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 77 | the change-over (Don, 2026-12-23) | none planned: one release, 1.2.0, with `proto` 3, and everything breaks while it is rolled out | a mesh with no super user key keeping the unsigned records of 1.1.0, which is two paths to keep right |
 | 78 | the views, with groups (2026-12-23) | `/v1/mesh` and `/v1/mesh/gossip` are each about one group, named by `group=`, and the second is asked by lead agent | one answer holding every group, which changes the shape of every field grange-viz reads; asking by grange, decision 56, when a grange's own entry is now three values |
 | 79 | a program that signs a list (2026-12-23) | `tools/grange_statement.py`, for the tests and for a lead agent that has nothing of its own (R8.17) | none, with the tests keeping a stand-in that signs in their own code and every lead agent writing its own |
+| 80 | a grange asked about a group it does not carry (Don, 2026-12-23) | answers 409 and names the groups it does carry; the sender does not ask that address about the group again until the grange is seen to have started again | 409 alone, with the address marked failed and tried again at every discovery refresh, so that two granges with different groups refuse each other every 30 seconds for good, and it shows in both counts and in the viewer as a fault |
+| 81 | two things known and left as they are (Don, 2026-12-23) | a grange that has just started takes an old statement that has not yet expired, for as long as the 72 hours of decision 71 allow; and every change of an agent's state is a new signed statement to every grange | a lower ceiling, or the serials kept across a restart, which grange has no disk for; the changes of a second or so bundled into one statement by whatever signs |
 
 ## 12. Open items
 
@@ -2898,4 +2919,6 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   R10.8. Gone: R4.6, R4.13, R5.18, R5.32, R5.35, R5.37, R5.38, and R6.3. The
   examples of 4.3, 5.5, 5.6, and 6.4 are written again, and 4.6 is new.
   Decisions 65 to 79 take the place of decisions 1, 14, 15, 18, 19, 26, 45, 47,
-  50, 53, 55, 56, and 58 to 63.
+  50, 53, 55, 56, and 58 to 63. Decisions 80 and 81 came of reading the whole
+  text through: a grange asked about a group it does not carry names the ones
+  it does (R5.11), and two concerns are left as they are.
