@@ -2549,9 +2549,9 @@ in one list, and the entry holds no agents and no key.
     "group": "default",
     "lead_agent": "alice-web",
     "key_serial": 1,
-    "public_key": "ml-dsa-44:t0twSYRVRY/DI0u35E/RFYDX…"
+    "public_key": "ml-dsa-44:9kM4bjxrOTVlPRR06dLijtYQ…"
   },
-  "sig": "g6863zJMn1Wikb75R/fF9cKe…"
+  "sig": "/wWyyiyQQs8JO1lD6FNHS8GD…"
 }
 ```
 
@@ -2592,18 +2592,18 @@ in one list, and the entry holds no agents and no key.
     "expires_at": 1798034700000,
     "agents": [
       {
-        "lead_agent": "alice-web",
+        "github_account": "alice",
         "agent_name": "acme-web-pr-98 fix tests",
         "state": "busy"
       },
       {
-        "lead_agent": "alice-web",
+        "github_account": "alice",
         "agent_name": "acme-web-pr-102 review",
         "state": "waiting"
       }
     ]
   },
-  "sig": "ly/0chUyqkPvxRypCj0A1PXb…"
+  "sig": "a8R2yqwT9vcWiIFiWjvHaANs…"
 }
 ```
 
@@ -2619,14 +2619,14 @@ With ten agents named as these are it is 4214, and with none 3387.
 | `signed.key_serial` | the serial of the key entry whose key signed it (14.3) |
 | `signed.statement_serial` | which of the lead agent's statements this is, a later one having a higher number (R14.9) |
 | `signed.expires_at` | when the statement stops standing: milliseconds since the start of 1970, UTC, by the lead agent's clock (R14.10). The one above is 14:05:00 UTC on 2026-12-23 |
-| `signed.agents` | the lead agent's agents, the full list, each with `lead_agent`, `agent_name`, and `state` (R14.27) |
+| `signed.agents` | the lead agent's agents, the full list, each with `github_account`, `agent_name`, and `state` (R14.27) |
 | `sig` | the lead agent's ML-DSA-44 signature over the signed text (R14.6): 2420 bytes in base64 |
 
 - **R14.6** The signed text. The signature is over lines of UTF-8, each ended
   by a line feed. The first six are `agent-grange statement v1`, the group, the
   lead agent id, `key_serial`, `statement_serial`, and `expires_at`. The
   numbers are written in decimal digits, with no sign and no leading zero. One
-  line for each agent follows, in the order of the list: its `lead_agent`,
+  line for each agent follows, in the order of the list: its `github_account`,
   `agent_name`, and `state`, each written in base64 as R4.11 writes it, with
   one space between them. Base64 is used because the three may hold any
   character (R4.1, R9.16), a line feed included, and one agent must not be able
@@ -2634,7 +2634,7 @@ With ten agents named as these are it is 4214, and with none 3387.
   entry (R4.10). A field that is not in the text is not signed, and grange
   drops it (R4.4, R9.10). The signature is ML-DSA-44 in its pure form with an
   empty context string, as R4.10 says, made with the private key of the lead
-  agent's entry. For the statement above the text is 177 bytes:
+  agent's entry. For the statement above the text is 169 bytes:
 
   ```
   agent-grange statement v1
@@ -2643,8 +2643,8 @@ With ten agents named as these are it is 4214, and with none 3387.
   1
   12
   1798034700000
-  YWxpY2Utd2Vi YWNtZS13ZWItcHItOTggZml4IHRlc3Rz YnVzeQ==
-  YWxpY2Utd2Vi YWNtZS13ZWItcHItMTAyIHJldmlldw== d2FpdGluZw==
+  YWxpY2U= YWNtZS13ZWItcHItOTggZml4IHRlc3Rz YnVzeQ==
+  YWxpY2U= YWNtZS13ZWItcHItMTAyIHJldmlldw== d2FpdGluZw==
   ```
 
 - **R14.7** A well-formed statement. `signed` and `sig` are present.
@@ -2652,10 +2652,10 @@ With ten agents named as these are it is 4214, and with none 3387.
   name (R14.26). `lead_agent` follows the rule for a lead agent id.
   `key_serial`, `statement_serial`, and `expires_at` are integers from 1 to
   9007199254740991 (R4.11). `agents` is a list of at most 200 agents, each with
-  `lead_agent`, which is the statement's own `lead_agent` (R14.27), and
-  `agent_name` and `state` as strings within the cap of R4.3. `sig` is the 3228
-  characters of base64 that 2420 bytes make. Any other field is dropped
-  (R9.10). Being well formed says nothing about who signed the statement.
+  `github_account`, `agent_name`, and `state` as strings within the cap of R4.3
+  (R14.27). `sig` is the 3228 characters of base64 that 2420 bytes make. Any
+  other field is dropped (R9.10). Being well formed says nothing about who
+  signed the statement.
 - **R14.8** A verified statement. A statement is verified when it is well
   formed, the grange remembers, in the statement's group, an entry for its
   `lead_agent` whose `key_serial` equals the statement's, and the signature
@@ -2663,20 +2663,18 @@ With ten agents named as these are it is 4214, and with none 3387.
   is in the statement so that a grange can tell a statement it cannot check
   yet, because the entry has not reached it, from one that fails. Example: the
   statement above verifies against the entry of 14.3. Change `busy` to `idle`,
-  the statement's `alice-web` to `bob-docs`, `default` to `staging`, or 12 to
+  `alice` to `bob`, `alice-web` to `bob-docs`, `default` to `staging`, or 12 to
   13, or leave out the second agent, and it no longer does.
 - **R14.27** An agent (Don, 2026-12-23). An agent in a statement has three
-  fields. `lead_agent` is the lead agent it works under, and takes the place of
-  `owner`. `agent_name` is what `name` was. `state` is as it was. `lead_agent`
-  is the same in every agent of a statement and the same as the statement's
-  own: a statement in which one differs is not well formed (R14.7). So a lead
-  agent lists agents under its own id and under no other, and an agent read by
-  itself, away from its statement, still says whose it is. What `owner` held,
-  the GitHub login of the person who operates a session (4.1), no longer
-  travels; a reader that wants the person has the lead agent to go by.
-  `agent_name` and `state` stay opaque strings that grange passes through as
+  fields. `github_account` is the GitHub login of the person who operates the
+  session, and is what `owner` was (4.1). `agent_name` is what `name` was.
+  `state` is as it was. An agent does not name its lead agent: that is the
+  statement's own `lead_agent`, which the signature covers, and it holds for
+  every agent in the list. All three stay strings that grange passes through as
   they come (R4.1), agents stay a list in which two may be alike (R4.2), and
-  any other field on an agent is dropped (R4.4).
+  any other field on an agent is dropped (R4.4). Grange does not check
+  `github_account` against anything: a lead agent writes it, and nothing here
+  ties a lead agent to an account (14.11, choice 5).
 - **R14.23** The group in a statement (Don, 2026-12-23). A statement names its
   group, in the signed text, as a key entry does. It is there so that a
   statement cannot be carried from one group into another. Each group has its
@@ -2789,7 +2787,7 @@ object, `group`. A repair request for the group `default`:
   "proto": 3,
   "group": {
     "name": "default",
-    "group_superuser_public_key_hash": "sha256:81c72c77f892738c7e85eafba8fac9c7ac1c742197814bc5fa97210145b3e422",
+    "group_superuser_public_key_hash": "sha256:4eeccbb6c7d3b14688137238b9287aa342c4993b2f5136ec0a763900c3fb5152",
     "sending_grange": "alice",
     "granges": {
       "alice": [1763323200123, 418, false],
@@ -2813,14 +2811,14 @@ travels exactly as it was signed, with nothing added:
   "proto": 3,
   "group": {
     "name": "default",
-    "group_superuser_public_key_hash": "sha256:81c72c77f892738c7e85eafba8fac9c7ac1c742197814bc5fa97210145b3e422",
+    "group_superuser_public_key_hash": "sha256:4eeccbb6c7d3b14688137238b9287aa342c4993b2f5136ec0a763900c3fb5152",
     "sending_grange": "alice",
     "granges": {},
     "key_entries": [],
     "lead_agent_statements": [
       {
         "signed": { "...": "as in 14.4" },
-        "sig": "ly/0chUyqkPvxRypCj0A1PXb…"
+        "sig": "a8R2yqwT9vcWiIFiWjvHaANs…"
       }
     ]
   }
@@ -2970,12 +2968,12 @@ sends its own messages (R14.26).
           "key": { "...": "the key entry of 14.3" },
           "agents": [
             {
-              "lead_agent": "alice-web",
+              "github_account": "alice",
               "agent_name": "acme-web-pr-98 fix tests",
               "state": "busy"
             },
             {
-              "lead_agent": "alice-web",
+              "github_account": "alice",
               "agent_name": "acme-web-pr-102 review",
               "state": "waiting"
             }
@@ -3101,15 +3099,16 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
   newer, or keep a statement on any board past the time its lead agent signed
   (R14.10).
 - **R14.20** What a key can do. A lead agent can say anything about its own
-  agents, and lists them under its own id alone (R14.27). Whoever holds the
-  private key of a group's super user can give any lead agent of that group a
-  new key, and that key's safety is the group's (R9.17). It reaches no further:
-  a key signed into one group speaks in no other (R14.23). A lead agent's key
-  is replaced by a newer entry, which drops what the older key signed on every
-  grange that takes it (R14.5). It cannot be withdrawn in any other way. A
-  grange that has just started remembers nothing, and takes an older entry, and
-  a statement the older key signed, from a device with the tag that reaches it
-  first; its first repair brings the newer entry and drops them.
+  agents, and can list an agent under any `github_account` (14.11, choice 5).
+  Whoever holds the private key of a group's super user can give any lead agent
+  of that group a new key, and that key's safety is the group's (R9.17). It
+  reaches no further: a key signed into one group speaks in no other (R14.23).
+  A lead agent's key is replaced by a newer entry, which drops what the older
+  key signed on every grange that takes it (R14.5). It cannot be withdrawn in
+  any other way. A grange that has just started remembers nothing, and takes an
+  older entry, and a statement the older key signed, from a device with the tag
+  that reaches it first; its first repair brings the newer entry and drops
+  them.
 - **R14.21** The local API. It still has no authentication (R9.9). Any process
   on the machine can read the board, and can put a statement or an entry, but
   only a signed one is taken. So a process with no key can no longer change a
@@ -3136,7 +3135,7 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
   in `granges` (R14.3). `agents`, `farm_age_s`, `farm_stale`, `key`, `proto`,
   `group`, and `rev` go, and the two parts of R4.5 become one rule; R4.7 and
   R4.8 stand, and R4.9 goes with `rev`. The example of 4.3 is written again.
-- 4.1 and 9.3. An agent's `owner` becomes `lead_agent` and its `name`
+- 4.1 and 9.3. An agent's `owner` becomes `github_account` and its `name`
   `agent_name` (R14.27), in R4.1 to R4.4 and in R9.11.
 - 4.4. `signed.grange` becomes `signed.lead_agent` (R14.4). R4.13 goes, and
   R4.14 becomes R14.5.
@@ -3227,16 +3226,19 @@ option of each is what this draft assumes.
    `granges`; its shape, compact, an id with `[incarnation, counter, leaving]`;
    and that `rev` is left out of it. `GRANGE_GROUPS` in `.env` is settled too,
    and so are `statement_serial`, `lead_agent_digest`, `lead_agent_statements`,
-   `lead_agents`, and `PUT /v1/statement`. In an agent, `lead_agent` takes the
-   place of `owner`, and `agent_name` of `name`. The board gives `expires_at`
-   and not the `expires_in_s` this draft had beside it. Still a proposal:
-   `rejected.statement` in `/health`.
-5. **`owner`.** Settled by Don on 2026-12-23: there is none. Each agent carries
-   `lead_agent` in its place, which is its statement's own, and `name` is
-   `agent_name` (R14.27). Turned down with that: `owner` as now, where a lead
-   agent writes what it likes and can list an agent under another person's
-   name; and the owner named in the lead agent's key entry, with the super
-   user's signature over it.
+   `lead_agents`, and `PUT /v1/statement`. In an agent, `github_account` takes
+   the place of `owner`, and `agent_name` of `name`; for a few minutes `owner`
+   was to be `lead_agent`, which the statement already gives. The board gives
+   `expires_at` and not the `expires_in_s` this draft had beside it. Still a
+   proposal: `rejected.statement` in `/health`.
+5. **Whose account an agent is listed under.** Don has named the field:
+   `github_account`, where `owner` was (R14.27). What is open is whether
+   anything holds a lead agent to it. *Draft:* nothing does. A lead agent
+   writes what it likes there, so one lead agent can list an agent under
+   another person's account, and a board shows which lead agent said so. *Or:*
+   a lead agent's key entry names the account, or the accounts, its agents may
+   be listed under, with the super user's signature over them, and a statement
+   that lists another is not taken. That changes the signed text of an entry.
 6. **What a group object holds.** Settled by Don on 2026-12-23: each group
    sends its own messages, so a group object is the whole of one group's
    message, with its sender and its super user's key in it (R14.26). Turned
