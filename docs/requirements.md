@@ -692,33 +692,49 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
 
 All bodies are JSON. All timing fields are relative ages in seconds computed by
 the grange that serves the response, never absolute timestamps from another
-machine.
+machine. The one exception is `expires_at`, the time a lead agent signs into a
+statement (R4.20, R4.21).
 
-### 5.1 Farm to grange, localhost
+### 5.1 Lead agent to grange, localhost
 
-`PUT /v1/farm`
+`PUT /v1/statement`
 
-```json
-{"agents": [{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}]}
-```
+The body is one statement (4.5), of any lead agent, for a group this grange
+carries. It takes the place of `PUT /v1/farm`, which is gone: nothing unsigned
+puts an agent on a board.
 
-- **R5.1** The body is the complete list of sessions farm chooses to report.
-  Grange replaces its agent list with it. An empty list is valid and means
-  farm has nothing to report. The body is at most 1 MiB; a longer one is
-  refused with 413 before it is read, and a malformed one with 400 (R9.10).
-- **R5.2** Farm sends on every change and at least every 30 seconds as a
-  heartbeat, even when nothing changed.
-- **R5.3** Grange answers 204 and records the push time. If the list differs
-  from the previous one, or `farm_stale` was true, that is a content change:
-  `rev` and `counter` increase and the record is pushed at once (R6.11). Two
-  lists are the same when they hold the same entries the same number of
-  times, in any order, so a push that only reorders the list changes nothing
-  and the stored order is kept. A push that clears `farm_stale` is a content
-  change even when the list is identical (R6.3). Otherwise nothing else
-  happens; liveness is the heartbeat's job (R6.2).
-- **R5.4** Grange applies no filter of its own. Which sessions farm reports,
-  and by what rule, is farm's concern and lives in farm's configuration; grange
-  never needs to know the rule, now or when farm's filtering changes.
+- **R5.1** What is taken. Grange takes the statement only when all of these
+  hold, and checks them in this order. The body is at most 1 MiB, or it is
+  refused with 413 before it is read. It is a well-formed statement (R4.16), or
+  400. This grange carries the statement's group, with a super user key for it,
+  or 409. It remembers, in that group, an entry for the lead agent with the
+  statement's `key_serial`, or 409: the refusal says which serial it remembers,
+  or that it remembers none, so that the lead agent knows whether the entry has
+  to be put first or it has to sign with the newer key. The statement is
+  verified (R4.17), or 403. It has not expired, and does not expire more than
+  72 hours ahead (R4.20), or 409, and the refusal gives the statement's time
+  and this grange's clock. It is newer than the newest this grange has taken
+  (R4.19), or 409, and the refusal gives the serials on both sides. Which
+  grange the statement is put to does not matter. A refusal says which of these
+  failed and changes nothing. The route is on the local API, with no
+  authentication (R9.9), and answers 503 while the image is stale (R5.16).
+- **R5.2** When a lead agent puts. A lead agent puts a statement at every
+  change in its agents, and again before the one that stands expires, with the
+  same agents if nothing has changed (R4.20). How often that is, is the lead
+  agent's affair. Grange asks for nothing and keeps no timer for it.
+- **R5.3** Taking it. Grange answers 204 and holds the statement, in place of
+  the one it held. If its `agents` differ from those of the statement it
+  replaces, or it is the first this grange holds of the lead agent, that is a
+  change: the cursor moves, and the statement is pushed at once to all
+  neighbours (R6.23). If the agents are the same it is a refresh: the cursor
+  does not move and nothing is pushed, and the statement spreads by repair
+  (R5.40). A statement taken from gossip is a change or a refresh by the same
+  test. Two lists of agents are the same when they hold the same agents the
+  same number of times, in any order, so a statement that only reorders its
+  list is a refresh.
+- **R5.4** Grange applies no filter of its own. Which sessions a lead agent
+  lists, and by what rule, is the lead agent's concern; grange never needs to
+  know the rule, now or when it changes.
 
 ### 5.2 Frolic from grange, localhost
 
@@ -729,45 +745,56 @@ machine.
   "cursor": 9124,
   "grange": "djp3",
   "incarnation": 1763323200123,
-  "granges": [
+  "groups": [
     {
-      "grange": "djp3",
-      "seen_age_s": 0.0,
-      "farm_age_s": 7.2,
-      "farm_stale": false,
-      "key": { "...": "the key entry of 4.4" },
-      "agents": [{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}]
-    },
-    {
-      "grange": "alice",
-      "seen_age_s": 2.4,
-      "farm_age_s": 95.0,
-      "farm_stale": true,
-      "key": null,
-      "agents": [{"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"}]
+      "name": "default",
+      "lead_agents": [
+        {
+          "lead_agent": "alice-web",
+          "key_serial": 1,
+          "statement_serial": 12,
+          "expires_at": 1798034700000,
+          "key": { "...": "the key entry of 4.4" },
+          "agents": [
+            {
+              "github_account": "alice",
+              "agent_name": "acme-web-pr-98 fix tests",
+              "state": "busy"
+            },
+            {
+              "github_account": "alice",
+              "agent_name": "acme-web-pr-102 review",
+              "state": "waiting"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
 ```
 
-- **R5.5** The response is always the whole merged picture: every grange not yet
-  expired (section 6.3), including the local one. The local grange is listed
-  first and the others follow in order of grange id.
+- **R5.5** The response is always the whole merged picture: every group this
+  grange carries, in order of name, and in each every lead agent this grange
+  holds a statement of, in order of id. A group with no statement is listed
+  with an empty `lead_agents`. Granges are not on the board, which listed them
+  up to release 1.1.0; `/v1/mesh` lists them (5.5).
 - **R5.6** `cursor` is a local integer that increases, by at least one,
-  whenever one or more of these events occur: the local agent list changes;
-  the local `farm_stale` flips; the local key entry changes (R5.30); a peer
-  body is accepted with a new
-  `(incarnation, rev)`, including the first body from a peer; a peer expires,
-  leaves, or is readmitted. Several events at once may move it by one or by
-  more, so clients compare cursors for equality only. Heartbeats, digest
-  liveness refreshes, and the ticking of age fields do not move it.
+  whenever one or more of these events occur: a statement is taken that is a
+  change (R5.3), put to this grange or come by gossip, the first held of a lead
+  agent included; a statement expires (R4.20); a statement is dropped because a
+  newer key entry was taken (R4.14). Several events at once may move it by one
+  or by more, so clients compare cursors for equality only. A refresh does not
+  move it, and neither does anything a grange says of itself or learns of
+  another grange (4.2). A reader sees a refreshed `expires_at` with its next
+  answer, which is at most `wait` seconds away (R5.7).
 - **R5.7** With `after`, grange answers immediately if the cursor differs from
   it, otherwise holds the request up to `wait` seconds and then answers with
   the current picture either way. `wait` defaults to 30, which is also its
   maximum: a larger value is treated as 30, and `wait=0` answers immediately.
   Without `after`, or with `after=0`, it answers immediately. An `after` that
-  is not a non-negative integer, or a `wait` that is not a non-negative
-  number, is refused with 400.
+  is not a non-negative integer, or a `wait` that is not a non-negative number,
+  is refused with 400.
 - **R5.8** After a grange restart the cursor starts again from 1. `after` less
   than the cursor means something changed; `after` greater than the cursor
   means the grange restarted; both are answered immediately. Only `after` equal
@@ -775,11 +802,16 @@ machine.
   with one caution: an incarnation correction (R4.8) also changes
   `incarnation`, with no restart and no cursor reset, so a changed
   `incarnation` alone does not prove a restart.
-- **R5.9** `seen_age_s` is how long since this grange last refreshed that
-  peer's liveness (R4.5), by body or digest. `farm_age_s` is the last relayed
-  value plus the time since it was received. `farm_stale` is the origin's flag
-  (R6.3), relayed unchanged. `key` is that grange's key entry, or `null`
-  (R5.33).
+- **R5.9** The top `grange` and `incarnation` are this grange's own. For each
+  lead agent the board gives `lead_agent`; the `key_serial` and
+  `statement_serial` of the statement held; `expires_at` as it was signed;
+  `key`, the key entry the statement was checked against; and `agents`. Every
+  entry a grange holds is verified (R4.14), so a key read from a board is one
+  the group's super user signed. The board gives the one time, `expires_at`,
+  and no count of the seconds left (Don, 2026-12-23). There is no `farm_stale`,
+  which up to release 1.1.0 flagged a farm that had gone quiet: a reader that
+  wants to show a lead agent going quiet holds `expires_at` against the clock
+  of the machine it shares with the grange.
 
 ### 5.3 Grange to grange, tailnet
 
