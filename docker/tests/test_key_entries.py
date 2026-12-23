@@ -313,6 +313,15 @@ class HandedOnOnceTest(unittest.TestCase):
         self.core.push(ALICE, [self.store.own_body()])
         self.assertEqual(self.sent(), [(ALICE, (first,), ["djp3"])])
 
+    def test_the_last_push_of_a_leaving_grange_carries_it_too(self):
+        """R5.38: a message to a grange, whatever the occasion."""
+        self.core.on_incoming(ALICE, "alice")
+        first = entry()
+        self.store.set_key(first)
+        self.sent()
+        self.assertEqual(self.core.leave(), 3)
+        self.assertEqual(self.sent(), [(BOB, (), ["djp3"]), (ALICE, (first,), ["djp3"]), (CAROL, (), ["djp3"])])
+
     def test_the_owner_gets_one_copy_when_it_is_also_a_neighbour(self):
         self.core.on_incoming(ALICE, "alice")
         first = entry()

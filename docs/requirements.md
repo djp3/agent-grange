@@ -1886,11 +1886,14 @@ grange port. What farm reports is farm's concern (R5.4).
   not well formed or not verified refusing the whole message; a restarted
   grange given its entry back in the answer to its first repair request, and a
   grange given an older entry given the newest; what a message to a grange
-  carries for it, in each of the three cases and in none (R4.14, R5.29 to
-  R5.31, R5.37, R5.38, R6.23); a message from a grange with another super user
-  key, or with none, refused in both directions (R5.34); repair request and
-  response construction with sender liveness in bodies (R5.10, 4.2); live set,
-  failed marks, and neighbour selection (R6.10, R6.20); the resume gap (R6.22).
+  carries for it, in each of the three cases and in none, the last push of a
+  leaving grange included; an entry put to one of 30 simulated granges reaching
+  its own grange more than one hop away, and coming back after that grange
+  restarts (R4.14, R5.29 to R5.31, R5.37, R5.38, R6.23); a message from a
+  grange with another super user key, or with none, refused in both directions
+  (R5.34); repair request and response construction with sender liveness in
+  bodies (R5.10, 4.2); live set, failed marks, and neighbour selection (R6.10,
+  R6.20); the resume gap (R6.22).
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
   on an ordinary Docker network with `GRANGE_PEERS`, a fake farm that pushes
   scripted changes, and the mock GitHub server from the freshness work, which

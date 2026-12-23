@@ -21,6 +21,7 @@ import os
 import time
 import unittest
 
+from keysupport import Signer, needs_openssl
 from sim.harness import PAUSED, Sim
 
 N = 100
@@ -99,6 +100,38 @@ class ShortRunTest(DesignSizeMixin, unittest.TestCase):
         rate = sim.max_rate(minutes=minutes(WARMUP, sim.now))
         self.assertLess(rate, BUDGET)
         self.report(f"short all-alive: worst convergence {worst:.2f} s, worst rate {rate:.0f} B/s", sim)
+
+
+@needs_openssl
+class KeyEntryRunTest(unittest.TestCase):
+    """A key entry over the simulated mesh (R5.30, R5.31, R5.38, R6.23): 30
+    granges, so that it crosses more than one hop on its way to its grange."""
+
+    def test_an_entry_put_to_one_grange_reaches_its_own_and_comes_back_after_a_restart(self):
+        boss = Signer()
+        sim = Sim(30, latency=LATENCY, seed=7, superuser_key=boss.public)
+        sim.run_for(60)
+        nodes = list(sim.nodes.values())
+        self.assertEqual({len(n.board()) for n in nodes}, {30})
+        put_to = nodes[0]
+        owner = next(n for n in nodes[1:] if n.addr not in put_to.core.neighbours())    # not one hop away
+        entry = boss.entry(owner.gid)
+
+        def shown_by():
+            """How many boards show the entry as its grange's key."""
+            return sum(getattr(n.store.body(owner.gid), "key", None) == entry for n in sim.up_nodes())
+
+        put_to.store.set_key(entry)
+        self.assertEqual((owner.store.key, shown_by()), (None, 0))
+        sim.run_for(5)                                                  # the bound of R6.14
+        self.assertEqual((owner.store.key, shown_by()), (entry, 30))
+        self.assertEqual([e for e in put_to.store.mesh_view()["key_entries"] if e["grange"] == owner.gid],
+                         [{"grange": owner.gid, "key_serial": 1, "in_record": True}])
+        sim.restart(owner)                                              # a new process: it starts with none
+        self.assertIsNone(owner.store.key)
+        sim.run_for(5)
+        self.assertEqual((owner.store.key, shown_by()), (entry, 30))    # and nobody put it again
+        self.assertEqual([n for n in nodes if any("Error" in msg or "Traceback" in msg for _, msg in n.logs)], [])
 
 
 @unittest.skipUnless(LONG, "hour-long simulation; run with `make test-sim`")

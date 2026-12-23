@@ -497,8 +497,7 @@ class Core:
         if not self._can_send():
             return 0
         for n in nbrs:
-            for msg in self.store.push_messages([body]):
-                self._send(n, msg, "push")
+            self.push(n, [body])                  # the last message to a grange is a message to it (R5.38)
         return len(nbrs)
 
     def set_stale(self, stale: bool) -> None:
