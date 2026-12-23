@@ -111,6 +111,11 @@ class Store:
         # record, and holds one entry for each id the super user has signed for: the routes hand
         # the Store only verified entries.
         self._key_entries: dict = {}
+        # grange id -> the highest serial that grange's own record has shown here, for every
+        # grange but this one. A record is held against this (R5.35), and not against an entry that has
+        # only been offered: put to this grange, or carried beside the records. Until its grange
+        # takes such an entry, that grange's record goes on carrying the older one, rightly.
+        self._published: dict = {}
         self._forget: dict = {}                          # grange id -> ((inc, counter), removed_at, why)
 
         self.duplicate_id = False                        # R4.8 damping
@@ -228,7 +233,9 @@ class Store:
         remembered or the first for that id. Of two different entries with
         one serial, the one put last is remembered and is not handed on; one
         from beside the records is passed over, so that two granges do not
-        pass a pair of them back and forth."""
+        pass a pair of them back and forth. The entry remembered, put again
+        while its grange's record does not show it, is handed on again: that
+        is the super user trying once more."""
         gid = entry.grange
         remembered = self._key_entries.get(gid)
         if gid == self.grange_id:
@@ -242,10 +249,19 @@ class Store:
             self._key_entries[gid] = entry
             events.append(Event(ENTRY, None, source, entry))
             return True
+        if put and entry == remembered and self._entry_for(gid) is not None:
+            events.append(Event(ENTRY, None, source, entry))
+            return False
         if put and entry.key_serial == remembered.key_serial and entry != remembered:
             self._key_entries[gid] = entry
             return True
         return False
+
+    def pending(self) -> list:
+        """The ids of the other granges whose entry is remembered here and is
+        not shown by their record (R5.38), in order: the ones still owed it."""
+        with self._lock:
+            return [gid for gid in sorted(self._key_entries) if self._entry_for(gid) is not None]
 
     def _entry_for(self, gid: Optional[str], digest: Optional[dict] = None) -> Optional[KeyEntry]:
         """R5.38: the entry to add to a message sent to `gid`, or None: the one
@@ -345,13 +361,14 @@ class Store:
         return rec.leaving or len(self._peers) + 1 < MAX_RECORDS
 
     def _older_key(self, rec: Record, peer, now: float) -> Optional[OlderKey]:
-        """R4.14, R5.35: set when this body would be taken and its entry has a
-        lower serial than the highest taken for the id. A body that would not
-        be taken anyway is late, and no fault. Not for our own id, which
-        `_apply_body` never brings here."""
+        """R5.35: set when this body would be taken and its entry has a lower
+        serial than the highest this grange's record has shown here. An entry
+        that has only been offered does not count: its grange has not taken it
+        yet. A body that would not be taken anyway is late, and no fault. Not
+        for our own id, which `_apply_body` never brings here."""
         if rec.key is None:
             return None
-        taken = self._serial(rec.grange)
+        taken = self._published.get(rec.grange, 0)
         if rec.key.key_serial >= taken or not self._would_take(rec, peer, now):
             return None
         return OlderKey(rec.grange, rec.key.key_serial, taken)
@@ -367,18 +384,19 @@ class Store:
         for rec in records:
             if rec.key is None or rec.grange == self.grange_id:
                 continue
-            if rec.key.key_serial < max(self._serial(rec.grange), top.get(rec.grange, 0)):
-                break                                     # below one taken, or one earlier in this message
+            if rec.key.key_serial < max(self._published.get(rec.grange, 0), top.get(rec.grange, 0)):
+                break                                     # below one shown, or one earlier in this message
             top[rec.grange] = rec.key.key_serial
         else:
             return None
-        trial = copy.copy(self)                           # the numbers are its own; these three are shared
+        trial = copy.copy(self)                           # the numbers are its own; these four are shared
         trial._peers = {gid: replace(peer) for gid, peer in self._peers.items()}
         trial._forget, trial._key_entries = dict(self._forget), dict(self._key_entries)
+        trial._published = dict(self._published)
         trial.log = trial._move_cursor = lambda *a: None  # it says nothing and wakes nobody
         for rec in records:
             if trial._apply_body(rec, None, [], now) == OLDER_KEY:
-                return OlderKey(rec.grange, rec.key.key_serial, trial._serial(rec.grange))
+                return OlderKey(rec.grange, rec.key.key_serial, trial._published[rec.grange])
         return None
 
     def older_key(self, records) -> Optional[OlderKey]:
@@ -390,10 +408,14 @@ class Store:
 
     def _took_key(self, rec: Record) -> None:
         """The body is being taken, so `_older_key` has passed it: its entry's
-        serial is the highest for the id, or equal to it, and of two with one
-        serial the one taken last is the one remembered (R4.14)."""
+        serial is the highest its grange's record has shown, or equal to it.
+        It is the entry remembered too (R4.14), unless a newer one has been
+        offered and is still on its way to that grange. Of two with one
+        serial the one taken last is the one remembered."""
         if rec.key is not None:
-            self._key_entries[rec.grange] = rec.key
+            self._published[rec.grange] = rec.key.key_serial
+            if rec.key.key_serial >= self._serial(rec.grange):
+                self._key_entries[rec.grange] = rec.key
 
     def _apply_body(self, rec: Record, source, events: list, now: float) -> str:
         gid = rec.grange
@@ -588,10 +610,12 @@ class Store:
         entry remembered for it goes first, if R5.38 says so."""
         with self._lock:
             mine = self._entry_for(to)
-        entries = ([mine] if mine is not None else []) + [e for e in entries if e != mine]
+        first = [] if mine is None else [mine]            # in every message of the push, not the first alone
+        room = MAX_KEY_ENTRIES_PER_MESSAGE - len(first)
+        entries = [e for e in entries if e != mine]
         out, remaining = [], list(records)
-        while remaining or entries:
-            beside, entries = entries[:MAX_KEY_ENTRIES_PER_MESSAGE], entries[MAX_KEY_ENTRIES_PER_MESSAGE:]
+        while remaining or entries or (first and not out):
+            beside, entries = first + entries[:room], entries[room:]
             msg = self.trim(None, remaining, beside)
             if not msg.records and not beside:
                 self.log(f"push: {len(remaining)} body(ies) too large for one message; dropped")

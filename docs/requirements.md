@@ -459,10 +459,17 @@ The whole entry, with the super user key it verifies against, is in
   (R5.29), in a record (R4.13), or beside the records of a gossip message
   (R5.37). The newest is the one with the highest serial, and among entries
   with one serial the one taken last. A grange does not take an entry with a
-  lower serial than the one it remembers. So where a newer entry has arrived,
-  the older one cannot be put back. An equal serial is not lower. The same
-  entry arriving again changes nothing, and two different entries with one
-  serial are equally current, which the super user avoids by never using a
+  lower serial than the one it remembers, when the entry is put to it or comes
+  beside the records. A record is held to something else: its entry may not
+  have a lower serial than the highest that grange's own record has shown here
+  (R5.35). The two differ while a new entry is on its way. An entry that has
+  only been offered, put to this grange or carried beside the records, does not
+  count against its grange's record, which rightly goes on carrying the older
+  one until that grange has taken the new one; and such a record does not
+  replace the newer entry remembered. So where a grange's record has shown a
+  newer entry, the older one cannot be put back. An equal serial is not lower.
+  The same entry arriving again changes nothing, and two different entries with
+  one serial are equally current, which the super user avoids by never using a
   serial twice for one grange. Only a verified entry is remembered, so only the
   super user can raise the serial. An entry is remembered while the grange
   runs, also after the record it came in is gone, and not across a restart
@@ -472,8 +479,8 @@ The whole entry, with the super user key it verifies against, is in
   the newest, because the granges it talks to send it (R5.38). Example: Don
   signs a second key for `alice` with serial 2 and puts it to his own grange.
   Alice's grange takes it from gossip. From then on every grange that has taken
-  the second answers 409 to her first entry, serial 1, and refuses a record
-  that carries it (R5.35).
+  the second answers 409 to her first entry, serial 1, and, once her record has
+  shown the second, refuses a record that carries the first (R5.35).
 
 ## 5. Interfaces
 
@@ -1168,9 +1175,11 @@ authentication (R9.9), and answers 503 while the image is stale (R5.16).
   this grange's record or on its board. If it is newer than the one remembered,
   it is handed on at once (R6.23), and from then on it goes with what this
   grange sends to the grange it is for (R5.38). The board shows it when that
-  grange has taken it and its record has come back. The same entry again
-  changes nothing. A grange holds one entry in its record, and a new one
-  replaces it. No route removes an entry.
+  grange has taken it and its record has come back. The same entry put again
+  changes nothing here; one for another grange whose record does not yet show
+  it is handed on again (R6.23), which is how the super user tries once more. A
+  grange holds one entry in its record, and a new one replaces it. No route
+  removes an entry.
 - **R5.31** Not kept, and brought back. Entries are held in memory, like
   everything else a grange knows (R6.17). After a restart a grange's record
   carries `"key": null` and it remembers nothing. It does not ask for its
@@ -1193,29 +1202,29 @@ authentication (R9.9), and answers 503 while the image is stale (R5.16).
 - **R5.35** An older entry from another grange. This is about a body that a
   grange would otherwise take (R4.5, R6.6): one for an id it holds no record
   of, or with a greater `(incarnation, rev)` than the one it holds. If the
-  entry in such a body has a lower serial than the highest the grange has taken
-  for that id (R4.14), the whole message is refused with 403, nothing in it is
-  merged, and it is counted in `/health` as `rejected.key`. The refusal gives
-  both serials. The bodies of a message are taken in their order, so each is
-  held against what the ones before it leave: an earlier body can raise the
-  serial, fill the last place under the record cap (R5.17), or leave and free
-  one. The check and the merge are one step, and no other message comes between
-  them. A repair response with such a body is not used, and the exchange counts
-  as failed. A body the grange would not take anyway is passed over as before,
-  whatever its serial: bodies arrive late in a working mesh, and a late one is
-  no fault. So is a body for the grange's own id, which it never takes (R4.8).
-  A body with `"key": null` is taken as before, because that is what a grange
-  sends after a restart, and what is remembered for the id stays. Unlike R5.32,
-  this can refuse a working grange, in two cases. The first is a grange that
-  was given an older entry after a restart, before the newer one reached it.
-  Every grange that remembers the newer one refuses its record, and the
-  refusals tell it why (R5.22). The first of them that it sends a repair
-  request to answers with the newer entry (R5.38), it takes that, and its
-  record is accepted again. The second is a grange that started after the newer
-  entry went round and was then sent the older one in a record. What it relays
-  for that id is refused until the newer entry reaches it, in that grange's own
-  record or beside the records (R5.37). In both cases each refused request
-  marks the refusing address failed (R6.20), so such a grange can lose
+  entry in such a body has a lower serial than the highest that grange's own
+  record has shown here (R4.14), the whole message is refused with 403, nothing
+  in it is merged, and it is counted in `/health` as `rejected.key`. The
+  refusal gives both serials. The bodies of a message are taken in their order,
+  so each is held against what the ones before it leave: an earlier body can
+  raise the serial, fill the last place under the record cap (R5.17), or leave
+  and free one. The check and the merge are one step, and no other message
+  comes between them. A repair response with such a body is not used, and the
+  exchange counts as failed. A body the grange would not take anyway is passed
+  over as before, whatever its serial: bodies arrive late in a working mesh,
+  and a late one is no fault. So is a body for the grange's own id, which it
+  never takes (R4.8). A body with `"key": null` is taken as before, because
+  that is what a grange sends after a restart, and what is remembered for the
+  id stays. Unlike R5.32, this can refuse a working grange, in two cases. The
+  first is a grange that was given an older entry after a restart, before the
+  newer one reached it. Every grange that remembers the newer one refuses its
+  record, and the refusals tell it why (R5.22). The first of them that it sends
+  a repair request to answers with the newer entry (R5.38), it takes that, and
+  its record is accepted again. The second is a grange that started after the
+  newer entry went round and was then sent the older one in a record. What it
+  relays for that id is refused until the newer entry reaches it, in that
+  grange's own record or beside the records (R5.37). In both cases each refused
+  request marks the refusing address failed (R6.20), so such a grange can lose
   neighbours for a short while.
 - **R5.37** Entries beside the records. `key_entries` in a gossip message is a
   list of key entries, at most 16 of them (R5.17), and it is there in every
@@ -1245,11 +1254,12 @@ authentication (R9.9), and answers 503 while the image is stale (R5.16).
   grange a later incarnation than the record held, which is a grange that has
   restarted. The grange a message is sent to is the `from` of the request it
   answers, or the id bound to the address a request goes to (R6.19). A request
-  to an address with no id bound carries nothing under this rule. This is what
-  brings an entry back after a restart (R5.31), and what brings the newest
-  entry to a grange that was given an older one (R5.35). It costs about 5 KB in
-  the few messages sent before that grange's record shows the entry, and
-  nothing after.
+  to an address with no id bound carries nothing under this rule. A push that
+  is split into several messages (R5.17) carries the entry in each of them.
+  This is what brings an entry back after a restart (R5.31), and what brings
+  the newest entry to a grange that was given an older one (R5.35). It costs
+  about 5 KB in the few messages sent before that grange's record shows the
+  entry, and nothing after.
 - **R5.33** Where an entry shows. `/v1/agents` gives every grange a `key`: its
   key entry, or `null`. Every entry a grange holds is verified (R4.13), so a
   key read from a board is one the super user signed. `/v1/mesh` gives
@@ -1536,9 +1546,15 @@ seconds, expiry at 60 seconds.
   remembered, or the first it remembers for that id, whether it was put to it
   (R5.30) or came beside the records (R5.37), grange pushes it once to all
   neighbours except the one it came from, in `key_entries` with no records,
-  again event-driven. An entry it already remembered is not handed on. So an
-  entry put to any grange reaches the grange it is for in the hops a body takes
-  (R6.14), and that grange's record then carries it to every board.
+  again event-driven. An entry it already remembered is not handed on, unless
+  it is put again while its grange's record does not show it (R5.30). A hand-on
+  can be lost, and a grange repairs with a neighbour only when it has no other
+  live peer (R6.10), so in a quiet mesh nothing else would send it again. At
+  every discovery refresh (R6.8) a grange therefore pushes its entry, with no
+  records, to each grange that is still owed one under R5.38, when an address
+  is bound to that grange's id and is in the live set. So an entry put to any
+  grange reaches the grange it is for in the hops a body takes (R6.14), and
+  that grange's record then carries it to every board.
 - **R6.13** Every `REPAIR_SECONDS` (default 3) grange runs one repair exchange
   with one random live peer (R5.10). This is how heartbeats and `farm_age_s`
   spread.
@@ -1887,13 +1903,16 @@ grange port. What farm reports is farm's concern (R5.4).
   grange given its entry back in the answer to its first repair request, and a
   grange given an older entry given the newest; what a message to a grange
   carries for it, in each of the three cases and in none, the last push of a
-  leaving grange included; an entry put to one of 30 simulated granges reaching
-  its own grange more than one hop away, and coming back after that grange
-  restarts (R4.14, R5.29 to R5.31, R5.37, R5.38, R6.23); a message from a
-  grange with another super user key, or with none, refused in both directions
-  (R5.34); repair request and response construction with sender liveness in
-  bodies (R5.10, 4.2); live set, failed marks, and neighbour selection (R6.10,
-  R6.20); the resume gap (R6.22).
+  leaving grange and every message of a split push included; a record with an
+  older entry taken while a newer one is only on offer, and refused once that
+  grange's record has shown the newer; an entry put again handed on again, and
+  one still owed pushed to its grange at a discovery refresh; an entry put to
+  one of 30 simulated granges reaching its own grange more than one hop away,
+  and coming back after that grange restarts (R4.14, R5.29 to R5.31, R5.37,
+  R5.38, R6.23); a message from a grange with another super user key, or with
+  none, refused in both directions (R5.34); repair request and response
+  construction with sender liveness in bodies (R5.10, 4.2); live set, failed
+  marks, and neighbour selection (R6.10, R6.20); the resume gap (R6.22).
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
   on an ordinary Docker network with `GRANGE_PEERS`, a fake farm that pushes
   scripted changes, and the mock GitHub server from the freshness work, which
@@ -2079,6 +2098,8 @@ grange port. What farm reports is farm's concern (R5.4).
 | 59 | a key entry across a restart (Don, 2026-12-23) | every grange remembers the newest entry it has taken for each grange id, and sends a grange its own when that grange's record does not show it; a restart heals itself | not kept and put again by hand, decision 47; a volume for the grange, which stores nothing on disk; the restarted grange asking for its entry, which is one more kind of message where the answer to its first repair request already serves |
 | 60 | an older entry beside the records (2026-12-23) | passed over, with no refusal and no count | refused with 403 as an older entry in a record is (decision 53), which would refuse the late offers of a working mesh; taken when its serial is equal, which would pass two entries with one serial back and forth between granges |
 | 61 | the name of the list beside the records (2026-12-23) | `key_entries`, in the gossip message and in `/v1/mesh` | `keys`, which says less; one entry in a field of its own, which leaves no room to hand on entries for other granges |
+| 62 | what a record's entry is held against (2026-12-23) | the highest serial that grange's own record has shown | the newest entry remembered, the first form of this change: a grange learns of a new entry before the grange it is for has taken it, and would refuse that grange's current record in between; leaving bodies with an older entry out of what is sent, which helps only a sender that already knows of the newer one |
+| 63 | a hand-on that is lost (2026-12-23) | the entry is pushed to its grange again at each discovery refresh while it is owed, and handed on again when it is put again | nothing more, the first form of this change, where two neighbours in a quiet mesh may not exchange again for a long time and putting the entry a second time did nothing; every entry still owed in every repair, which is 5 KB every three seconds for each one while its grange is away |
 
 ## 12. Open items
 
@@ -2317,6 +2338,10 @@ grange port. What farm reports is farm's concern (R5.4).
   rules of `PUT /v1/key`. `/v1/mesh` lists what a grange remembers, and the
   answer of `/v1/mesh/gossip` has the new field (R5.33, R5.36). Changes to 4.4,
   R4.13, R5.10, R5.17, R5.35, R9.17, R10.1, and R10.2; the example of 5.6
-  written again; decisions 58 to 61, the first two in place of decisions 45 and
-  47. The gossip message has a new field. No release has carried `proto` 2, so
+  written again; decisions 58 to 63, the first two in place of decisions 45 and
+  47. Review of the code found three things the first text had wrong, and it is
+  as corrected here: a record is held against what that grange's record has
+  shown, not against an entry only on offer; an entry still owed is offered
+  again at each discovery refresh; and each message of a split push carries it.
+  The gossip message has a new field. No release has carried `proto` 2, so
   `proto` stays 2.

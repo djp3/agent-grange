@@ -54,9 +54,8 @@ class PutToAnyGrangeTest(unittest.TestCase):
         self.assertEqual(remembered(self.s), [("alice", 1, False)])
         self.assertNotIn("alice", board(self.s))                 # nothing on the board until her record comes
 
-    def test_the_same_again_an_older_one_and_a_newer_one(self):
+    def test_an_older_one_and_a_newer_one(self):
         self.s.set_key(entry(serial=2, tag="b"))
-        self.assertFalse(self.s.set_key(entry(serial=2, tag="b")))
         with self.assertRaises(OlderKey) as cm:
             self.s.set_key(entry(serial=1))
         self.assertEqual(str(cm.exception), "the key entry for alice has serial 1; this grange has taken serial 2")
@@ -64,6 +63,18 @@ class PutToAnyGrangeTest(unittest.TestCase):
         newer = entry(serial=3, tag="c")
         self.assertTrue(self.s.set_key(newer))
         self.assertEqual(([e.entry for e in self.s.events][-1], remembered(self.s)), (newer, [("alice", 3, False)]))
+
+    def test_the_same_one_put_again_is_handed_on_again_until_its_grange_shows_it(self):
+        """R5.30, R6.23: the super user trying once more, after a hand-on that was lost."""
+        held = entry(serial=2, tag="b")
+        self.s.set_key(held)
+        self.assertFalse(self.s.set_key(held))                   # nothing here changes
+        self.assertEqual([(e.kind, e.entry) for e in self.s.events], [(ENTRY, held), (ENTRY, held)])
+        self.s.apply_body(body(key=held))                        # her record shows it now
+        handed_on = len([e for e in self.s.events if e.kind == ENTRY])
+        self.assertFalse(self.s.set_key(held))
+        self.assertEqual(len([e for e in self.s.events if e.kind == ENTRY]), handed_on)
+        self.assertEqual(self.s.pending(), [])
 
     def test_of_two_with_one_serial_the_one_put_last_is_remembered_and_is_not_handed_on(self):
         """R4.14. Handing it on would pass the pair back and forth between granges."""
@@ -205,12 +216,74 @@ class WhatAMessageCarriesTest(unittest.TestCase):
         (message,) = self.s.push_messages([self.s.own_body()], to="alice", entries=[other, self.entry])
         self.assertEqual((message.key_entries, [r.grange for r in message.records]), ((self.entry, other), ["djp3"]))
 
+    def test_every_message_of_a_push_that_is_split_carries_it(self):
+        """R5.38: 250 bodies are two messages, and the grange they go to is owed its entry in each."""
+        self.s.set_key(self.entry)
+        other = [entry(f"g{i:02d}", 1) for i in range(20)]
+        bodies = [body(gid=f"h{i:03d}") for i in range(250)]
+        messages = self.s.push_messages(bodies, to="alice", entries=other)
+        self.assertEqual([len(m.records) for m in messages], [200, 50])
+        self.assertEqual([m.key_entries[0] for m in messages], [self.entry, self.entry])
+        self.assertEqual([len(m.key_entries) for m in messages], [16, 6])
+        self.assertEqual([e for m in messages for e in m.key_entries[1:]], other)
+
     def test_more_entries_than_one_message_may_hold_go_in_several(self):
         many = [entry(f"g{i:02d}", 1) for i in range(40)]
         messages = self.s.push_messages([self.s.own_body()], entries=many)
         self.assertEqual([len(m.key_entries) for m in messages], [16, 16, 8])
         self.assertEqual([len(m.records) for m in messages], [1, 0, 0])
         self.assertEqual([e for m in messages for e in m.key_entries], many)
+
+
+class OfferedAndShownTest(unittest.TestCase):
+    """R4.14, R5.35: an entry that has only been offered does not count against
+    its grange's record, which goes on carrying the older one until that grange
+    has taken the new one."""
+
+    def setUp(self):
+        self.clock = FakeClock()
+        self.s = make_store("djp3", self.clock)
+        self.first, self.second = entry(serial=1), entry(serial=2, tag="b")
+        self.s.apply_body(body(key=self.first))                  # alice's record shows her first key
+
+    def test_her_record_with_the_older_entry_is_still_taken_while_the_newer_is_on_its_way(self):
+        self.s.take_push(push(entries=[self.second]), source=BOB)
+        self.assertEqual(remembered(self.s), [("alice", 2, False)])
+        changed = body(rev=2, counter=2, key=self.first)         # her agents changed before the new key reached her
+        self.assertIsNone(self.s.older_key([changed]))
+        self.assertEqual(self.s.apply_body(changed), ACCEPTED)
+        self.assertEqual((board(self.s)["alice"]["key"], remembered(self.s)),
+                         (self.first.to_json(), [("alice", 2, False)]))
+        self.assertEqual((self.s.pending(), self.s.repair_request(to="alice").key_entries), (["alice"], (self.second,)))
+
+    def test_once_her_record_has_shown_the_newer_one_the_older_is_refused(self):
+        self.s.take_push(push(entries=[self.second]), source=BOB)
+        self.assertEqual(self.s.apply_body(body(rev=2, counter=2, key=self.second)), ACCEPTED)
+        self.assertEqual((remembered(self.s), self.s.pending()), ([("alice", 2, True)], []))
+        with self.assertRaises(OlderKey) as cm:
+            self.s.take_push(push(records=[body(rev=3, counter=3, key=self.first)]), source=BOB)
+        self.assertEqual((cm.exception.serial, cm.exception.taken), (1, 2))
+
+    def test_the_same_holds_for_one_put_here(self):
+        self.s.set_key(self.second)
+        self.assertEqual(self.s.apply_body(body(rev=2, counter=2, key=self.first)), ACCEPTED)
+        with self.assertRaises(OlderKey):                         # though it is not put back here
+            self.s.set_key(self.first)
+
+    def test_a_grange_with_her_older_record_can_still_answer_one_that_knows_of_the_newer(self):
+        """Both remember the newer entry. One holds her record with the older
+        one, and the other holds none. The answer is used whole, and brings
+        the asker its own entry with it."""
+        bob = make_store("bob", self.clock)
+        for_bob = entry("bob", 1)
+        for store in (self.s, bob):
+            store.take_push(push(entries=[self.second]), source=CAROL)
+        self.s.set_key(for_bob)
+        reply = self.s.answer_repair(bob.repair_request(), source=BOB)
+        self.assertEqual(([r.grange for r in reply.records], reply.key_entries), (["djp3", "alice"], (for_bob,)))
+        bob.take_repair_response(reply, source="djp3")
+        self.assertEqual((bob.key, board(bob)["alice"]["key"]), (for_bob, self.first.to_json()))
+        self.assertEqual(remembered(bob), [("alice", 2, False), ("bob", 1, True)])
 
 
 class ARestartHealsItselfTest(unittest.TestCase):
@@ -284,12 +357,17 @@ class HandedOnOnceTest(unittest.TestCase):
     def sent(self):
         out = [(addr, msg.key_entries, [r.grange for r in msg.records]) for addr, msg, _, _ in self.transport.sent]
         self.transport.sent.clear()
-        return sorted(out)
+        return sorted(out, key=lambda sent: sent[0])
 
     def test_an_entry_put_here_goes_to_every_neighbour_with_no_records(self):
         first = entry()
         self.store.set_key(first)
-        self.assertEqual(self.sent(), [(BOB, (first,), []), (ALICE, (first,), []), (CAROL, (first,), [])])
+        everyone = [(BOB, (first,), []), (ALICE, (first,), []), (CAROL, (first,), [])]
+        self.assertEqual(self.sent(), everyone)
+        self.store.set_key(first)                                 # put again: handed on again (R6.23)
+        self.assertEqual(self.sent(), everyone)
+        self.store.apply_body(body(key=first))                    # her record shows it
+        self.sent()                                               # (her record is forwarded; not what is asked here)
         self.store.set_key(first)
         self.assertEqual(self.sent(), [])
 
@@ -312,6 +390,33 @@ class HandedOnOnceTest(unittest.TestCase):
         self.assertEqual(self.sent(), [(BOB, (), []), (ALICE, (first,), [])])
         self.core.push(ALICE, [self.store.own_body()])
         self.assertEqual(self.sent(), [(ALICE, (first,), ["djp3"])])
+
+    def test_a_grange_still_owed_its_entry_is_pushed_it_at_each_discovery_refresh(self):
+        """R6.23: what makes up for a hand-on that was lost. A grange repairs
+        with a neighbour only when it has no other live peer, so in a quiet
+        mesh nothing else would send it."""
+        for_alice, for_bob, for_zed = entry(), entry("bob", 1), entry("zed", 1)
+        for e in (for_alice, for_bob, for_zed):
+            self.store.set_key(e)
+        self.sent()                                               # the hand-ons, which this test supposes lost
+        self.assertEqual(self.core.offer_pending(), [])           # no address is bound to any of the three
+        self.core.on_incoming(ALICE, "alice")
+        self.core.on_incoming(BOB, "bob")
+        self.store.apply_body(body(gid="bob", key=for_bob))       # bob's record shows his
+        self.sent()
+        self.assertEqual(self.core.offer_pending(), [ALICE])
+        self.assertEqual(self.sent(), [(ALICE, (for_alice,), [])])
+        self.core.set_stale(True)                                 # nothing is sent while the image is stale
+        self.assertEqual((self.core.offer_pending(), self.sent()), ([], []))
+        self.core.set_stale(False)
+        self.clock.advance(self.store.cfg.discovery_s + 0.1)      # and the tick does it by itself
+        self.core.tick()
+        self.assertIn((ALICE, (for_alice,), []), self.sent())
+        self.core.failed.add(ALICE)                               # outside the live set: nothing is sent to it
+        self.core.discovery.answer[ALICE] = False
+        self.core.refresh_discovery()
+        self.core.failed.add(ALICE)
+        self.assertEqual((self.core.offer_pending(), self.sent()), ([], []))
 
     def test_the_last_push_of_a_leaving_grange_carries_it_too(self):
         """R5.38: a message to a grange, whatever the occasion."""

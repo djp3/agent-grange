@@ -419,6 +419,24 @@ class Core:
         self.repair(addr, kind="probe")
         return addr
 
+    def offer_pending(self) -> list:
+        """R6.23: once every DISCOVERY_SECONDS, a push to each live grange that
+        is still owed its key entry. The push has no records; R5.38 puts the
+        entry in it. It is what makes up for a hand-on that was lost: a grange
+        repairs with a neighbour only when it has no other live peer, so in a
+        quiet mesh nothing else would send it. Returns the addresses pushed
+        to."""
+        if not self._can_send():
+            return []
+        live = set(self.live())
+        owed = []
+        for gid in self.store.pending():
+            addr = self.find_address(gid)                 # the address the id is bound to, if any
+            if addr in live:
+                self.push(addr, [])
+                owed.append(addr)
+        return owed
+
     def repair_tick(self) -> Optional[str]:
         if not self._can_send():
             return None
@@ -440,6 +458,7 @@ class Core:
             self.next_discovery = self._next(self.next_discovery, self.cfg.discovery_s, now)
             self.refresh_discovery()
             self.probe()                              # every DISCOVERY_SECONDS
+            self.offer_pending()
         if now >= self.next_repair:
             self.next_repair = self._next(self.next_repair, self.cfg.repair_s, now)
             self.repair_tick()
