@@ -2809,11 +2809,13 @@ sends its own messages (R14.26).
   and `lead_agent_digest` in a repair, and `records`, `key_entries`, and
   `lead_agent_statements`. All that is left at the top is `proto`.
   - Each group sends its own messages, and no group's gossip bears on
-    another's. A message is about one group and holds that group's object
-    alone, whether it is a push, a repair request, or the answer to one. A list
-    is the form `groups` has wherever it appears: on the board it holds an
-    object for each group a grange carries (R14.17), and in a gossip message it
-    holds one.
+    another's. A message a grange sends only ever has one group in it (Don,
+    2026-12-23): it holds that group's object alone, whether it is a push, a
+    repair request, or the answer to one. A message whose `groups` holds no
+    object, or more than one, is refused with 400, as any malformed body is
+    (R9.10). A list is the form `groups` has wherever it appears: on the board
+    it holds an object for each group a grange carries (R14.17), and in a
+    gossip message it holds exactly one.
   - A group is a mesh of its own. All that sections 4 to 6 say of a mesh holds
     for each group by itself: its granges' records and their liveness, the live
     set and the neighbours, the ticks of repair, push, key entries, and
@@ -3168,12 +3170,14 @@ option of each is what this draft assumes.
    down with that: granges listed once at the top of a message for every group,
    and a group object holding only what belongs to lead agents, which says each
    grange's liveness once but lets every grange hear of every other and of the
-   groups it carries. Four smaller things are still this draft's own: the
-   groups a grange carries are a list in its `.env`; their super user keys are
-   a second list in the same order; a group's name follows the rule for an id;
-   and a gossip message holds one group object, so the list there always has
-   one entry. One thing follows from a super user for each group together with
-   a statement that names no group: a statement can be carried into a second
+   groups it carries. He has also settled that a message a grange sends only
+   ever has one group in it. The list in a gossip message then always has one
+   entry, and whether it stays a list there, as it is on the board, or becomes
+   the one object, is open. Three smaller things are still this draft's own:
+   the groups a grange carries are a list in its `.env`; their super user keys
+   are a second list in the same order; and a group's name follows the rule for
+   an id. One thing follows from a super user for each group together with a
+   statement that names no group: a statement can be carried into a second
    group whose super user has signed the same key (R14.23). Putting the group
    back into the signed text of a statement would close that, at the cost of a
    lead agent having to know its group.
