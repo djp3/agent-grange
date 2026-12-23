@@ -8,6 +8,7 @@ import json
 import threading
 import time
 import unittest
+from dataclasses import replace
 
 import freshness
 from grange.api_gossip import GossipApp, parse_reply
@@ -51,6 +52,7 @@ MESH = {
     "grange": STR, "address": STR, "group": STR, "proto": INT,
     "incarnation": INT, "rev": INT, "counter": INT, "cursor": INT, "uptime_s": NUM,
     "key": BOOL, "superuser_public_key_hash": Null(STR),
+    "key_entries": [{"grange": STR, "key_serial": INT, "in_record": BOOL}],
     "image": {"commit": STR, "tag": STR, "tag_commit": Null(STR),
               "verdict": OneOf("fresh", "ahead", "unverifiable", "unknown")},
     "freshness": {"last_polled": Null(STR), "last_summary": STR, "recheck_seconds": NUM, "polls": INT,
@@ -88,7 +90,8 @@ TAILNET = {
                  "ping": Null(dict(PING_RESULT, age_s=NUM))}],
 }
 PING = dict(PING_RESULT, peer=Null(STR), address=STR)
-GOSSIP_TOP = ["proto", "group", "superuser_public_key_hash", "from", "digest", "records"]     # 5.3, in its order
+GOSSIP_TOP = ["proto", "group", "superuser_public_key_hash", "from", "digest", "records",
+              "key_entries"]                                                                  # 5.3, in its order
 BODY = ["proto", "group", "grange", "incarnation", "counter", "rev", "farm_age_s", "farm_stale", "leaving", "key",
         "agents"]                                                                             # 4.2, in its order
 
@@ -314,6 +317,18 @@ class ViewsTest(unittest.TestCase):
         self.store.set_key(parse_key_entry(EXAMPLE["entry"]))
         answer = self.get("/v1/mesh/gossip?grange=djp3")
         self.assertEqual(answer["records"][0]["key"], EXAMPLE["entry"])
+        self.assertEqual(answer["key_entries"], [])                             # nothing is carried for itself
+
+    def test_it_shows_the_entry_a_message_to_that_grange_would_carry(self):
+        """R5.36, R5.38: the one remembered for the id, while its record does not show it."""
+        self.a_working_afternoon()
+        hers = replace(parse_key_entry(EXAMPLE["entry"]), grange="alice")       # not signed; the Store does not ask
+        self.assertEqual(self.get("/v1/mesh/gossip?grange=alice")["key_entries"], [])
+        self.store.set_key(hers)
+        answer = self.get("/v1/mesh/gossip?grange=alice")
+        self.assertEqual((answer["key_entries"], answer["records"][0]["key"]), ([hers.to_json()], None))
+        self.assertEqual(self.get("/v1/mesh/gossip?grange=frank")["key_entries"], [])
+        self.assertEqual(self.get("/v1/mesh")["key_entries"], [{"grange": "alice", "key_serial": 1, "in_record": False}])
 
     def test_asking_changes_nothing(self):
         """R5.36: nothing is merged, moved, counted, kept, or sent, and the daemon is not read."""

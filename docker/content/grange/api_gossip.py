@@ -8,8 +8,9 @@ Checks, in order, before any field is used: the stale image (503, R5.16),
 the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON
 (400), proto and group (409, R5.11), the sender's super user key (409, R5.34),
 the schema and caps (400, 413), in tailnet mode the identity check (403,
-R5.13), the signature on each key entry (403, R5.32), and last the serial of
-an entry in a body that would be taken (403, R5.35). Each refusal kind is
+R5.13), the signature on each key entry, in a record or beside the records
+(403, R5.32, R5.37), and last the serial of an entry in a body that would be
+taken (403, R5.35). Each refusal kind is
 logged once per peer and counted in /health, and the counted ones are kept by
 reason and source for /v1/mesh (R5.25).
 
@@ -45,12 +46,16 @@ def other_superuser(theirs, cfg) -> Optional[str]:
     return f"super user key {_hash_shown(theirs)} is not this grange's, {_hash_shown(cfg.superuser_hash)}"
 
 
-def unsigned_entry(records, cfg) -> Optional[str]:
-    """R5.32: the id of the first record whose key entry the super user did
-    not sign, or None. A grange with no super user key verifies nothing."""
+def unsigned_entry(records, cfg, beside=()) -> Optional[str]:
+    """R5.32, R5.37: the id of the first key entry the super user did not
+    sign, in a record or beside the records, or None. A grange with no super
+    user key verifies nothing."""
     for rec in records:
         if rec.key is not None and not rec.key.verified_by(cfg.superuser_key):
             return rec.grange
+    for entry in beside:
+        if not entry.verified_by(cfg.superuser_key):
+            return entry.grange
     return None
 
 
@@ -145,7 +150,7 @@ class GossipApp:
         if self.identity is not None and not self.identity(source_ip):
             return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
                                 "identity", len(raw))
-        unsigned = unsigned_entry(msg.records, self.cfg)
+        unsigned = unsigned_entry(msg.records, self.cfg, msg.key_entries)
         if unsigned is not None:
             return self._refuse("key", source_ip, 403,
                                 f"the key entry for {unsigned} is not signed by this mesh's super user",
@@ -186,7 +191,7 @@ def parse_reply(raw: bytes, cfg):
         return None
     if any(r.proto != PROTO or r.group != cfg.group for r in msg.records):
         return None
-    if unsigned_entry(msg.records, cfg) is not None:
+    if unsigned_entry(msg.records, cfg, msg.key_entries) is not None:
         return None
     return msg
 

@@ -117,16 +117,18 @@ than the current cursor answers at once, which covers a grange restart.
     this is asked, at most once every 2 seconds, and never on a timer.
   - `POST /v1/tailnet/ping?peer=<id or address>`: one ping to one grange
     device, one at a time, with a 2-second limit.
-- **A key entry** is put with `PUT /v1/key`: this grange's own public key,
-  signed by the mesh's super user (requirements sections 4.4 and 5.6). The
-  grange takes it only if it is for this grange's id and group and the
-  signature checks against `GRANGE_SUPERUSER_PUBLIC_KEY`, then carries it in
-  its record, so every board shows it as that grange's `key`. It is held in
-  memory: after a restart it is put again. An entry has a serial, which the
-  super user raises with each new key for a grange. A grange takes no entry
-  with a lower serial than the highest it has taken, for itself or for another
-  grange, so a replaced key cannot be put back (R4.14). Keys and signatures are
-  ML-DSA-44 (FIPS 204), a post-quantum signature scheme; the tailnet's
+- **A key entry** is put with `PUT /v1/key`: a grange's public key, signed by
+  the mesh's super user (requirements sections 4.4 and 5.6). Any grange takes
+  an entry for any grange of its group, as long as the signature checks against
+  `GRANGE_SUPERUSER_PUBLIC_KEY`, so the super user puts them all to one grange.
+  Gossip carries each to the grange it is for, which puts it in its record, and
+  every board then shows it as that grange's `key`. Entries are held in memory.
+  Every grange remembers the newest entry it has seen for each grange, so a
+  grange that restarts gets its own back from the first one it talks to. An
+  entry has a serial, which the super user raises with each new key for a
+  grange. A grange takes no entry with a lower serial than the one it
+  remembers, so a replaced key cannot be put back (R4.14). Keys and signatures
+  are ML-DSA-44 (FIPS 204), a post-quantum signature scheme; the tailnet's
   encryption is not post-quantum (R9.18).
 - All of these use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
   published, and nothing but the grange reaches into the sidecar (R9.14): a

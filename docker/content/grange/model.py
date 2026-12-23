@@ -14,9 +14,10 @@ from typing import NamedTuple, Optional
 
 from . import keys
 from .config import (MAX_AGENTS, MAX_BODIES_PER_MESSAGE, MAX_DIGEST_ENTRIES,
-                     MAX_STRING_BYTES, PROTO, is_grange_id)
+                     MAX_KEY_ENTRIES_PER_MESSAGE, MAX_STRING_BYTES, PROTO, is_grange_id)
 
 HASH_FIELD = "superuser_public_key_hash"        # R5.34: in the top section of a gossip message
+ENTRIES_FIELD = "key_entries"                   # R5.37: key entries beside the records
 
 INT_LIMIT = 1 << 63
 
@@ -337,14 +338,17 @@ def parse_digest(value, what: str = "digest") -> dict:
 
 @dataclass
 class GossipMessage:
-    """POST /v1/gossip body (5.3). A push has records and no digest; a repair
-    request has a digest and no records; a repair response has both."""
+    """POST /v1/gossip body (5.3). A push has records, key entries, or both,
+    and no digest; a repair request has a digest and no records; a repair
+    response has both. Any of them may carry key entries beside the records
+    (R5.37)."""
     proto: int
     group: str
     sender: str
     digest: Optional[dict]
     records: list
     superuser_hash: Optional[str] = None        # R5.34; None when the sender has no super user key
+    key_entries: tuple = ()                     # R5.37: KeyEntry, in the order they are to be taken
 
     @property
     def is_repair(self) -> bool:
@@ -355,6 +359,7 @@ class GossipMessage:
         if self.digest is not None:
             body["digest"] = {gid: e.to_json() for gid, e in self.digest.items()}
         body["records"] = [r.to_json() for r in self.records]
+        body[ENTRIES_FIELD] = [e.to_json() for e in self.key_entries]
         return body
 
 
@@ -367,7 +372,7 @@ def gossip_header(value):
 
 def parse_gossip(value) -> GossipMessage:
     obj = _object(value, "body")
-    for key in ("proto", "group", HASH_FIELD, "from"):
+    for key in ("proto", "group", HASH_FIELD, "from", ENTRIES_FIELD):
         if key not in obj:
             raise bad(f"body lacks {key!r}")
     if obj[HASH_FIELD] is not None and not keys.is_key_hash(obj[HASH_FIELD]):
@@ -375,10 +380,18 @@ def parse_gossip(value) -> GossipMessage:
     records = _list(obj.get("records", []), "records")
     if len(records) > MAX_BODIES_PER_MESSAGE:
         raise too_big(f"records has {len(records)} bodies; at most {MAX_BODIES_PER_MESSAGE}")
+    entries = _list(obj[ENTRIES_FIELD], ENTRIES_FIELD)
+    if len(entries) > MAX_KEY_ENTRIES_PER_MESSAGE:
+        raise too_big(f"{ENTRIES_FIELD} has {len(entries)} entries; at most {MAX_KEY_ENTRIES_PER_MESSAGE}")
+    group = _string(obj["group"], "group")
+    key_entries = tuple(parse_key_entry(e, f"{ENTRIES_FIELD}[{i}]") for i, e in enumerate(entries))
+    if any(e.group != group for e in key_entries):
+        raise bad(f"{ENTRIES_FIELD} holds an entry for another group than the message's")      # R5.37
     digest = obj.get("digest")
     return GossipMessage(
         proto=_int(obj["proto"], "proto"),
-        group=_string(obj["group"], "group"),
+        group=group,
+        key_entries=key_entries,
         sender=_id(obj["from"], "from"),
         superuser_hash=obj[HASH_FIELD],
         digest=None if digest is None else parse_digest(digest),

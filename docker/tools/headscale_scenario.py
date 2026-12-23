@@ -62,7 +62,7 @@ RESULTS: list = []
 GOSSIP_PROBE = (
     "import json,sys,urllib.request,urllib.error\n"
     "b=json.dumps({'proto':2,'group':'default','superuser_public_key_hash':None,'from':'probe',"
-    "'digest':{},'records':[]}).encode()\n"
+    "'digest':{},'records':[],'key_entries':[]}).encode()\n"
     "r=urllib.request.Request('http://'+sys.argv[1]+':7789/v1/gossip',data=b,method='POST')\n"
     "try:\n  print(urllib.request.urlopen(r,timeout=4).status)\n"
     "except urllib.error.HTTPError as e:\n  print(e.code)\n"

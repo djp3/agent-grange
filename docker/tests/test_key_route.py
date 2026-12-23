@@ -87,9 +87,10 @@ class KeyRouteTest(Route):
             (400, {**good, "signed": {**good["signed"], "key_serial": 0}}),
             (400, {**good, "sig": good["sig"][:-4]}),
             (413, b" " * 8193),
-            (409, self.boss.entry("alice")),
             (409, self.boss.entry("djp3", group="other")),
+            (409, self.boss.entry("alice", group="other")),
             (403, self.other.entry("djp3")),
+            (403, self.other.entry("alice")),
             (403, {**good, "signed": {**good["signed"], "public_key": self.other.public}}),
             (403, {**good, "signed": {**good["signed"], "key_serial": 2}}),    # a serial is under the signature
         ]
@@ -101,6 +102,24 @@ class KeyRouteTest(Route):
         self.assertEqual(self.put(good), (204, None))                  # 8192 bytes is room enough
         self.assertEqual(self.request("PUT", "/v1/key", raw=json.dumps(good, indent=8).encode())[0], 204)
 
+    def test_an_entry_for_another_grange_is_taken_and_remembered(self):
+        """R5.29, R5.30: which grange it is for does not matter. Nothing of this grange's own changes."""
+        hers = self.boss.entry("alice", key_serial=2)
+        before = self.request("GET", "/v1/agents")[1]
+        self.assertEqual(self.put(hers), (204, None))
+        self.assertEqual(self.request("GET", "/v1/agents")[1], before)          # her record is what will show it
+        self.assertEqual((self.own(), self.store.rev), (None, 1))
+        mesh = self.request("GET", "/v1/mesh")[1]
+        self.assertEqual((mesh["key"], mesh["key_entries"]),
+                         (False, [{"grange": "alice", "key_serial": 2, "in_record": False}]))
+        self.assertEqual(self.put(hers), (204, None))                           # the same again: nothing
+        status, answer = self.put(self.boss.entry("alice", key_serial=1))
+        self.assertEqual((status, answer["error"]),
+                         (409, "the entry has serial 1, and this grange remembers serial 2 for alice"))
+        self.assertEqual(self.put(self.boss.entry("djp3"))[0], 204)              # its own is still its own
+        self.assertEqual([(e["grange"], e["in_record"]) for e in self.request("GET", "/v1/mesh")[1]["key_entries"]],
+                         [("alice", False), ("djp3", True)])
+
     def test_an_entry_with_a_lower_serial_than_one_taken_is_409(self):
         """R4.14, the last check of R5.29. An equal serial is not lower."""
         second = self.boss.entry("djp3", key_serial=2)
@@ -109,7 +128,7 @@ class KeyRouteTest(Route):
         rev, cursor = self.store.rev, self.store.cursor
         status, answer = self.put(self.boss.entry("djp3", key_serial=1))
         self.assertEqual((status, answer["error"]),
-                         (409, "the entry has serial 1, and this grange has taken serial 2"))
+                         (409, "the entry has serial 1, and this grange remembers serial 2 for djp3"))
         self.assertEqual((self.own(), self.store.rev, self.store.cursor, len(self.events)),
                          (second.to_json(), rev, cursor, 2))
         self.assertEqual(self.put(second), (204, None))                           # the one it holds: nothing
