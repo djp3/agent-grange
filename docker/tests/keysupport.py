@@ -10,9 +10,11 @@ import unittest
 from pathlib import Path
 
 from grange import keys
-from grange.model import KeyEntry
+from grange.model import Agent, KeyEntry, Statement
 
-EXAMPLE = json.loads((Path(__file__).resolve().parent / "key_example.json").read_text())
+# The key entry of requirements 4.4 and the statement of 4.5, whole, with the super user's public
+# key the entry verifies against.
+EXAMPLE = json.loads((Path(__file__).resolve().parent / "statement_example.json").read_text())
 
 
 def available() -> bool:
@@ -64,9 +66,48 @@ class Signer:
         lib.EVP_MD_CTX_free(ctx)
         return base64.b64encode(sig.raw[:size.value]).decode("ascii")
 
-    def entry(self, grange: str, group: str = "default", public_key: str = None, key_serial: int = 1) -> KeyEntry:
-        """A key entry for `grange`, signed by this key. `public_key` is the
-        grange's; one is made when none is given."""
+    def entry(self, lead_agent: str, group: str = "default", public_key: str = None, key_serial: int = 1) -> KeyEntry:
+        """A key entry for `lead_agent`, signed by this key as its group's
+        super user. `public_key` is the lead agent's; one is made when none is
+        given."""
         public_key = public_key or Signer().public
-        text = keys.signed_text(keys.FORMAT_VERSION, group, grange, key_serial, public_key)
-        return KeyEntry(group=group, grange=grange, key_serial=key_serial, public_key=public_key, sig=self.sign(text))
+        text = keys.signed_text(keys.FORMAT_VERSION, group, lead_agent, key_serial, public_key)
+        return KeyEntry(group=group, lead_agent=lead_agent, key_serial=key_serial, public_key=public_key,
+                        sig=self.sign(text))
+
+    def statement(self, lead_agent: str, statement_serial: int, expires_at: int, agents=(), group: str = "default",
+                  key_serial: int = 1) -> Statement:
+        """A statement signed by this key as the lead agent's own."""
+        agents = tuple(agents)
+        text = keys.statement_text(keys.FORMAT_VERSION, group, lead_agent, key_serial, statement_serial, expires_at,
+                                   (a.fields() for a in agents))
+        return Statement(group=group, lead_agent=lead_agent, key_serial=key_serial, statement_serial=statement_serial,
+                         expires_at=expires_at, agents=agents, sig=self.sign(text))
+
+
+class Lead:
+    """A lead agent for a test: its id, its key, and the key entry a super
+    user signed for it."""
+
+    def __init__(self, superuser: Signer, lead_agent: str, group: str = "default", key_serial: int = 1):
+        self.superuser, self.id, self.group, self.key_serial = superuser, lead_agent, group, key_serial
+        self.signer = Signer()
+        self.entry = superuser.entry(lead_agent, group, self.signer.public, key_serial)
+        self.serial = 0
+
+    def new_key(self) -> KeyEntry:
+        """A new key pair, and its entry with the next key serial."""
+        self.signer = Signer()
+        self.key_serial += 1
+        self.serial = 0
+        self.entry = self.superuser.entry(self.id, self.group, self.signer.public, self.key_serial)
+        return self.entry
+
+    def statement(self, expires_at: int, agents=(), serial: int = None) -> Statement:
+        """The next statement, or the one with the serial given."""
+        self.serial = serial if serial is not None else self.serial + 1
+        return self.signer.statement(self.id, self.serial, expires_at, agents, self.group, self.key_serial)
+
+
+def agent(name: str, state: str = "busy", account: str = "djp3") -> Agent:
+    return Agent(github_account=account, agent_name=name, state=state)

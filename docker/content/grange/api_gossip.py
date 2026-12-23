@@ -1,18 +1,19 @@
 """POST /v1/gossip: one endpoint, one body schema, two uses (5.3).
 
-  push    records in, no digest: merge, answer 204 (R5.10)
-  repair  digest in, no records: merge the digest for liveness, answer 200
-          with our digest plus every body the requester lacks or holds older
+  push    what has changed in one group, and no digest: merge, answer 204
+  repair  the sender's whole list of granges and its digest of lead agents:
+          merge the list, answer 200 with our own list and digest, and the
+          key entries and statements the requester lacks (R5.10, R5.40)
 
 Checks, in order, before any field is used: the stale image (503, R5.16),
-the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON
-(400), proto and group (409, R5.11), the sender's super user key (409, R5.34),
-the schema and caps (400, 413), in tailnet mode the identity check (403,
-R5.13), the signature on each key entry, in a record or beside the records
-(403, R5.32, R5.37), and last the serial of an entry in a body that would be
-taken (403, R5.35). Each refusal kind is
-logged once per peer and counted in /health, and the counted ones are kept by
-reason and source for /v1/mesh (R5.25).
+the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON and
+the group object (400, R5.39), proto (409, R5.11), a group this grange does
+not carry (409, with the groups it does carry, R5.11), the sender's super user
+key for the group (409, R5.34), the schema and caps (400, 413), in tailnet
+mode the identity check (403, R5.13), and last the signatures: every key
+entry, and every statement that would be taken (403, R5.41). Each refusal
+kind is logged once per peer and counted in /health, and the counted ones are
+kept by reason and source for /v1/mesh (R5.25).
 
 `GossipApp.handle` is the whole of it without HTTP, so the simulation drives
 exactly what the HTTP handler does. `parse_reply` is the client side.
@@ -26,8 +27,8 @@ from urllib.parse import urlsplit
 from .config import MAX_GOSSIP_BYTES, MAX_REFUSALS, PROTO
 from .httpbase import JsonHandler
 from .keys import is_key_hash
-from .model import HASH_FIELD, ValidationError, decode_json, gossip_header, json_size, parse_gossip
-from .state import OlderKey
+from .model import ValidationError, decode_json, gossip_header, json_size, parse_gossip
+from .state import Refusal
 
 
 def _hash_shown(value) -> str:
@@ -38,25 +39,13 @@ def _hash_shown(value) -> str:
     return value[:19] if is_key_hash(value) else "something that is not a hash"
 
 
-def other_superuser(theirs, cfg) -> Optional[str]:
-    """R5.34: why a message is refused for the super user key its sender has,
-    or None when that is this grange's own."""
-    if theirs == cfg.superuser_hash:
+def other_superuser(theirs, cfg, group: str) -> Optional[str]:
+    """R5.34: why a message is refused for the super user key its sender has
+    for the group, or None when that is this grange's own."""
+    mine = cfg.superuser_hash(group)
+    if theirs == mine:
         return None
-    return f"super user key {_hash_shown(theirs)} is not this grange's, {_hash_shown(cfg.superuser_hash)}"
-
-
-def unsigned_entry(records, cfg, beside=()) -> Optional[str]:
-    """R5.32, R5.37: the id of the first key entry the super user did not
-    sign, in a record or beside the records, or None. A grange with no super
-    user key verifies nothing."""
-    for rec in records:
-        if rec.key is not None and not rec.key.verified_by(cfg.superuser_key):
-            return rec.grange
-    for entry in beside:
-        if not entry.verified_by(cfg.superuser_key):
-            return entry.grange
-    return None
+    return f"super user key {_hash_shown(theirs)} for {group} is not this grange's, {_hash_shown(mine)}"
 
 
 class GossipApp:
@@ -74,9 +63,10 @@ class GossipApp:
         self._lock = threading.Lock()
 
     def _refuse(self, kind: str, source: str, status: int, message: str, counter: Optional[str] = None,
-                size: int = 0):
+                size: int = 0, group: Optional[str] = None, extra: Optional[dict] = None):
         """`counter` is the /health counter the refusal falls under; `size` is
-        the refused body's length, for the address's ledger."""
+        the refused body's length, for the address's ledger in `group`.
+        `extra` goes into the refusal beside its `error` text."""
         if counter is not None and self.stats is not None:
             self.stats.count(counter)
         with self._lock:
@@ -87,8 +77,9 @@ class GossipApp:
         if first:
             self.log(f"gossip: refused {kind} from {source} with {status}: {message} (logged once per peer)")
         body = {"error": message}
+        body.update(extra or {})
         if self.core is not None:
-            self.core.on_refused(self.core.address_for_source(source), status, size, json_size(body))
+            self.core.on_refused(self.core.address_for_source(source), status, size, json_size(body), group)
         return status, body
 
     def _note_refusal(self, counter: str, source: str, status: int, message: str) -> None:
@@ -122,78 +113,68 @@ class GossipApp:
             return self._refuse("size", source_ip, 413, "body exceeds 1 MiB", "overflow", len(raw))
         try:
             obj = decode_json(raw)
-            proto, group = gossip_header(obj)
+            proto, group, their_hash = gossip_header(obj)
         except ValidationError as e:
             return e.status, {"error": e.message}
         if proto != PROTO:
             return self._refuse("proto", source_ip, 409, f"proto {proto!r}, this grange speaks {PROTO}", "proto",
                                 len(raw))
-        if group != self.cfg.group:
-            return self._refuse("group", source_ip, 409, f"group {group!r} is not {self.cfg.group!r}", "group",
-                                len(raw))
-        mismatch = other_superuser(obj.get(HASH_FIELD), self.cfg)
+        if not self.cfg.carries(group):
+            # R5.11: the refusal names the groups this grange does carry, so that the sender need
+            # not ask again. It names them to a grange only.
+            if self.identity is not None and not self.identity(source_ip):
+                return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
+                                    "identity", len(raw))
+            return self._refuse("group", source_ip, 409, f"this grange does not carry the group {group!r}", "group",
+                                len(raw), extra={"groups": list(self.cfg.group_names)})
+        mismatch = other_superuser(their_hash, self.cfg, group)
         if mismatch is not None:
-            return self._refuse("superuser", source_ip, 409, mismatch, "superuser", len(raw))
+            return self._refuse("superuser", source_ip, 409, mismatch, "superuser", len(raw), group)
         try:
             msg = parse_gossip(obj)
         except ValidationError as e:
             if e.status == 413:
-                return self._refuse("caps", source_ip, 413, e.message, "overflow", len(raw))
+                return self._refuse("caps", source_ip, 413, e.message, "overflow", len(raw), group)
             return e.status, {"error": e.message}
-        for rec in msg.records:
-            if rec.proto != PROTO or rec.group != self.cfg.group:
-                kind = "proto" if rec.proto != PROTO else "group"
-                return self._refuse(kind, source_ip, 409, f"a body carries {kind} that does not match", kind,
-                                    len(raw))
-        if msg.digest is not None and msg.records:
-            return 400, {"error": "a repair request carries a digest and no records; this has both"}
+        if msg.digest is not None and (msg.key_entries or msg.statements):
+            return 400, {"error": "a repair request carries the list of granges and a digest, and no key entries "
+                                  "or statements; this has both"}
         if self.identity is not None and not self.identity(source_ip):
             return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
-                                "identity", len(raw))
-        unsigned = unsigned_entry(msg.records, self.cfg, msg.key_entries)
-        if unsigned is not None:
-            return self._refuse("key", source_ip, 403,
-                                f"the key entry for {unsigned} is not signed by this mesh's super user",
-                                "key", len(raw))
+                                "identity", len(raw), group)
 
         addr = self.core.address_for_source(source_ip) if self.core is not None else None
         addr = addr or source_ip
-        if msg.digest is None:
-            try:
+        try:
+            if msg.digest is None:
                 self.store.take_push(msg, source=addr)
-            except OlderKey as older:                     # R5.35, after the signatures: only a verified
-                return self._refuse("key", source_ip, 403, str(older), "key", len(raw))   # entry gets this far
-            reply, lag, kind = None, None, "push"
-            status = 204
-        else:
-            answer = self.store.answer_repair(msg, source=addr)
-            reply, lag, kind = answer.to_json(), len(answer.records), "repair"
-            status = 200
+                reply, lag, kind, status = None, None, "push", 204
+            else:
+                answer = self.store.answer_repair(msg, source=addr)
+                reply, lag, kind, status = answer.to_json(), len(answer.key_entries) + len(answer.statements), "repair", 200
+        except Refusal as refusal:                        # R5.41: a signature that does not check
+            return self._refuse(refusal.counter or "key", source_ip, refusal.status, refusal.message,
+                                refusal.counter, len(raw), group)
         if self.core is not None:
-            self.core.on_incoming(addr, msg.sender, kind=kind, status=status, bytes_in=len(raw),
+            self.core.on_incoming(addr, msg.sender, group, kind=kind, status=status, bytes_in=len(raw),
                                   bytes_out=json_size(reply) if reply is not None else 0, lag=lag)
         elif self.stats is not None:
             self.stats.gossip_ok()
         return status, reply
 
 
-def parse_reply(raw: bytes, cfg):
-    """A repair response, validated as strictly as a request. None if unusable."""
+def parse_reply(raw: bytes, cfg, group: str):
+    """A repair answer about `group`, validated as strictly as a request. None
+    if unusable. Its signatures are checked when it is merged (R5.41)."""
     try:
         obj = decode_json(raw)
-        proto, group = gossip_header(obj)
-        if proto != PROTO or group != cfg.group or other_superuser(obj.get(HASH_FIELD), cfg) is not None:
+        proto, name, their_hash = gossip_header(obj)
+        if proto != PROTO or name != group or other_superuser(their_hash, cfg, group) is not None:
             return None
         msg = parse_gossip(obj)
     except ValidationError:
         return None
-    if msg.digest is None:
-        return None
-    if any(r.proto != PROTO or r.group != cfg.group for r in msg.records):
-        return None
-    if unsigned_entry(msg.records, cfg, msg.key_entries) is not None:
-        return None
-    return msg
+    return msg if msg.digest is not None else None
 
 
 def make_handler(app: GossipApp, fresh_cfg=None, fresh_state=None):

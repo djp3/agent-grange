@@ -1,7 +1,7 @@
 """Time-driven transitions, once a second (plan phase 2).
 
-Each run: expire peers (R6.4), notice a resume (R6.22), re-evaluate the local
-farm_stale (R6.3). A resume is a gap since the previous run longer than
+Each run: expire granges (R6.4) and statements whose time has come (R4.20),
+and notice a resume (R6.22). A resume is a gap since the previous run longer than
 RESUME_GAP_SECONDS on the monotonic clock: the process was paused or the
 machine slept with the clock running on. The gossip core acts on it.
 """
@@ -44,7 +44,6 @@ class Ticker:
             self.log(f"resume: {gap:.1f}s since the previous tick; bumping and repairing now")
             if self.on_resume is not None:
                 self.on_resume(gap)
-        self.store.evaluate_farm_stale()
         return resumed
 
     def _loop(self) -> None:

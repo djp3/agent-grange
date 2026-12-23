@@ -9,6 +9,11 @@ them: a fake clock, a fake transport with a per-hop latency that can cut
 links and counts bytes, and a fake discovery whose online hint follows
 whether a grange is up, with a configurable lag.
 
+Each grange has a lead agent beside it, which signs a statement of its agents
+and puts it to that grange, and signs again every `sign_every` seconds
+(R4.20). The signatures are real: the mesh has a super user key, and every
+key entry and statement is checked as a running grange checks it.
+
 Failure timing follows the runtime: an unreachable address fails after
 CONNECT_TIMEOUT_SECONDS; a paused process accepts the connection and never
 answers, so it fails after EXCHANGE_TIMEOUT_SECONDS.
@@ -25,8 +30,12 @@ from grange.api_gossip import GossipApp, parse_reply
 from grange.config import Config
 from grange.gossip import Core, Result
 from grange.model import Agent, encode_json
-from grange.state import FORWARD, LOCAL, Store
+from grange.state import STATEMENT, Refusal, Store
 from grange.ticker import Ticker
+
+from keysupport import Lead, Signer
+
+GROUP = "default"
 
 WALL0 = 1_763_974_800.0
 HTTP_OVERHEAD = 150                  # bytes per request and per response, headers included in the count
@@ -68,7 +77,7 @@ class SimTransport:
 
 
 class Node:
-    def __init__(self, sim, addr: str, gid: str, agents: int, wall_offset: float = 0.0):
+    def __init__(self, sim, addr: str, gid: str, agents: int, wall_offset: float = 0.0, groups=None):
         self.sim = sim
         self.addr = addr
         self.ip = addr.rpartition(":")[0]
@@ -77,17 +86,20 @@ class Node:
         self.gen = 0
         self.history = [(sim.now, True)]          # (time, up) for the hint
         self.expired: list = []                   # (time, gid) this node expired
-        self.accepted: dict = {}                  # (gid, incarnation, rev) -> first time held
+        self.accepted: dict = {}                  # (lead agent, key serial, statement serial) -> first time held
         self.n_agents = agents
-        self.farm_alive = True
+        self.lead_alive = True
         self.hints_withheld = False               # this grange lost headscale: every hint offline
+        self.groups = groups                      # None: the mesh's one group
+        self.lead = Lead(sim.superuser, f"lead-{gid}") if agents is not None else None
+        self.agents = [Agent(gid, f"{gid}-pr-{k} task", "busy") for k in range(agents or 0)]
         self.build(wall_offset)
 
     def build(self, wall_offset: float = 0.0) -> None:
         sim = self.sim
         self.gen += 1
         self.clock = SimClock(sim, wall_offset)
-        self.cfg = sim.cfg.with_(grange_id=self.gid)
+        self.cfg = sim.cfg.with_(grange_id=self.gid, **({"groups": self.groups} if self.groups else {}))
         self.store = Store(self.cfg, self.clock, log=self.logline)
         self.core = Core(self.store, self.cfg, self.clock, SimTransport(sim, self), SimDiscovery(sim, self),
                          self.addr, rng=random.Random(sim.rng.random()), log=self.logline)
@@ -97,34 +109,55 @@ class Node:
                              on_expire=lambda gone: self.expired.extend((sim.now, g) for g in gone))
         self.store.subscribe(self._on_event)
         self.logs: list = []
-        self.agents = [Agent(self.gid, f"{self.gid}-pr-{k} task", "busy") for k in range(self.n_agents)]
 
     def logline(self, msg: str) -> None:
         self.logs.append((self.sim.now, msg))
 
     def _on_event(self, ev) -> None:
-        r = ev.record
-        if r is None:                             # a key entry being handed on (R6.23), not a body
-            return
-        self.accepted.setdefault((r.grange, r.incarnation, r.rev), self.sim.now)
+        if ev.kind == STATEMENT:                  # a statement that is a change, as it is first held here
+            s = ev.statement
+            self.accepted.setdefault((s.lead_agent, s.key_serial, s.statement_serial), self.sim.now)
 
-    def holds(self, gid: str, rev: int, incarnation: Optional[int] = None) -> bool:
-        rec = self.store.body(gid)
-        return rec is not None and rec.rev >= rev and (incarnation is None or rec.incarnation == incarnation)
+    def sign(self) -> Optional[tuple]:
+        """The lead agent signs its list again and puts it to this grange.
+        Returns (lead agent, key serial, statement serial), or None when the
+        grange would not take it."""
+        if self.lead is None:
+            return None
+        stmt = self.lead.statement(self.store.now_ms() + int(self.sim.stands_for * 1000), self.agents)
+        try:
+            self.store.put_statement(stmt)
+        except Refusal:
+            return None
+        return (stmt.lead_agent, stmt.key_serial, stmt.statement_serial)
+
+    def holds(self, lead: str, version: tuple) -> bool:
+        """Whether this grange holds a statement of `lead` at least that new."""
+        stmt = self.store.statement(GROUP, lead)
+        return stmt is not None and stmt.version() >= tuple(version)
 
     def board(self) -> set:
-        return {g["grange"] for g in self.store.picture()["granges"]}
+        """The lead agents on this grange's board."""
+        return {lead["lead_agent"] for g in self.store.picture()["groups"] for lead in g["lead_agents"]}
+
+    def listed(self, group: str = GROUP) -> set:
+        """The other granges in this grange's list, for one group."""
+        return self.store.grange_ids(group)
 
 
 class Sim:
     def __init__(self, n: int = 0, latency: float = 0.05, seed: int = 1, hint_lag: float = 30.0,
-                 agents: int = 10, **cfg):
+                 agents: Optional[int] = 10, sign_every: float = 300.0, stands_for: Optional[float] = None, **cfg):
         self.now = 0.0
         self.latency = latency
         self.hint_lag = hint_lag
         self.rng = random.Random(seed)
+        self.superuser = Signer()                 # the one group's super user
+        cfg.setdefault("groups", ((GROUP, self.superuser.public),))
         self.cfg = Config(grange_id="sim", **cfg)
-        self.agents_per = agents
+        self.agents_per = agents                  # None: granges with no lead agent beside them
+        self.sign_every = sign_every              # how often a lead agent signs again (R4.20)
+        self.stands_for = stands_for if stands_for is not None else 3 * sign_every
         self.nodes: dict = {}                     # addr -> Node
         self._queue: list = []
         self._seq = itertools.count()
@@ -141,19 +174,23 @@ class Sim:
         return list(self.nodes)
 
     def add(self, gid: Optional[str] = None, addr: Optional[str] = None, start: bool = True,
-            wall_offset: float = 0.0) -> Node:
+            wall_offset: float = 0.0, groups=None) -> Node:
         i = len(self.nodes) + 1
         addr = addr or f"100.64.{i // 250}.{i % 250 + 1}:7789"
         gid = gid or f"g{i:03}"
-        node = Node(self, addr, gid, self.agents_per, wall_offset)
+        node = Node(self, addr, gid, self.agents_per, wall_offset, groups)
         self.nodes[addr] = node
         if start:
             self.start(node)
         return node
 
     def start(self, node: Node) -> None:
+        """The grange starts. Its lead agent's key entry is put to it, as a
+        super user would put it, and the lead agent puts its first statement."""
         node.state = UP
-        node.store.set_agents(node.agents)
+        if node.lead is not None and node.cfg.carries(GROUP):
+            node.store.put_key(node.lead.entry)
+            node.sign()
         node.core.start()
         self._schedule_node(node)
 
@@ -172,16 +209,17 @@ class Sim:
             node.ticker.run_once()
             self.at(self.now + 1.0, ticker_tick)
 
-        def farm_tick():
+        def lead_tick():
             if node.gen != gen or node.state != UP:
                 return
-            if node.farm_alive:
-                node.store.set_agents(node.agents)      # farm's heartbeat push (R5.2)
-            self.at(self.now + 30.0, farm_tick)
+            if node.lead_alive:
+                node.sign()                             # the lead agent signs again before its statement expires
+            self.at(self.now + self.sign_every, lead_tick)
 
         self.at(self.now, core_tick)
         self.at(self.now + 1.0, ticker_tick)
-        self.at(self.now + 30.0 * self.rng.random(), farm_tick)
+        if node.lead is not None:
+            self.at(self.now + self.sign_every * self.rng.random(), lead_tick)
 
     def _set_state(self, node: Node, state: str) -> None:
         was_up = node.state == UP
@@ -190,7 +228,7 @@ class Sim:
             node.history.append((self.now, state == UP))
 
     def kill(self, node: Node) -> None:
-        """The process dies without a leaving body; nothing answers."""
+        """The process dies without a leaving entry; nothing answers."""
         self._set_state(node, DOWN)
         node.gen += 1
 
@@ -271,9 +309,11 @@ class Sim:
                 ok = 200 <= status < 300
                 resp = None
                 if ok and expect_reply:
-                    resp = parse_reply(reply, sender.cfg)
+                    resp = parse_reply(reply, sender.cfg, msg.group)
                     ok = resp is not None
-                self._finish(sender, sgen, done, Result(ok, status, resp))
+                groups = body.get("groups") if not ok and isinstance(body, dict) else None
+                self._finish(sender, sgen, done,
+                             Result(ok, status, resp, groups=tuple(groups) if groups is not None else None))
             self.at(self.now + self.latency, back)
         self.at(self.now + self.latency, arrive)
 
@@ -300,25 +340,23 @@ class Sim:
         return [n for n in self.nodes.values() if n.state == UP]
 
     def change(self, node: Node) -> tuple:
-        """Flip one agent's state on `node`. Returns (gid, incarnation, rev, t0)."""
+        """Flip one agent's state on `node`, and have its lead agent sign and
+        put the new list. Returns (lead agent, key serial, statement serial, t0)."""
         k = self.rng.randrange(len(node.agents))
         a = node.agents[k]
-        node.agents[k] = Agent(a.owner, a.name, "waiting" if a.state == "busy" else "busy")
-        node.store.set_agents(node.agents)
-        return node.gid, node.store.incarnation, node.store.rev, self.now
+        node.agents[k] = Agent(a.github_account, a.agent_name, "waiting" if a.state == "busy" else "busy")
+        return node.sign() + (self.now,)
 
     def convergence(self, change: tuple, nodes=None) -> Optional[float]:
         """Seconds until every node in `nodes` held the change, or None."""
-        gid, inc, rev, t0 = change
+        lead, key_serial, serial, t0 = change
         worst = 0.0
         for n in (nodes if nodes is not None else self.up_nodes()):
-            if n.gid == gid:
-                continue
-            t = n.accepted.get((gid, inc, rev))
+            t = n.accepted.get((lead, key_serial, serial))
             if t is None:
-                if not n.holds(gid, rev, inc):
+                if not n.holds(lead, (key_serial, serial)):
                     return None
-                continue                         # held by a later rev already
+                continue                         # held by a later statement already
             worst = max(worst, t - t0)
         return worst
 

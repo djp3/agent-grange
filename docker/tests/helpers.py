@@ -6,41 +6,60 @@ from grange.config import Config
 from grange.model import Agent
 from grange.state import Store
 
+GROUP = "default"
+
 
 class Logs(list):
     def __call__(self, msg: str) -> None:
         self.append(msg)
 
 
-def make_store(gid: str, clock: FakeClock | None = None, **cfg) -> Store:
+def make_store(gid: str, clock: FakeClock | None = None, superuser_key: str = "", groups=None, **cfg) -> Store:
+    """A Store that carries `groups`, ((name, super user key), ...), or the
+    one group `default` with `superuser_key`."""
     clock = clock or FakeClock()
-    store = Store(Config(grange_id=gid, **cfg), clock, log=Logs())
+    groups = tuple(groups) if groups is not None else ((GROUP, superuser_key),)
+    store = Store(Config(grange_id=gid, groups=groups, **cfg), clock, log=Logs())
     store.events = []
     store.subscribe(store.events.append)
     return store
 
 
-def agent(name: str, state: str = "busy", owner: str = "djp3") -> Agent:
-    return Agent(owner=owner, name=name, state=state)
+def agent(name: str, state: str = "busy", account: str = "djp3") -> Agent:
+    return Agent(github_account=account, agent_name=name, state=state)
 
 
-def repair(requester: Store, responder: Store, req_addr: str = None, resp_addr: str = None) -> None:
-    """One repair exchange, R5.10: request, response, follow-up push."""
+def now_ms(store: Store) -> int:
+    return store.now_ms()
+
+
+def repair(requester: Store, responder: Store, group: str = GROUP, req_addr: str = None, resp_addr: str = None) -> None:
+    """One repair exchange about one group, R5.10: request, answer, follow-up push."""
     req_addr = req_addr or requester.grange_id
     resp_addr = resp_addr or responder.grange_id
-    request = requester.repair_request()
-    response = responder.answer_repair(request, source=req_addr)
-    followup = requester.take_repair_response(response, source=resp_addr)
-    if followup:
-        responder.take_push(requester.push_message(followup), source=req_addr)
+    answer = responder.answer_repair(requester.repair_request(group), source=req_addr)
+    entries, statements = requester.take_repair_response(answer, source=resp_addr)
+    for msg in requester.push_messages(group, None, entries, statements):
+        responder.take_push(msg, source=req_addr)
 
 
-def push(sender: Store, receiver: Store, record=None, addr: str = None) -> list:
-    """One push of the sender's own body (or a given record)."""
-    record = record if record is not None else sender.own_body()
-    return receiver.take_push(sender.push_message([record]), source=addr or sender.grange_id)
+def push(sender: Store, receiver: Store, group: str = GROUP, granges=None, entries=(), statements=(),
+         addr: str = None) -> None:
+    """One push from `sender`: its own entry when nothing is given."""
+    if granges is None and not entries and not statements:
+        granges = {sender.grange_id: sender.own_entry()}
+    for msg in sender.push_messages(group, granges, entries, statements):
+        receiver.take_push(msg, source=addr or sender.grange_id)
 
 
-def board(store: Store) -> dict:
-    """grange id -> entry of the picture."""
-    return {g["grange"]: g for g in store.picture()["granges"]}
+def board(store: Store, group: str = GROUP) -> dict:
+    """lead agent id -> its entry on the board, for one group."""
+    for g in store.picture()["groups"]:
+        if g["name"] == group:
+            return {lead["lead_agent"]: lead for lead in g["lead_agents"]}
+    return {}
+
+
+def listed(store: Store, group: str = GROUP) -> set:
+    """The ids of the other granges in a group's list."""
+    return store.grange_ids(group)
