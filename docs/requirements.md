@@ -2839,11 +2839,28 @@ sends its own messages (R14.26).
     set and the neighbours, the ticks of repair, push, key entries, and
     statements. A grange's id, `incarnation`, and `counter` are the grange's
     own, and the same in every group it carries.
-  - Which groups a grange carries is set in its `.env`, as `GRANGE_GROUPS`, a
-    list of names with commas between them, in place of `GRANGE_GROUP`. Empty
-    means `default` alone, and a grange carries at most 16. A group's name
-    follows the rule for `GRANGE_ID` (section 7; Don, 2026-12-23), so that
-    names can stand in one line and need no care where they are shown (R9.16).
+  - Which groups a grange carries, and the public key of each group's super
+    user, are set in its `.env` as `GRANGE_GROUPS` (Don, 2026-12-23). Its value
+    is one JSON object: each name in it is a group, and each value is that
+    group's super user's public key, written as `GRANGE_SUPERUSER_PUBLIC_KEY`
+    is now, or `null` for a group with no super user key.
+
+    ```
+    GRANGE_GROUPS='{"default": "ml-dsa-44:0X…", "staging": "ml-dsa-44:Jq…"}'
+    ```
+
+    The value is written in single quotes, or in none. A `.env` holds one
+    string to a name and nothing with parts, so the object is one line, about
+    3,600 characters with two groups. A grange carries at most 16 groups. A
+    value that is not such an object stops the grange at start with a one-line
+    reason, as a bad `GRANGE_ID` does (R8.1): text that is not JSON, a name
+    that breaks the rule for one, a name given twice, a value that is neither a
+    key nor `null`, no group at all, or more than 16. When `GRANGE_GROUPS` is
+    empty or absent the grange reads `GRANGE_GROUP` and
+    `GRANGE_SUPERUSER_PUBLIC_KEY` as it does now and carries that one group, so
+    a `.env` written for v1.1.0 goes on working.
+  - A group's name follows the rule for `GRANGE_ID` (section 7; Don,
+    2026-12-23), so that it needs no care where it is shown (R9.16).
   - A grange that gets a message about a group it does not carry answers 409,
     as R5.11 does now for another group, and the sender marks that address
     failed for that group alone (R6.20). That is how a grange learns which of
@@ -2856,11 +2873,6 @@ sends its own messages (R14.26).
     under different keys are shut out of each other's gossip for that group, as
     R5.34 shuts them out of a mesh now, and go on exchanging any other group
     they share.
-  - A grange has the public key of the super user of each group it carries.
-    This draft puts them in `GRANGE_SUPERUSER_PUBLIC_KEY`, one for each name in
-    `GRANGE_GROUPS` and in the same order, with commas between them, an empty
-    place being a group with no key. One group and one key is what a `.env`
-    holds today, so that line does not change.
   - A key entry sits in the object of the group it names: an entry whose
     `signed.group` is not that object's `name` has the whole message refused
     with 400 (R14.15). A statement names no group, and is checked against the
@@ -3039,16 +3051,16 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
 
 11. **A second group.** Alice wants a place to try things beside the mesh
     everyone uses. She makes a super user key of her own and names a group
-    `staging`. She and Don add `staging` to `GRANGE_GROUPS`, with her public
-    key beside Don's in `GRANGE_SUPERUSER_PUBLIC_KEY`, and Bob's `.env` stays
-    as it is. Alice signs a second key for `alice-web`, this one in `staging`,
-    and puts the entry to her own grange. The lead agent signs a statement with
-    that key and puts it to `alice`, which takes it into `staging` alone, since
-    only that group's entry checks it. Don's board lists `alice-web` under
-    `staging` as well as under `default`. Bob's grange carries `default` alone.
-    It sends and takes that group's messages only, and would answer 409 to one
-    about `staging`, so nothing of `staging` reaches him. Don's key signs
-    nothing there.
+    `staging`. She and Don write `GRANGE_GROUPS` in their `.env` with two
+    groups in it, `default` with Don's public key and `staging` with hers, and
+    Bob's `.env` stays as it is. Alice signs a second key for `alice-web`, this
+    one in `staging`, and puts the entry to her own grange. The lead agent
+    signs a statement with that key and puts it to `alice`, which takes it into
+    `staging` alone, since only that group's entry checks it. Don's board lists
+    `alice-web` under `staging` as well as under `default`. Bob's grange
+    carries `default` alone. It sends and takes that group's messages only, and
+    would answer 409 to one about `staging`, so nothing of `staging` reaches
+    him. Don's key signs nothing there.
 
 ### 14.9 What it proves, and what it does not
 
@@ -3123,16 +3135,18 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
   entry to the grange it is for, go: no entry is for a grange (R14.5). R5.32
   becomes R14.15.
 - 6.2 and section 7. `farm_stale` and `FARM_STALE_SECONDS` go (R14.17).
-  `GRANGE_GROUP` becomes `GRANGE_GROUPS`, a list, with a super user key for
-  each in `GRANGE_SUPERUSER_PUBLIC_KEY`, and a group is named by its object in
-  a message and no longer in every record (R14.3, R14.26).
+  `GRANGE_GROUPS` joins the keys of section 7: one JSON object of the groups a
+  grange carries and their super user keys, with `GRANGE_GROUP` and
+  `GRANGE_SUPERUSER_PUBLIC_KEY` read when it is absent (R14.26). What section 7
+  says must be equal on every grange of a mesh is said for each group.
 - 6.4. The live set and the neighbours are worked out for each group a grange
   carries (R14.26).
 - 6.2, 6.3, and 6.5. What R6.2, R6.4 to R6.7, R6.11, R6.12, R6.16, and R6.22
   say of bodies and digest entries is said of entries in `granges` (R14.3).
   R6.23 becomes R14.14, and the budget of R6.15 is worked out again (R14.24).
 - 8. In the tool of R8.16, `ID` is a lead agent id, and the tool is told which
-  group it signs for. What signs statements is choice 2.
+  group it signs for and reads that group's super user key from
+  `GRANGE_GROUPS`. What signs statements is choice 2.
 - 9.2. R9.7, R9.9, and R9.17 are written again from R14.18 to R14.22.
 - 10. The tests of the record, the key entry, the scenarios, and the simulation
   follow, with a signer in place of the stand-in for farm.
@@ -3187,10 +3201,10 @@ option of each is what this draft assumes.
    `sending_grange` beside it. He wrote `lead-agent`; it has an underscore here
    because every other field has. That list is settled as well: its name,
    `granges`; its shape, compact, an id with `[incarnation, counter, leaving]`;
-   and that `rev` is left out of it. Still proposals: `statement_serial`,
-   `expires_in_s` on the board, `lead_agent_digest`, `lead_agent_statements`,
-   `lead_agents`, `GRANGE_GROUPS`, `PUT /v1/statement`, and
-   `rejected.statement`.
+   and that `rev` is left out of it. `GRANGE_GROUPS` in `.env` is settled too.
+   Still proposals: `statement_serial`, `expires_in_s` on the board,
+   `lead_agent_digest`, `lead_agent_statements`, `lead_agents`, `PUT
+   /v1/statement`, and `rejected.statement`.
 5. **`owner`.** *Draft:* as now, each agent carries its `owner` and a lead
    agent writes what it likes there, so one lead agent can list an agent under
    another person's name; a board shows which lead agent said so. *Or:* a lead
@@ -3207,10 +3221,10 @@ option of each is what this draft assumes.
    groups it carries. He has also settled that a message a grange sends only
    ever has one group in it, so a gossip message holds one group object and the
    board a list of them. And that a group's name follows the rule for an id.
-   Two smaller things are still this draft's own: the groups a grange carries
-   are a list in its `.env`, and their super user keys are a second list in the
-   same order. One thing follows from a super user for each group together with
-   a statement that names no group: a statement can be carried into a second
-   group whose super user has signed the same key (R14.23). Putting the group
-   back into the signed text of a statement would close that, at the cost of a
-   lead agent having to know its group.
+   And that the groups a grange carries, with their super user keys, are one
+   JSON object in its `.env`, `GRANGE_GROUPS`. One thing follows from a super
+   user for each group together with a statement that names no group: a
+   statement can be carried into a second group whose super user has signed the
+   same key (R14.23). Putting the group back into the signed text of a
+   statement would close that, at the cost of a lead agent having to know its
+   group.
