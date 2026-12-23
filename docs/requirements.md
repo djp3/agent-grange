@@ -2700,7 +2700,7 @@ request:
   "proto": 3,
   "group": "default",
   "superuser_public_key_hash": "sha256:02daf4b6e9bc48410221b5368f5b0a7eb99a2e98ceded80e7684c8f01157aa8b",
-  "from": "alice",
+  "sending_grange": "alice",
   "digest": {
     "alice": [1763323200123, 418, 1],
     "djp3":  [1763300000000,  77, 1]
@@ -2722,7 +2722,7 @@ A push of one statement has no digests, and the statement travels with its age:
   "proto": 3,
   "group": "default",
   "superuser_public_key_hash": "sha256:02daf4b6e9bc48410221b5368f5b0a7eb99a2e98ceded80e7684c8f01157aa8b",
-  "from": "alice",
+  "sending_grange": "alice",
   "records": [],
   "key_entries": [],
   "team_statements": [
@@ -2735,8 +2735,13 @@ A push of one statement has no digests, and the statement travels with its age:
 }
 ```
 
-With the statement of 14.4 in it this push is 3726 bytes. `from` is the id of
-the grange that sends the message, which need have nothing to do with the team.
+With the statement of 14.4 in it this push is 3736 bytes. `sending_grange` is
+the id of the grange that sends this one message, and it is `from` under a name
+that says so (Don, 2026-12-23). It changes at every hop, while the statement
+inside stays as it was signed. It need have nothing to do with the team, and
+nothing in a message says which grange a statement first came in through. It is
+not signed and proves nothing: it serves to bind an address to a grange id
+(R6.19), as `from` does now.
 
 - **R14.13** Repair. A repair request carries, beside `digest`, a
   `team_digest`: for each team the sender remembers an entry for, `[key_serial,
@@ -2841,7 +2846,7 @@ its lead holds its private key. Times are for narration only.
 2. **The first statement.** At 14:00:00 the lead signs statement 12, with two
    agents, to stand 300 seconds, and puts it to `alice`. 204. It is a change,
    so it is pushed, and within 5 seconds every board lists `alice-web` with its
-   two agents. The statement is 3507 bytes, and the push that carries it 3726.
+   two agents. The statement is 3507 bytes, and the push that carries it 3736.
 3. **A refresh.** At 14:01:40 nothing has changed, and a third of the 300
    seconds has passed. The lead signs statement 13 with the same two agents and
    puts it to `alice`. 204. It is a refresh: nothing is pushed and no cursor
@@ -2931,6 +2936,7 @@ its lead holds its private key. Times are for narration only.
 - 5.2. The board lists teams (R14.17), in place of R5.5, R5.6, and R5.9.
 - 5.3. `proto` becomes 3. The message gains `team_digest` and
   `team_statements`, and R5.10 and R5.17 change with it (R14.13 to R14.16).
+  `from` becomes `sending_grange`, there and in R5.28 and R6.19.
 - 5.5. `/v1/mesh` and `/v1/mesh/gossip` show teams and statements where they
   showed a grange's agents and key (R5.33, R5.36).
 - 5.6. R5.29 stands. R5.30, R5.31, R5.35, R5.37, and R5.38, which bring an
@@ -2991,6 +2997,7 @@ option of each is what this draft assumes.
 4. **Names.** `team`, `statement_serial`, `stands_for_s`, `statement_age_s`,
    `team_digest`, `team_statements`, `teams`, `PUT /v1/statement`, and
    `rejected.statement`; and "agent team", "lead", and "statement" in the text.
+   One is settled: `sending_grange` in place of `from` (Don, 2026-12-23).
 5. **`owner`.** *Draft:* as now, each agent carries its `owner` and a lead
    writes what it likes there, so one team can list an agent under another
    person's name; a board shows which team said so. *Or:* a team's key entry
