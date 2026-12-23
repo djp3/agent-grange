@@ -2673,8 +2673,9 @@ With ten agents named as these are it is 4214, and with none 3387.
   every agent in the list. All three stay strings that grange passes through as
   they come (R4.1), agents stay a list in which two may be alike (R4.2), and
   any other field on an agent is dropped (R4.4). Grange does not check
-  `github_account` against anything: a lead agent writes it, and nothing here
-  ties a lead agent to an account (14.11, choice 5).
+  `github_account` against anything (Don, 2026-12-23): a lead agent may write
+  any account, and what stands behind it is that lead agent's signature and no
+  more.
 - **R14.23** The group in a statement (Don, 2026-12-23). A statement names its
   group, in the signed text, as a key entry does. It is there so that a
   statement cannot be carried from one group into another. Each group has its
@@ -3099,13 +3100,13 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
   newer, or keep a statement on any board past the time its lead agent signed
   (R14.10).
 - **R14.20** What a key can do. A lead agent can say anything about its own
-  agents, and can list an agent under any `github_account` (14.11, choice 5).
-  Whoever holds the private key of a group's super user can give any lead agent
-  of that group a new key, and that key's safety is the group's (R9.17). It
-  reaches no further: a key signed into one group speaks in no other (R14.23).
-  A lead agent's key is replaced by a newer entry, which drops what the older
-  key signed on every grange that takes it (R14.5). It cannot be withdrawn in
-  any other way. A grange that has just started remembers nothing, and takes an
+  agents, and can list an agent under any `github_account` (R14.27). Whoever
+  holds the private key of a group's super user can give any lead agent of that
+  group a new key, and that key's safety is the group's (R9.17). It reaches no
+  further: a key signed into one group speaks in no other (R14.23). A lead
+  agent's key is replaced by a newer entry, which drops what the older key
+  signed on every grange that takes it (R14.5). It cannot be withdrawn in any
+  other way. A grange that has just started remembers nothing, and takes an
   older entry, and a statement the older key signed, from a device with the tag
   that reaches it first; its first repair brings the newer entry and drops
   them.
@@ -3231,14 +3232,13 @@ option of each is what this draft assumes.
    was to be `lead_agent`, which the statement already gives. The board gives
    `expires_at` and not the `expires_in_s` this draft had beside it. Still a
    proposal: `rejected.statement` in `/health`.
-5. **Whose account an agent is listed under.** Don has named the field:
-   `github_account`, where `owner` was (R14.27). What is open is whether
-   anything holds a lead agent to it. *Draft:* nothing does. A lead agent
-   writes what it likes there, so one lead agent can list an agent under
-   another person's account, and a board shows which lead agent said so. *Or:*
-   a lead agent's key entry names the account, or the accounts, its agents may
-   be listed under, with the super user's signature over them, and a statement
-   that lists another is not taken. That changes the signed text of an entry.
+5. **Whose account an agent is listed under.** Settled by Don on 2026-12-23:
+   the field is `github_account`, where `owner` was, and a lead agent may write
+   any account there (R14.27). Nothing holds it to one. The signature says
+   which lead agent listed the agent, and a board shows that beside the
+   account. Turned down: the account, or accounts, named in the lead agent's
+   key entry with the super user's signature over them, which would have
+   changed the signed text of an entry.
 6. **What a group object holds.** Settled by Don on 2026-12-23: each group
    sends its own messages, so a group object is the whole of one group's
    message, with its sender and its super user's key in it (R14.26). Turned
