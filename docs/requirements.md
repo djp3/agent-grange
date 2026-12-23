@@ -1754,37 +1754,6 @@ grange port. What farm reports is farm's concern (R5.4).
   start every 2 seconds, so that grew without limit: about 400 MiB of
   kernel cache charged to the container after ten days, while the grange
   itself held 38 MiB.
-- **R8.16** The super user's tool. `make key ID=<grange id>` in `docker/`, on
-  the super user's machine, makes a grange's key and its entry and puts the
-  entry to the local grange. It runs `tools/grange_key.py` on the host, with
-  the standard library and the `openssl` command, version 3.5 or later (R8.8).
-  Nothing of it is in the image, and no grange runs it.
-  - What it does, in order. It makes an ML-DSA-44 key pair for the id. It works
-    out the serial: the one given as `SERIAL=`, or one more than the serial the
-    local grange remembers for that id (`key_entries` in `/v1/mesh`), or 1. It
-    writes the signed text of R4.10 with the group from `docker/.env`, signs it
-    with the super user's private key, and checks the signature against
-    `GRANGE_SUPERUSER_PUBLIC_KEY` from `docker/.env`: a private key that is not
-    that key's other half stops it there, with the new key removed and nothing
-    put. Otherwise it leaves two files, the grange's private key and the entry,
-    puts the entry to the local grange with `PUT /v1/key`, and says what the
-    grange answered.
-  - The private keys. The super user's private key is a passphrase-protected
-    file whose path is given as `SUPERUSER_KEY=`; `openssl` asks for the
-    passphrase at the terminal, and the tool never sees it. The grange's new
-    private key is written passphrase-protected in the same way, to the
-    directory given as `OUT=`, which must be outside the repository's checkout
-    and is made readable by its owner alone. The tool keeps no private key and
-    no passphrase anywhere else, and prints neither. Where the files go
-    afterwards, a password manager for one, is the super user's to see to.
-  - `make key-put ENTRY=<file>` puts an entry file to the local grange again,
-    for the case of R5.31 where no grange remembers it.
-  - Example. Don runs `make key ID=alice
-    SUPERUSER_KEY=~/keys/superuser-private.pem OUT=~/keys/alice`. He is asked
-    for a new passphrase for Alice's key, twice, and for the super user key's
-    passphrase, once. The tool writes `alice-private.pem` and
-    `alice-entry.json` with serial 1, his grange answers 204, and within the 5
-    seconds of R6.14 every board shows Alice's `key`.
 
 ## 9. Control server, security, privacy
 
@@ -1871,7 +1840,7 @@ grange port. What farm reports is farm's concern (R5.4).
   grange takes an entry for itself from anywhere on those terms alone. So what
   decides a grange's key is the super user's signature and the serial, and not
   which grange the entry came through. Whoever holds the super user's private
-  key can give any grange a new key; that key's safety is the mesh's (R8.16).
+  key can give any grange a new key; that key's safety is the mesh's.
 - **R9.18** Post-quantum, and what is not. The super user's key, each grange's
   key, and the signature on an entry are ML-DSA-44 (FIPS 204), so no key entry
   rests on a problem a quantum computer is expected to solve. That covers
@@ -2042,18 +2011,6 @@ grange port. What farm reports is farm's concern (R5.4).
     reaches healthy, the grange gossips with a peer, `/v1/tailnet` says
     `ok`, a ping is answered, and all of that still holds after one sleep
     and wake of the machine.
-- **R10.8** The super user's tool (R8.16). Unit tests on a host whose `openssl`
-  is 3.5 or later, skipped elsewhere: a key pair and an entry made with keys
-  made for the test, the entry verified by grange's own check (R4.12) and taken
-  by an in-process grange; the serial given, the serial worked out from what
-  the grange remembers, and 1 when it remembers nothing; a super user private
-  key that does not match `GRANGE_SUPERUSER_PUBLIC_KEY` stopping the tool with
-  nothing left behind and nothing put; an `OUT` inside the checkout refused;
-  the files written readable by their owner alone; and no passphrase or private
-  key in what the tool prints. CI's hosts have an older `openssl`, so these run
-  where the tool is used, on the super user's machine, and `make test-host`
-  runs them.
-
 ## 11. Decision log
 
 | # | decision | chosen | alternatives considered |
@@ -2118,8 +2075,7 @@ grange port. What farm reports is farm's concern (R5.4).
 | 58 | how an entry reaches its grange (Don, 2026-12-23) | put to any grange and carried there by gossip, beside the records; the grange it is for takes it under the rules of `PUT /v1/key`, whichever grange it came through | put only to the grange it is for, decision 45, which has every teammate hold an entry file and put it after each restart; a list of every grange's entry in every message, which decision 45 already turned down for its size |
 | 59 | a key entry across a restart (Don, 2026-12-23) | every grange remembers the newest entry it has taken for each grange id, and sends a grange its own when that grange's record does not show it; a restart heals itself | not kept and put again by hand, decision 47; a volume for the grange, which stores nothing on disk; the restarted grange asking for its entry, which is one more kind of message where the answer to its first repair request already serves |
 | 60 | an older entry beside the records (2026-12-23) | passed over, with no refusal and no count | refused with 403 as an older entry in a record is (decision 53), which would refuse the late offers of a working mesh; taken when its serial is equal, which would pass two entries with one serial back and forth between granges |
-| 61 | who makes a grange's key (Don, 2026-12-23) | the super user makes every grange's key pair and keeps the private keys in a password manager; a tool on the super user's machine makes the pair, signs the entry, and puts it | each owner making their own pair and sending the public key to be signed, where the super user never holds another's private key; signing by hand with `openssl`, which means building the signed text and the JSON exactly right each time |
-| 62 | the name of the list beside the records (2026-12-23) | `key_entries`, in the gossip message and in `/v1/mesh` | `keys`, which says less; one entry in a field of its own, which leaves no room to hand on entries for other granges |
+| 61 | the name of the list beside the records (2026-12-23) | `key_entries`, in the gossip message and in `/v1/mesh` | `keys`, which says less; one entry in a field of its own, which leaves no room to hand on entries for other granges |
 
 ## 12. Open items
 
@@ -2345,9 +2301,10 @@ grange port. What farm reports is farm's concern (R5.4).
   last-seen time, is not served: the daemon does not give it. Looked at with
   the pinned client against headscale 0.29.7 in a lab of four sidecars. Nothing
   crosses the tailnet because of it.
-- **2026-12-23, an entry put anywhere and carried to its grange.** Draft, not
-  yet approved by Don, who asked for it. As built, an entry could be put only
-  to the grange it was for, and a restart lost it until someone put it again
+- **2026-12-23, an entry put anywhere and carried to its grange.** Approved by
+  Don the day it was drafted. He asked for it, and took a tool for making keys
+  out of it, for a branch of its own. As built, an entry could be put only to
+  the grange it was for, and a restart lost it until someone put it again
   there. Now any grange takes a verified entry for any grange of its group
   (R5.29, R5.30); every grange remembers the newest entry it has taken for each
   id (R4.14); a gossip message carries entries beside its records, in
@@ -2355,9 +2312,8 @@ grange port. What farm reports is farm's concern (R5.4).
   carries that grange's own entry while its record does not show it (R5.38), so
   a restart heals itself (R5.31). The grange an entry is for takes it under the
   rules of `PUT /v1/key`. `/v1/mesh` lists what a grange remembers, and the
-  answer of `/v1/mesh/gossip` has the new field (R5.33, R5.36). A tool on the
-  super user's machine makes a grange's key and entry and puts the entry
-  (R8.16, R10.8). Changes to 4.4, R4.13, R5.10, R5.17, R5.35, R9.17, R10.1, and
-  R10.2; the example of 5.6 written again; decisions 58 to 62, the first two in
-  place of decisions 45 and 47. The gossip message has a new field. No release
-  has carried `proto` 2, so `proto` stays 2.
+  answer of `/v1/mesh/gossip` has the new field (R5.33, R5.36). Changes to 4.4,
+  R4.13, R5.10, R5.17, R5.35, R9.17, R10.1, and R10.2; the example of 5.6
+  written again; decisions 58 to 61, the first two in place of decisions 45 and
+  47. The gossip message has a new field. No release has carried `proto` 2, so
+  `proto` stays 2.
