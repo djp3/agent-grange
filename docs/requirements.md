@@ -3115,15 +3115,19 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
   only a signed one is taken. So a process with no key can no longer change a
   board, which today it can.
 - **R14.22** Private keys. None is in a grange, the repo, or the image (R14.1).
-  A lead agent's private key is kept in its user's password manager (Don,
-  2026-12-23), the user being the person who runs that lead agent, and not with
-  the super user. A lead agent signs at every change in its agents, a change of
-  `state` included, and again before each statement expires (R14.10), with no
-  person there. So it is handed its key when it starts and holds it while it
-  runs. A key that only a person opening the password manager could use, once
-  for each signature, could not keep a lead agent on the boards. How the key
-  gets from the password manager to the lead agent is outside this repo, and
-  nothing this repo ships reads a password manager (decision 64).
+  The super user of a group makes the key pair of each of its lead agents, with
+  the tool of R8.16, and gets the private key to the lead agent's user over a
+  secure side channel (Don, 2026-12-23); what channel is outside this repo. The
+  user is the person who runs that lead agent, and keeps the key in a password
+  manager (Don, 2026-12-23). A private key the tool makes has a passphrase
+  (R8.16), and the user needs that as well. A lead agent signs at every change
+  in its agents, a change of `state` included, and again before each statement
+  expires (R14.10), with no person there. So it is handed its key when it
+  starts and holds it while it runs. A key that only a person opening the
+  password manager could use, once for each signature, could not keep a lead
+  agent on the boards. How the key gets from the password manager to the lead
+  agent is outside this repo, and nothing this repo ships reads a password
+  manager (decision 64).
 
 ### 14.10 What this replaces
 
@@ -3195,20 +3199,17 @@ option of each is what this draft assumes.
    replaced, with an unsigned count that the grange it is put to raises, where
    a device with the tag could keep a lead agent that has gone on every board
    without end, or take a live one off them.
-2. **Where a lead agent's private key is, and who makes it.** Settled in part
-   by Don on 2026-12-23: the key is kept in its user's password manager
-   (R14.22). That is a change from decision 64, where the super user keeps
-   every key. Two things are left. *Who makes the pair. Draft:* the user, who
-   sends the public key to the group's super user to sign. The super user then
-   never holds a key that can speak for another's agents, and the tool of R8.16
-   gains a command that signs a public key it is given. The entries made under
-   v1.1.0 still verify (R14.4), but their private keys are with the super user,
-   so in practice each key is made again. *Or:* the super user makes each pair,
-   as now, and hands the private key to its user. *How the lead agent comes by
-   its key when it starts,* which is outside this repo but decides what the
-   user has to do each day. Either way this repo would ship a small program
-   that signs a list and puts it, for the tests and for a lead agent that has
-   nothing of its own.
+2. **Where a lead agent's private key is, and who makes it.** Settled by Don on
+   2026-12-23: the super user of the group makes each lead agent's pair, as
+   decision 64 has the super user make every pair, and gets the private key to
+   the lead agent's user over a secure side channel; the user keeps it in a
+   password manager (R14.22). So the entries made under v1.1.0 serve as they
+   are, with their private keys handed over. Turned down: the user making the
+   pair and sending only the public key to be signed, where the super user
+   never holds a key that can speak for another's agents. How a lead agent
+   comes by its key when it starts is outside this repo. This repo would ship a
+   small program that signs a list and puts it, for the tests and for a lead
+   agent that has nothing of its own.
 3. **The change-over.** Settled by Don on 2026-12-23: there is none to plan,
    since everything breaks while it is rolled out. It is one release, `proto`
    3. `PUT /v1/farm` goes and `/v1/agents` changes, so farm, frolic, and
