@@ -58,6 +58,8 @@ make test-sim      # the hour-long simulations at 100 granges, about 10 minutes;
                    # SIM=HourLongTest.test_half_dead runs one (tools/list_sims.py names them)
 make test-plain    # five granges on a plain Docker network, scripted, several minutes
 make test-headscale  # a local headscale, three sidecar and grange pairs, an untagged device
+make new-key       # for the super user: a grange's key pair and its signed entry (below)
+make reload-key    # for the super user: an entry again, from a private key file
 ```
 
 Use `make`, not `docker compose` directly: compose cannot run `git`, so the
@@ -134,6 +136,36 @@ than the current cursor answers at once, which covers a grange restart.
   published, and nothing but the grange reaches into the sidecar (R9.14): a
   program that wants to know what the sidecar reports reads `/v1/tailnet`.
 
+## Keys, for the super user
+
+One person, the mesh's super user, makes a key for each grange and signs it
+(requirements R8.16). Nobody else needs these two commands, and they are run on
+the super user's own machine, beside a running grange whose `.env` has
+`GRANGE_SUPERUSER_PUBLIC_KEY`.
+
+```bash
+make new-key ID=alice SUPERUSER_PRIVATE_KEY=<your private key file>
+make reload-key ID=alice PRIVATE_KEY=<alice's private key file> SUPERUSER_PRIVATE_KEY=<your private key file>
+```
+
+- `make new-key` makes a key pair for the grange, signs an entry for it with
+  the next serial, and puts the entry to this grange. Gossip carries it to the
+  grange it is for. It writes `<id>-private.pem` and `<id>-entry-<serial>.json`
+  to `~/agent-grange-keys/<id>/`; `OUT=<dir>` names another place, outside the
+  checkout.
+- `make reload-key` makes no key. It reads the public half of a private key you
+  already have, signs a new entry for it with the next serial, and puts that.
+  It is how an entry is brought back when no grange remembers it, and the
+  private key is all you need to have kept. If the board shows another key for
+  that grange it stops; `REPLACE=1` says the change is meant.
+- `openssl` asks for every passphrase at the terminal: a new one, twice, for a
+  new key, and the existing one for each key it reads. The tool sees no
+  passphrase and no private key, and it talks to no password manager. The
+  private key file is the only secret it leaves: move it to where you keep
+  secrets, with its passphrase, and delete the file.
+- `SERIAL=<n>` gives the serial in place of the next one. The tool needs the
+  `openssl` command at 3.5 or later, which is where ML-DSA-44 arrived.
+
 ## What the containers may do
 
 All three containers run with a read-only root filesystem, cannot gain
@@ -191,7 +223,8 @@ content/grange/        config, model, state (the Store), ticker, gossip core, ru
                        the sidecar's daemon)
 tests/                 unittest modules, replays of the worked examples, tests/sim/
 tools/                 host-side: fake_farm.py, mock_github.py, scenario.py,
-                       headscale_scenario.py, list_sims.py, query_server.py
+                       headscale_scenario.py, list_sims.py, query_server.py, and
+                       grange_key.py, the super user's key tool
 ```
 
 ## Freshness check

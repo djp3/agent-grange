@@ -1770,6 +1770,72 @@ grange port. What farm reports is farm's concern (R5.4).
   start every 2 seconds, so that grew without limit: about 400 MiB of
   kernel cache charged to the container after ten days, while the grange
   itself held 38 MiB.
+- **R8.16** The super user's tool. Two commands in `docker/`, on the super
+  user's machine: `make new-key` makes a grange's key and its entry, and `make
+  reload-key` makes a new entry for a key that already exists. Each puts the
+  entry to the local grange, from where gossip takes it to the grange it is for
+  (R5.30). They run `tools/grange_key.py` on the host, with the standard
+  library and the `openssl` command, version 3.5 or later (R8.8). Nothing of it
+  is in the image, no grange runs it, and it talks to no password manager.
+  - `make new-key ID=<grange id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
+    ML-DSA-44 key pair for the id, and then signs and puts as below. It leaves
+    two files in a directory of the id's own under the one given as `OUT=`, by
+    default `~/agent-grange-keys/<id>/`: `<id>-private.pem`, the grange's
+    private key, and `<id>-entry-<serial>.json`, the entry. It never writes
+    over a private key that is already there.
+  - `make reload-key ID=<grange id> PRIVATE_KEY=<file>
+    SUPERUSER_PRIVATE_KEY=<file>`. It makes no key. It reads the public half
+    out of the grange's private key file, and then signs and puts as below. It
+    is for the case of R5.31 where no grange remembers the entry, and for any
+    other time an entry has to be made again from the key the super user keeps.
+    If the local grange's board shows a key for that id and it is another key
+    than the one in the file, the tool stops: that is the wrong file, or a new
+    key, and a new key is said with `REPLACE=1`, and with nothing else. It
+    leaves the entry file in the same directory as `new-key` would.
+  - Signing and putting. The tool works out the serial: the one given as
+    `SERIAL=`, or one more than the highest it can find for that id, looking at
+    what the local grange remembers (`key_entries` in `/v1/mesh`) and at the
+    entry files already under `OUT=`, or 1 when it finds none. The files count
+    because a grange forgets on a restart, and two entries with one serial are
+    what R4.14 warns against. So an entry made again has a higher serial than
+    the one before, and every grange takes it as the newer. The tool writes the
+    signed text of R4.10 with the group from `docker/.env`, read as compose
+    reads that file, since compose is what gives the grange its group, has
+    `openssl` sign it with the super user's private key, and checks the
+    signature against `GRANGE_SUPERUSER_PUBLIC_KEY` from `docker/.env`. A
+    private key that is not that key's other half stops it there, with nothing
+    put, no entry written, and a key that `new-key` had just made removed.
+    Otherwise it writes the entry file, puts the entry to the local grange with
+    `PUT /v1/key`, and says what the grange answered and whether that grange's
+    record shows the entry yet.
+  - The files and the secrets. The directory must be outside the repository's
+    checkout, wherever a link in its path leads, and it is made readable by its
+    owner alone. One run for an id works in it at a time, and a second is
+    turned away, so that two cannot choose one serial or undo each other's
+    work. Only a private key is a secret. The super user moves a new one to
+    where secrets are kept, a password manager for one, and deletes it here;
+    the tool says so when it ends, and does not do it. For `reload-key` the
+    super user brings the file back from there for as long as the command runs.
+  - The passphrases. Every private key file is passphrase-protected: the super
+    user's, and each grange's. `openssl` asks for a passphrase at the terminal
+    whenever it reads or writes one, a new one twice, and the tool never sees
+    it. The tool keeps no private key and no passphrase anywhere else, and
+    prints neither.
+  - Example. Don runs `make new-key ID=alice
+    SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is asked for a new
+    passphrase for Alice's key, twice, and for the super user key's passphrase,
+    once. The tool writes `alice-private.pem` and `alice-entry-1.json` in
+    `~/agent-grange-keys/alice/`, his grange answers 204, and within the 5
+    seconds of R6.14 every board shows Alice's `key`. He moves
+    `alice-private.pem` into his password manager and deletes the file. Weeks
+    later every grange has restarted while Alice's laptop was closed, and no
+    grange remembers her entry. He saves her private key from the password
+    manager to a file and runs `make reload-key ID=alice
+    PRIVATE_KEY=~/Downloads/alice-private.pem
+    SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is asked for the
+    passphrase of each key, once. The new entry has the same public key and
+    serial 2, his grange answers 204, and Alice's grange takes it when it is
+    next reached. He deletes the file he saved.
 
 ## 9. Control server, security, privacy
 
@@ -2033,6 +2099,25 @@ grange port. What farm reports is farm's concern (R5.4).
     reaches healthy, the grange gossips with a peer, `/v1/tailnet` says
     `ok`, a ping is answered, and all of that still holds after one sleep
     and wake of the machine.
+- **R10.8** The super user's tool (R8.16). Unit tests on a host whose `openssl`
+  is 3.5 or later, skipped elsewhere: `new-key` with keys made for the test,
+  the entry verified by grange's own check (R4.12) and taken by an in-process
+  grange; `reload-key` from that private key file giving an entry with the same
+  public key and the next serial; the serial given, the serial worked out from
+  what the grange remembers and from the entry files already there, whichever
+  is higher, and 1 when there is neither; a super user private key that does
+  not match `GRANGE_SUPERUSER_PUBLIC_KEY` stopping either command with nothing
+  put, no entry written, and a key just made removed; `reload-key` with a key
+  other than the one the board shows stopped, and let through with `REPLACE=1`;
+  `new-key` refusing to write over a private key; an `OUT` inside the checkout
+  refused, and one that leads there by a link; a second run for an id turned
+  away while the first goes on; `REPLACE` passed on for 1 alone; `.env` values
+  with a comment after them, and in quotes, read as compose reads them; the
+  directory and the files written readable by their owner alone; and no
+  passphrase or private key in what the tool prints. CI's hosts have an older
+  `openssl`, so these run where the tool is used, on the super user's machine,
+  and `make test-host` runs them.
+
 ## 11. Decision log
 
 | # | decision | chosen | alternatives considered |
@@ -2100,6 +2185,7 @@ grange port. What farm reports is farm's concern (R5.4).
 | 61 | the name of the list beside the records (2026-12-23) | `key_entries`, in the gossip message and in `/v1/mesh` | `keys`, which says less; one entry in a field of its own, which leaves no room to hand on entries for other granges |
 | 62 | what a record's entry is held against (2026-12-23) | the highest serial that grange's own record has shown | the newest entry remembered, the first form of this change: a grange learns of a new entry before the grange it is for has taken it, and would refuse that grange's current record in between; leaving bodies with an older entry out of what is sent, which helps only a sender that already knows of the newer one |
 | 63 | a hand-on that is lost (2026-12-23) | the entry is pushed to its grange again at each discovery refresh while it is owed, and handed on again when it is put again | nothing more, the first form of this change, where two neighbours in a quiet mesh may not exchange again for a long time and putting the entry a second time did nothing; every entry still owed in every repair, which is 5 KB every three seconds for each one while its grange is away |
+| 64 | who makes a grange's key, and with what (Don, 2026-12-23) | the super user makes every grange's key pair and keeps the private keys, each with its own passphrase, in a password manager; a tool on the super user's machine makes the pair, signs the entry, and puts it to the local grange, and makes an entry again from a private key file | each owner making their own pair and sending the public key to be signed, where the super user never holds another's private key; signing by hand with `openssl`, which means building the signed text and the JSON exactly right each time; a tool that reads or writes the password manager itself, which ties it to one product and gives it the reach of the whole vault; keeping the entry files to put again, where the private key is what the super user keeps anyway; private keys with no passphrase, which a backup can copy in the minutes before the file is deleted |
 
 ## 12. Open items
 
@@ -2345,3 +2431,12 @@ grange port. What farm reports is farm's concern (R5.4).
   again at each discovery refresh; and each message of a split push carries it.
   The gossip message has a new field. No release has carried `proto` 2, so
   `proto` stays 2.
+- **2026-12-23, a tool for the super user.** Approved by Don the day it was
+  drafted, with the two commands and their names his. He asked for a script
+  that makes a key from the command line and does not touch his password
+  manager. `make new-key` makes a grange's key pair, works out the serial,
+  signs the entry with the super user's private key, checks it against `.env`,
+  and puts the entry to the local grange. `make reload-key` does the same from
+  a private key file that already exists, so that the private key is all the
+  super user has to keep. Every private key has a passphrase. New R8.16 and
+  R10.8, and decision 64. Nothing in the image changes.

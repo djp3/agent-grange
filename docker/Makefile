@@ -33,6 +33,7 @@ GIT_DIRTY_COUNT := $(shell git status --porcelain --untracked-files=all -- . 2>/
 DIRTY_TEXT      := $(if $(filter 1,$(GIT_DIRTY)),yes: $(GIT_DIRTY_COUNT) path(s) in this directory,no)
 
 .PHONY: up build down logs ps info git-status update test test-sim test-host test-plain test-headscale
+.PHONY: new-key reload-key
 
 # Printed before every target.
 git-status:
@@ -64,6 +65,19 @@ info: git-status    ## just the summary
 update: git-status  ## what to run when a container reports it is out of date
 	git pull --ff-only
 	$(MAKE) up
+
+# ------------------------------------------------- the super user's keys (R8.16)
+# For the super user's machine alone. openssl asks for every passphrase at the
+# terminal; the tool sees none of them and talks to no password manager.
+#   make new-key    ID=alice SUPERUSER_PRIVATE_KEY=<file>                     [OUT=<dir>] [SERIAL=<n>]
+#   make reload-key ID=alice PRIVATE_KEY=<file> SUPERUSER_PRIVATE_KEY=<file>  [OUT=<dir>] [SERIAL=<n>] [REPLACE=1]
+KEY_TOOL = python3 tools/grange_key.py
+KEY_ARGS = --id="$(ID)" --superuser-private-key="$(SUPERUSER_PRIVATE_KEY)" \
+           $(if $(OUT),--out="$(OUT)") $(if $(SERIAL),--serial="$(SERIAL)")
+new-key:             ## make a grange's key pair and its entry, and put the entry to this grange
+	@$(KEY_TOOL) new-key $(KEY_ARGS)
+reload-key:          ## make an entry again from a grange's private key file, and put it
+	@$(KEY_TOOL) reload-key $(KEY_ARGS) --private-key="$(PRIVATE_KEY)" $(if $(filter 1,$(REPLACE)),--replace)
 
 # ---------------------------------------------------------------- tests (R8.8)
 # The unit tests run inside the built image, on the interpreter it ships, with
