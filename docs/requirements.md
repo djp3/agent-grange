@@ -2742,30 +2742,28 @@ nothing unsigned puts an agent on a board.
 
 ### 14.6 Grange to grange, tailnet
 
-`POST /v1/gossip`, as now, with the group a message is about in a list named
-`groups`. A repair request for the group `default`:
+`POST /v1/gossip`, as now, with all that a message says of its group in one
+object, `group`. A repair request for the group `default`:
 
 ```json
 {
   "proto": 3,
-  "groups": [
-    {
-      "name": "default",
-      "group_superuser_public_key_hash": "sha256:2b7baa145265e7f17db26f0b7dc04dcb44060b9d260b3980f20358c77426efb5",
-      "sending_grange": "alice",
-      "grange_digest": {
-        "alice": [1763323200123, 418, 1],
-        "djp3":  [1763300000000,  77, 1]
-      },
-      "lead_agent_digest": {
-        "alice-web": [1, 12],
-        "bob-docs":  [2, 40]
-      },
-      "records": [],
-      "key_entries": [],
-      "lead_agent_statements": []
-    }
-  ]
+  "group": {
+    "name": "default",
+    "group_superuser_public_key_hash": "sha256:2b7baa145265e7f17db26f0b7dc04dcb44060b9d260b3980f20358c77426efb5",
+    "sending_grange": "alice",
+    "grange_digest": {
+      "alice": [1763323200123, 418, 1],
+      "djp3":  [1763300000000,  77, 1]
+    },
+    "lead_agent_digest": {
+      "alice-web": [1, 12],
+      "bob-docs":  [2, 40]
+    },
+    "records": [],
+    "key_entries": [],
+    "lead_agent_statements": []
+  }
 }
 ```
 
@@ -2775,25 +2773,23 @@ signed, with nothing added:
 ```json
 {
   "proto": 3,
-  "groups": [
-    {
-      "name": "default",
-      "group_superuser_public_key_hash": "sha256:2b7baa145265e7f17db26f0b7dc04dcb44060b9d260b3980f20358c77426efb5",
-      "sending_grange": "alice",
-      "records": [],
-      "key_entries": [],
-      "lead_agent_statements": [
-        {
-          "signed": { "...": "as in 14.4" },
-          "sig": "E3NnrllfjCIGp6gS5uzZU9WQ…"
-        }
-      ]
-    }
-  ]
+  "group": {
+    "name": "default",
+    "group_superuser_public_key_hash": "sha256:2b7baa145265e7f17db26f0b7dc04dcb44060b9d260b3980f20358c77426efb5",
+    "sending_grange": "alice",
+    "records": [],
+    "key_entries": [],
+    "lead_agent_statements": [
+      {
+        "signed": { "...": "as in 14.4" },
+        "sig": "E3NnrllfjCIGp6gS5uzZU9WQ…"
+      }
+    ]
+  }
 }
 ```
 
-With the statement of 14.4 in it this push is 3734 bytes. `sending_grange` is
+With the statement of 14.4 in it this push is 3731 bytes. `sending_grange` is
 the id of the grange that sends this one message, and it is `from` under a name
 that says so (Don, 2026-12-23). It changes at every hop, while the statement
 inside stays as it was signed. It need have nothing to do with the lead agent,
@@ -2802,20 +2798,19 @@ It is not signed and proves nothing: it serves to bind an address to a grange
 id (R6.19), as `from` does now. It sits in the group object, because each group
 sends its own messages (R14.26).
 
-- **R14.26** Groups (Don, 2026-12-23). A gossip message holds `groups`, a list
-  of group objects, where it had the one name `group` at its top. A group
-  object has the group's `name`, its `group_superuser_public_key_hash`, the
+- **R14.26** Groups (Don, 2026-12-23). A gossip message holds `group`, a group
+  object, where it had a name under that word at its top. A group object has
+  the group's `name`, its `group_superuser_public_key_hash`, the
   `sending_grange`, and what that group's gossip is made of: `grange_digest`
   and `lead_agent_digest` in a repair, and `records`, `key_entries`, and
   `lead_agent_statements`. All that is left at the top is `proto`.
   - Each group sends its own messages, and no group's gossip bears on
     another's. A message a grange sends only ever has one group in it (Don,
-    2026-12-23): it holds that group's object alone, whether it is a push, a
-    repair request, or the answer to one. A message whose `groups` holds no
-    object, or more than one, is refused with 400, as any malformed body is
-    (R9.10). A list is the form `groups` has wherever it appears: on the board
-    it holds an object for each group a grange carries (R14.17), and in a
-    gossip message it holds exactly one.
+    2026-12-23), whether it is a push, a repair request, or the answer to one.
+    So a gossip message holds a single group object, `group`, and not a list of
+    them, and one without it is refused with 400, as any malformed body is
+    (R9.10). The board is where a grange shows every group it carries, and
+    there `groups` is a list of one object for each (R14.17).
   - A group is a mesh of its own. All that sections 4 to 6 say of a mesh holds
     for each group by itself: its granges' records and their liveness, the live
     set and the neighbours, the ticks of repair, push, key entries, and
@@ -3081,9 +3076,9 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
 - 5.1. `PUT /v1/farm` and R5.1 to R5.4 give way to `PUT /v1/statement` (R14.11,
   R14.12).
 - 5.2. The board lists lead agents (R14.17), in place of R5.5, R5.6, and R5.9.
-- 5.3. `proto` becomes 3. `group` at the top of the message gives way to
-  `groups`, a list of group objects (R14.26), and R5.11 with it.
-  `superuser_public_key_hash` moves into each object as
+- 5.3. `proto` becomes 3. `group` at the top of the message, which was a name,
+  becomes an object that holds all the message says of its group (R14.26), and
+  R5.11 changes with it. `superuser_public_key_hash` moves into each object as
   `group_superuser_public_key_hash`, and R5.34 holds for each group by itself.
   Each object holds what the top of the message held, and gains
   `lead_agent_digest` and `lead_agent_statements`; R5.10 and R5.17 change with
@@ -3150,13 +3145,15 @@ option of each is what this draft assumes.
    one missing line away from no protection.
 4. **Names.** Settled by Don on 2026-12-23: `sending_grange` in place of
    `from`; `grange_digest` in place of `digest`; `lead_agent` for what a key
-   names, where the first draft said `team`; `expires_at`; `groups`, each with
-   a `name`; and `group_superuser_public_key_hash` inside each group, in place
-   of `superuser_public_key_hash` at the top, with `sending_grange` beside it.
-   He wrote `lead-agent`; it has an underscore here because every other field
-   has. Still proposals: `statement_serial`, `expires_in_s` on the board,
-   `lead_agent_digest`, `lead_agent_statements`, `lead_agents`,
-   `GRANGE_GROUPS`, `PUT /v1/statement`, and `rejected.statement`.
+   names, where the first draft said `team`; `expires_at`; a group as an object
+   with a `name`, one of them as `group` in a gossip message and a list of them
+   as `groups` on the board; and `group_superuser_public_key_hash` inside each
+   group, in place of `superuser_public_key_hash` at the top, with
+   `sending_grange` beside it. He wrote `lead-agent`; it has an underscore here
+   because every other field has. Still proposals: `statement_serial`,
+   `expires_in_s` on the board, `lead_agent_digest`, `lead_agent_statements`,
+   `lead_agents`, `GRANGE_GROUPS`, `PUT /v1/statement`, and
+   `rejected.statement`.
 5. **`owner`.** *Draft:* as now, each agent carries its `owner` and a lead
    agent writes what it likes there, so one lead agent can list an agent under
    another person's name; a board shows which lead agent said so. *Or:* a lead
@@ -3171,12 +3168,11 @@ option of each is what this draft assumes.
    and a group object holding only what belongs to lead agents, which says each
    grange's liveness once but lets every grange hear of every other and of the
    groups it carries. He has also settled that a message a grange sends only
-   ever has one group in it. The list in a gossip message then always has one
-   entry, and whether it stays a list there, as it is on the board, or becomes
-   the one object, is open. Three smaller things are still this draft's own:
-   the groups a grange carries are a list in its `.env`; their super user keys
-   are a second list in the same order; and a group's name follows the rule for
-   an id. One thing follows from a super user for each group together with a
+   ever has one group in it, so a gossip message holds one group object and the
+   board a list of them. Three smaller things are still this draft's own: the
+   groups a grange carries are a list in its `.env`; their super user keys are
+   a second list in the same order; and a group's name follows the rule for an
+   id. One thing follows from a super user for each group together with a
    statement that names no group: a statement can be carried into a second
    group whose super user has signed the same key (R14.23). Putting the group
    back into the signed text of a statement would close that, at the cost of a
