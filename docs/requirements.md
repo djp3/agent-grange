@@ -2502,7 +2502,9 @@ in one list, and the entry holds no agents and no key.
   entry for each grange: the id, and `[incarnation, counter, leaving]`. That is
   all a grange says of itself, so nothing is left for a digest to be a digest
   of. An entry is 33 bytes for `alice`, and the list is about 3.9 KB for 100
-  granges.
+  granges. The shape is the compact one the digest had (Don, 2026-12-23):
+  written as objects with named fields the list would be about 8.2 KB, and it
+  goes out in every repair.
   - `rev` goes. It was the version of a record's content, the content is
     `leaving` alone, and a grange raises its `counter` when it sets that (4.2).
     `proto` and `group` go too (Don, 2026-12-23): `proto` is at the top of
@@ -3183,11 +3185,12 @@ option of each is what this draft assumes.
    `groups` on the board; and `group_superuser_public_key_hash` inside each
    group, in place of `superuser_public_key_hash` at the top, with
    `sending_grange` beside it. He wrote `lead-agent`; it has an underscore here
-   because every other field has. Still proposals: `granges` for that one list,
-   and its shape, an id with `[incarnation, counter, leaving]`;
-   `statement_serial`, `expires_in_s` on the board, `lead_agent_digest`,
-   `lead_agent_statements`, `lead_agents`, `GRANGE_GROUPS`, `PUT
-   /v1/statement`, and `rejected.statement`.
+   because every other field has. The shape of that list is settled too:
+   compact, an id with `[incarnation, counter, leaving]`. Still proposals:
+   `granges` as its name, and leaving `rev` out of it; `statement_serial`,
+   `expires_in_s` on the board, `lead_agent_digest`, `lead_agent_statements`,
+   `lead_agents`, `GRANGE_GROUPS`, `PUT /v1/statement`, and
+   `rejected.statement`.
 5. **`owner`.** *Draft:* as now, each agent carries its `owner` and a lead
    agent writes what it likes there, so one lead agent can list an agent under
    another person's name; a board shows which lead agent said so. *Or:* a lead
