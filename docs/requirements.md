@@ -1080,16 +1080,20 @@ its own messages (R5.39).
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
   answers only connections whose source is a tailnet address. Any other source
   is refused with 403.
-- **R5.13** (Don, 2026-12-23, for the order.) Before it reads anything a
-  request says, beyond its size, grange asks the sidecar's local API who the source address is. The exchange is
-  accepted only if that device carries the grange tag; otherwise it is refused
-  with 403, whatever it sent, so a device without the tag learns nothing from
-  the answer: not the `proto`, not a group, not whether a key matches. Two
-  answers come before this check, and say nothing a request could change: the
-  503 of a stale image (R5.16), and the 413 for a body whose declared length is
-  over the cap (R5.17). Failure to answer is treated as
-  rejection, logged once per peer, and counted in `/health`. The headscale ACL
-  is the mandatory floor; this check is the belt on top.
+- **R5.13** (Don, 2026-12-23, for the order.) Before it looks at anything a
+  request says, beyond its size, grange asks the sidecar's local API who the
+  source address is. The exchange is accepted only if that device carries the
+  grange tag; otherwise it is refused with 403, whatever it sent, so a device
+  without the tag learns nothing from the answer: not the `proto`, not a group,
+  not whether a key matches, and not whether a path or a method is one the
+  port has. Two answers come before this check, and say nothing a request
+  could change: the 503 of a stale image (R5.16), and the 413 for a body whose
+  declared length is over the cap (R5.17). A body within the cap is read
+  before the check and thrown away on a refusal, since an answer sent with the
+  request still unread can reach the sender as a dropped connection. Failure
+  of the sidecar to answer is treated as rejection, logged once per peer, and
+  counted in `/health`. The headscale ACL is the mandatory floor; this check
+  is the belt on top.
 - **R5.17** Caps. A request or response body is at most 1 MiB. A message
   carries one group object (R5.39), and in it at most 1000 entries in
   `granges`, at most 1000 `lead_agent_digest` entries, at most 200 key entries,
