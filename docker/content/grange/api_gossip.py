@@ -40,6 +40,18 @@ def _hash_shown(value) -> str:
     return value[:19] if is_key_hash(value) else "something that is not a hash"
 
 
+def _proto_shown(value) -> str:
+    """The `proto` of a refused message, for the answer, the log, and the
+    refusal list: the number when it is a small whole one, and otherwise only
+    what kind of thing it was. A sender may put anything there, of any
+    length, and none of it is repeated."""
+    if value is None:
+        return "none"
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1_000_000:
+        return str(value)
+    return "something that is not a protocol number"
+
+
 def other_superuser(theirs, cfg, group: str) -> Optional[str]:
     """R5.34: why a message is refused for the super user key its sender has
     for the group, or None when that is this grange's own."""
@@ -132,8 +144,9 @@ class GossipApp:
         except ValidationError as e:
             return self._malformed(source_ip, e.status, e.message, len(raw), EVERY_GROUP)
         if proto != PROTO:
-            return self._refuse("proto", source_ip, 409, f"proto {proto!r}, this grange speaks {PROTO}", "proto",
-                                len(raw), EVERY_GROUP)
+            return self._refuse("proto", source_ip, 409,
+                                f"proto {_proto_shown(proto)}, this grange speaks {PROTO}", "proto", len(raw),
+                                EVERY_GROUP)
         if not self.cfg.carries(group):
             # R5.11: the refusal names the groups this grange does carry, so that the sender need
             # not ask again.

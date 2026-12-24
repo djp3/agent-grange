@@ -194,6 +194,30 @@ class ProtoGroupAndSuperUserTest(Endpoint):
         self.assertEqual(self.rejected()["proto"], 5)
         self.nothing_merged()
 
+    def test_the_refusal_names_a_proto_that_is_a_small_whole_number(self):
+        """R5.11: the grange says which `proto` the message had, and which it speaks."""
+        for proto in (2, 0, 30, 999_999):
+            body = self.message()
+            body["proto"] = proto
+            self.assertEqual(self.refused(body, 409, "proto")["error"], f"proto {proto}, this grange speaks 3")
+
+    def test_the_refusal_repeats_nothing_else_a_sender_put_as_its_proto(self):
+        """R5.11: a sender may put anything there, of any length. None of it is in the answer, the log,
+        or the refusal list of R5.25, which keeps the words of a refusal for each source."""
+        long_text = "A" * 900_000
+        shown = set()
+        for proto in (long_text, "\x1b[2J", "3", 2.5, 1_000_000, -1, 10 ** 400, True, [long_text], {"x": long_text}):
+            body = self.message()
+            body["proto"] = proto
+            shown.add(self.refused(body, 409, "proto")["error"])
+        self.assertEqual(shown, {"proto something that is not a protocol number, this grange speaks 3"})
+        kept = [row["note"] for row in self.app.refusals()] + self.lines
+        self.assertTrue(kept)
+        for text in kept:
+            self.assertLess(len(text), 300, text[:120])
+            self.assertNotIn("AAAA", text)
+            self.assertNotIn("\x1b", text)
+
     def test_a_message_with_no_proto_at_all_is_one_with_another_proto(self):
         """R5.11: 409 and counted as `proto`, whatever else it holds."""
         body = self.message(granges={"alice": [1763323200123, 418, False]})

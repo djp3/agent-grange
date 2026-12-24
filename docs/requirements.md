@@ -1072,7 +1072,11 @@ its own messages (R5.39).
   again (R5.39). It names them to a grange only: in tag mode a device that does
   not carry the grange tag is refused with 403 under R5.13 whatever group it
   asks about, and is told nothing of the groups. A message with no `proto` at
-  all is one with another `proto`.
+  all is one with another `proto`. The refusal says which `proto` the message
+  had only when that is a whole number under a million. A sender may put
+  anything there, of any length, and a grange repeats none of it: not in its
+  answer, not in its log, and not in the refusal list (R5.25), where the words
+  of a refusal are kept for each source.
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
   answers only connections whose source is a tailnet address. Any other source
   is refused with 403.
