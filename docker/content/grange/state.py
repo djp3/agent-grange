@@ -307,6 +307,9 @@ class Store:
         if remembered is None:
             if len(g.key_entries) >= MAX_LEAD_AGENTS:
                 g.overflow += 1
+                if put:                                       # said to the one who put it (R5.29)
+                    raise Refusal(409, f"this grange remembers key entries for {MAX_LEAD_AGENTS} lead agents in "
+                                       f"{g.name}, the most it holds, and {lead} would be one more")
                 return False
             g.key_entries[lead] = entry
             events.append(Event(KEY, g.name, source, key_entry=entry))

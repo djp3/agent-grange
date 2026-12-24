@@ -305,7 +305,13 @@ only for narration: nothing below compares clocks across machines.
    and Don is back in every list within a few seconds of his network returning.
    His own list keeps the picture from before the sleep: the first repair
    corrects the teammates who are still running, and teammates who left while
-   he slept drop off within 60 seconds.
+   he slept drop off within 60 seconds. Until they do, his repairs offer their
+   old entries. A peer that still remembers such a grange's last version
+   ignores the entry. One that has forgotten it, because the grange left more
+   than ten minutes ago, takes the entry as new and pushes it on, so a grange
+   that is gone is listed again across the mesh for up to 60 seconds and then
+   expires everywhere. No board is touched by it: a list of granges carries no
+   agents.
 
    *A sleep shorter than ten minutes* differs in one way: peers still remember
    "I2, counter 1199" when Don wakes, say at 12:35. If the stopwatch ran on,
@@ -353,9 +359,11 @@ only for narration: nothing below compares clocks across machines.
    taken again. No board is wrong in the meantime: what a board shows comes
    from lead agents' statements, and either grange carries those.
 
-What frolic notices in all of this, on Alice's machine: nothing. A board lists
-lead agents and their agents (5.2), and no step here changed a statement, so
-her cursor does not move. Grange-viz sees every step, in `/v1/mesh` (5.5).
+What frolic notices in all of this, on Alice's machine: the two statements of
+step 3, at 09:00:05 and 09:01:12, and nothing else. A board lists lead agents
+and their agents (5.2), and nothing a grange does to its own entry changes a
+statement, so no other step moves her cursor. Grange-viz sees every step, in
+`/v1/mesh` (5.5).
 
 ### 4.4 Key entry
 
@@ -453,8 +461,12 @@ The whole entry, with the super user key it verifies against, is in
   entries with one serial and different keys are equally current, which the
   super user avoids by never giving a second key a serial that a first has had
   (R8.16). A grange that is put such an entry takes it in place of the one it
-  remembers, and drops the statement it holds as it does for a higher serial,
-  since the key it now remembers did not sign it. Only a verified entry is remembered, so only the group's super user
+  remembers, drops the statement it holds as it does for a higher serial,
+  since the key it now remembers did not sign it, and forgets the serials of
+  the statements it had taken under the first key. The other granges keep the
+  first key, since gossip carries an entry on only for a higher serial, and
+  refuse what the second signs (R5.41); an entry with a higher serial is the
+  way out. Only a verified entry is remembered, so only the group's super user
   can raise the serial. At the design size that is 100 entries of about 5 KB
   each, half a megabyte. A grange that has just started remembers nothing and
   takes whichever entry reaches it first (R9.17); repair then brings it the
@@ -583,7 +595,9 @@ With ten agents named as these are it is 4214, and with none 3387.
   by signing again before its statement expires, with the same agents if
   nothing has changed. A grange holds a statement while its own clock reads
   earlier than `expires_at`. When its clock reaches that time it drops the
-  statement, moves the cursor, and does not send it again. A statement that has
+  statement, moves the cursor, and does not send it again. No view shows a
+  statement from that time on; the drop itself, and with it the cursor, comes
+  with the grange's next tick or the next thing it takes, within a second. A statement that has
   already expired by this grange's clock is not taken. Neither is one whose
   `expires_at` is more than 72 hours ahead of it, which is 259,200 seconds
   (Don, 2026-12-23): that is the longest a lead agent that stops can have left
@@ -637,9 +651,12 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
    14 with the one agent left. It is a change, and every board shows it within
    5 seconds.
 5. **Through another grange.** Alice goes to her desk. At 14:03:00 the lead
-   agent, now running on that machine, puts statement 15 to `alice-desk`. 204,
-   and every board shows it as before: a lead agent has no grange of its own.
-   Statement 14 put again to `alice` answers 409, because `alice` holds 15.
+   agent, now running on that machine, puts statement 15 to `alice-desk`, with
+   one agent's state changed. 204, and every board shows it as before: a lead
+   agent has no grange of its own. Statement 14 put again to `alice` answers
+   409, because `alice` holds 15. Had statement 15 listed the same agents as
+   14, it would have been a refresh, which is not pushed (R5.3): the other
+   granges would have had it from their next repairs, a few seconds later.
 6. **A forgery.** A device with the tag and no key sends Bob's grange a
    statement for `alice-web` with key serial 1 and statement serial 16, listing
    an agent of its own and signed with a key of its own. Bob's grange remembers
@@ -983,13 +1000,19 @@ its own messages (R5.39).
   `rejected.statement`. A repair answer with any of these faults is not used,
   and the exchange counts as failed (R6.20). No working grange is refused by
   this, since a grange holds and sends only what it has verified, against the
-  same super user key as every other grange of that group (R5.39). The rest is
+  same super user key as every other grange of that group (R5.39). There is
+  one way to break that, and it is a super user's mistake: two keys of one
+  lead agent signed with one serial (R4.14). The granges that remember the one
+  key then refuse every message that carries a statement the other signed,
+  repair answers included, until the super user signs an entry with a higher
+  serial, which every grange takes. The tool of R8.16 never makes such a pair.
+  The rest is
   passed over, with no refusal and no count, because in a working mesh it has
   only come late: an entry or a statement that is not newer; a statement with a
   lower `key_serial` than the entry remembered, which a replaced key signed; a
   statement whose `key_serial` this grange remembers no entry for yet; and a
   statement that has expired, or expires too far ahead, by this grange's clock
-  (R4.20). A statement that is not newer is passed over before its signature is
+  (R4.20). Whatever is passed over is passed over before its signature is
   checked, so sending old ones costs a grange nothing.
 - **R5.11** A message with another `proto` is refused with 409, logged once per
   peer, and counted in `/health` as `rejected.proto`. So is a message about a
@@ -1563,9 +1586,10 @@ is stale (R5.16).
   with 413 before it is read. It is a well-formed entry (R4.11), or 400. This
   grange carries the entry's group, with a super user key for it, or 409. It is
   verified (R4.12), or 403. Its serial is not lower than that of the entry this
-  grange remembers for the same lead agent (R4.14), or 409. Which lead agent
-  the entry is for does not matter. A refusal says which of these failed and
-  changes nothing.
+  grange remembers for the same lead agent (R4.14), or 409. It is for a lead
+  agent this grange remembers an entry for, or there is room for one more
+  under the cap of R5.17, or 409. Which lead agent the entry is for does not
+  matter. A refusal says which of these failed and changes nothing.
 - **R5.30** Taking it. Grange answers 204 and remembers the entry (R4.14). If
   its serial is higher than that of the entry remembered, or none was
   remembered, the statement held under the older key is dropped and the entry
@@ -1603,7 +1627,8 @@ grange.
 4. A device with the grange tag sends Don's grange a message with that entry in
    `key_entries`. The message is refused with 403 and nothing in it is merged,
    `rejected.key` on Don's grange goes up by one, and nothing changes.
-5. Alice runs `make update`. Her grange starts with nothing remembered. It
+5. Alice's lead agent has put a statement since step 1, and every grange holds
+   it. Alice runs `make update`. Her grange starts with nothing remembered. It
    sends its first repair request to Bob's grange, and the digest in it lists
    no lead agent, so Bob's answer carries every entry and every statement he
    has. Her board is whole again within a second of her grange serving.
