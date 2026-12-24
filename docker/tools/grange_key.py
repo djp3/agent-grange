@@ -71,10 +71,19 @@ def env_value(text: str) -> str:
     a `#` inside it is part of it. A bare value ends where a comment begins,
     and a comment begins at a `#` that has a space before it."""
     quoted = text.strip()
-    if quoted[:1] in ("'", '"'):
-        end = quoted.find(quoted[0], 1)
+    if quoted[:1] == "'":
+        end = quoted.find("'", 1)
         if end > 0:
             return quoted[1:end]
+    if quoted[:1] == '"':                               # in double quotes a backslash keeps the next character
+        out, i = [], 1
+        while i < len(quoted) and quoted[i] != '"':
+            if quoted[i] == "\\" and i + 1 < len(quoted):
+                i += 1
+            out.append(quoted[i])
+            i += 1
+        if i < len(quoted):
+            return "".join(out)
     comment = re.search(r"\s#", text)                   # in the text as written: `KEY=  # note` is empty
     return (text[:comment.start()] if comment else text).strip()
 
@@ -84,7 +93,11 @@ def read_env(path: Path) -> dict:
     if not path.is_file():
         raise Stop(f"{path} is not there; the tool reads the groups and their super user keys from it")
     out = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Stop(f"{path} could not be read as text: {e}") from None
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -103,7 +116,11 @@ def groups_of(env: dict, where) -> dict:
             return dict(parse_groups(raw))
         except ConfigError as e:
             raise Stop(f"{where}: {e}") from None
-    return {env.get("GRANGE_GROUP") or "default": env.get("GRANGE_SUPERUSER_PUBLIC_KEY") or ""}
+    group = env.get("GRANGE_GROUP") or "default"
+    if not is_grange_id(group):
+        raise Stop(f"{where}: GRANGE_GROUP={group!r} is not a group's name: 1 to 56 lowercase letters, digits, or "
+                   "hyphens, not starting or ending with a hyphen")
+    return {group: env.get("GRANGE_SUPERUSER_PUBLIC_KEY") or ""}
 
 
 def group_for(given: Optional[str], groups: dict, where) -> str:
@@ -188,14 +205,15 @@ class Grange:
 
     def _ask(self, method: str, path: str, body=None):
         data = None if body is None else json.dumps(body).encode("utf-8")
-        request = urllib.request.Request(self.url + path, data=data, method=method,
-                                         headers={"Content-Type": "application/json"})
         try:
+            request = urllib.request.Request(self.url + path, data=data, method=method,
+                                             headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=5) as answer:
                 raw = answer.read()
                 return answer.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
-            raw = e.read()
+            with e:
+                raw = e.read()
             try:
                 return e.code, json.loads(raw)
             except ValueError:
@@ -275,7 +293,12 @@ def entries_on_file(directory: Path, group: str, lead: str) -> list:
     found = []
     for path in directory.glob(f"{lead}-entry-*.json"):
         try:
-            entry = parse_key_entry(json.loads(path.read_text(encoding="utf-8")))
+            value = json.loads(path.read_text(encoding="utf-8"))
+            signed = value.get("signed") if isinstance(value, dict) else None
+            if isinstance(signed, dict) and "lead_agent" not in signed and "grange" in signed:
+                # An entry made with release 1.1.0 names its id as `grange`. Its signed text is the same.
+                value = dict(value, signed={("lead_agent" if k == "grange" else k): v for k, v in signed.items()})
+            entry = parse_key_entry(value)
         except (OSError, ValueError, ValidationError):
             continue
         if entry.lead_agent == lead and entry.group == group:
@@ -290,18 +313,24 @@ def serial_for(given: Optional[int], grange: Grange, directory: Path, group: str
     a key that has not changed keeps its serial, since a lead agent names its
     key's serial in every statement (R4.17). One more when that entry has
     another key, which is a new key. 1 when there is none."""
-    if given is not None:
-        if not 1 <= given < keys.SERIAL_LIMIT:
-            raise Stop(f"SERIAL={given} is not a serial: 1 to {keys.SERIAL_LIMIT - 1}")
-        return given
+    if given is not None and not 1 <= given < keys.SERIAL_LIMIT:
+        raise Stop(f"SERIAL={given} is not a serial: 1 to {keys.SERIAL_LIMIT - 1}")
     found = entries_on_file(directory, group, lead)
     remembered = grange.remembered_entry(group, lead)
     if remembered is not None:
         found.append(remembered)
+    if given is not None:
+        if any(e.key_serial == given and e.public_key != public_key for e in found):
+            raise Stop(f"SERIAL={given} is the serial of another key of {lead} in {group}. Two keys must not share "
+                       "a serial (R4.14); leave SERIAL= out, or give one no key has had.")
+        return given
     if not found:
         return 1
     newest = max(found, key=lambda e: e.key_serial)
-    return newest.key_serial if newest.public_key == public_key else newest.key_serial + 1
+    serial = newest.key_serial if newest.public_key == public_key else newest.key_serial + 1
+    if serial >= keys.SERIAL_LIMIT:
+        raise Stop(f"{lead} in {group} has had serial {newest.key_serial}, the last there is; no new key can follow it")
+    return serial
 
 
 # ---------------------------------------------------------------- sign, and put
@@ -341,7 +370,11 @@ def sign_and_put(args, openssl: OpenSSL, env: dict, grange: Grange, directory: P
 
     entry = KeyEntry(group=group, lead_agent=args.id, key_serial=serial, public_key=public_key,
                      sig=signature).to_json()
-    parse_key_entry(entry)                              # what any grange will ask of it (R4.11)
+    try:
+        parse_key_entry(entry)                          # what any grange will ask of it (R4.11)
+    except ValidationError as e:
+        undo()
+        raise Stop(f"the entry made is not one a grange would take: {e.message}. Nothing was put.") from None
     entry_file = directory / f"{args.id}-entry-{serial}.json"
     entry_file.write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
     say(f"wrote {entry_file}")
@@ -382,6 +415,8 @@ def new_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
     directory = args.directory
     private_file = directory / f"{args.id}-private.pem"
     public_file = directory / ".new-public"
+    # A new key matches no entry there is, so whether a serial can be given is known now, before a key is made.
+    serial_for(args.serial, grange, directory, args.group, args.id, public_key="")
     try:                                                # the name is taken in one step, or not at all
         os.close(os.open(private_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:

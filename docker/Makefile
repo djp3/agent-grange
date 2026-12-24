@@ -69,8 +69,9 @@ update: git-status  ## what to run when a container reports it is out of date
 # ------------------------------------------------- the super user's keys (R8.16)
 # For the super user's machine alone. openssl asks for every passphrase at the
 # terminal; the tool sees none of them and talks to no password manager.
-#   make new-key    ID=alice SUPERUSER_PRIVATE_KEY=<file>                     [OUT=<dir>] [SERIAL=<n>]
-#   make reload-key ID=alice PRIVATE_KEY=<file> SUPERUSER_PRIVATE_KEY=<file>  [OUT=<dir>] [SERIAL=<n>] [REPLACE=1]
+#   make new-key    ID=alice-web SUPERUSER_PRIVATE_KEY=<file>                     [GROUP=<name>] [OUT=<dir>] [SERIAL=<n>]
+#   make reload-key ID=alice-web PRIVATE_KEY=<file> SUPERUSER_PRIVATE_KEY=<file>  [GROUP=<name>] [OUT=<dir>] [SERIAL=<n>]
+#                                                                                 [REPLACE=1]
 KEY_TOOL = python3 tools/grange_key.py
 KEY_ARGS = --id="$(ID)" --superuser-private-key="$(SUPERUSER_PRIVATE_KEY)" $(if $(GROUP),--group="$(GROUP)") \
            $(if $(OUT),--out="$(OUT)") $(if $(SERIAL),--serial="$(SERIAL)")

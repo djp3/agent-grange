@@ -10,7 +10,8 @@ grange with PUT /v1/statement.
   --agents           a JSON list of {"github_account", "agent_name", "state"}, in a file, or `-` for
                      standard input. An empty list says the lead agent has no agents.
   --stands-for       how many seconds ahead, by this machine's clock, the statement expires (default
-                     300). A lead agent signs again before then to stay on the boards (R4.20).
+                     300, at most 72 hours). A lead agent signs again before then to stay on the
+                     boards (R4.20).
   --group            the group; not needed when the grange carries one.
   --key-serial       the serial of the lead agent's key; by default the one the grange remembers.
   --statement-serial the statement's serial; by default one more than the one the grange has taken
@@ -40,10 +41,13 @@ HERE = Path(__file__).resolve().parent.parent           # docker/
 sys.path.insert(0, str(HERE / "content"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from grange import keys  # noqa: E402
-from grange.config import is_grange_id  # noqa: E402
+from grange.config import MAX_EXPIRES_AHEAD_MS, is_grange_id  # noqa: E402
 from grange.model import Statement, ValidationError, parse_agents, parse_statement  # noqa: E402
 from grange_key import (DEFAULT_PORT, Grange, OpenSSL, Stop, find_openssl, group_for, groups_of,  # noqa: E402
                         read_env, say)
+
+
+MAX_STANDS_FOR = MAX_EXPIRES_AHEAD_MS // 1000             # seconds
 
 
 def read_agents(source: str) -> tuple:
@@ -99,8 +103,9 @@ def main(argv=None) -> int:
         private_key = args.private_key.expanduser()
         if not private_key.is_file():
             raise Stop(f"{args.private_key} is not there; --private-key is the lead agent's private key file")
-        if not args.stands_for > 0:
-            raise Stop("--stands-for must be a number of seconds above 0")
+        if not 0 < args.stands_for <= MAX_STANDS_FOR:
+            raise Stop(f"--stands-for must be a number of seconds above 0 and at most {MAX_STANDS_FOR}: a grange "
+                       "takes no statement that expires more than 72 hours ahead (R4.20)")
         env = read_env(args.env_file)
         group = group_for(args.group, groups_of(env, args.env_file), args.env_file)
         agents = read_agents(args.agents)
