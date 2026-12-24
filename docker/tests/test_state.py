@@ -384,6 +384,51 @@ class ExpiryAndForgetTest(StoreCase):
         tell(self.s, {"alice": (100, 1)})
         self.assertEqual(held(self.s, "alice"), (100, 1))
 
+    def test_leaving_entries_for_ids_never_listed_are_remembered_only_while_there_is_room(self):
+        """R6.6, R5.17: at most 1000 removed granges are remembered in a group. Beyond that a `leaving`
+        entry for an id that was never in the list is passed over, counted, and not pushed on, so ids a
+        device made up cannot fill a grange's memory."""
+        fresh = make_store("djp3", self.clock)
+        tell(fresh, {f"made-up-{i}": (1, 1, True) for i in range(1000)})
+        self.assertEqual(len(fresh.mesh_view(GROUP)["forgotten"]), 1000)
+        self.assertEqual((len(fresh.events), fresh.overflow()), (1000, 0))          # each pushed on once (R6.12)
+        tell(fresh, {f"more-{i}": (1, 1, True) for i in range(1000)})
+        tell(fresh, {f"and-more-{i}": (1, 1, True) for i in range(1000)})
+        self.assertEqual(len(fresh.mesh_view(GROUP)["forgotten"]), 1000)
+        self.assertEqual((len(fresh.events), fresh.overflow()), (1000, 2000))       # none pushed on, all counted
+        self.assertEqual(listed(fresh), set())
+        with self.subTest("one already remembered is not counted again"):
+            tell(fresh, {"made-up-7": (1, 2, True)})
+            self.assertEqual(fresh.overflow(), 2000)
+        with self.subTest("there is room again when the notes have been forgotten"):
+            self.clock.advance(FORGET_SECONDS + 1)
+            fresh.expire()
+            tell(fresh, {"carol": (5, 1, True)})
+            self.assertEqual([f["id"] for f in fresh.mesh_view(GROUP)["forgotten"]], ["carol"])
+
+    def test_a_grange_that_was_listed_is_always_remembered_even_when_the_notes_are_full(self):
+        """R6.6: one that was in the list is remembered when it leaves or expires, in place of the one
+        remembered longest, so a lagging copy still cannot bring it back."""
+        tell(self.s, {"bob": (300, 9)})
+        self.clock.advance(1)
+        tell(self.s, {"alice": (100, 6), "bob": (300, 10)})
+        tell(self.s, {f"made-up-{i}": (1, 1, True) for i in range(1000)})
+        self.assertEqual(len(self.s.mesh_view(GROUP)["forgotten"]), 1000)
+        with self.subTest("one that leaves"):
+            tell(self.s, {"alice": (100, 7, True)})
+            notes = {f["id"]: f["why"] for f in self.s.mesh_view(GROUP)["forgotten"]}
+            self.assertEqual((len(notes), notes.get("alice")), (1000, "left"))
+            tell(self.s, {"alice": (100, 6)})
+            self.assertEqual(listed(self.s), {"bob"})
+        with self.subTest("one that expires"):
+            self.clock.advance(EXPIRE_SECONDS + 1)
+            self.s.expire()
+            notes = {f["id"]: f["why"] for f in self.s.mesh_view(GROUP)["forgotten"]}
+            self.assertEqual((len(notes), notes.get("bob"), notes.get("alice")), (1000, "expired", "left"))
+            tell(self.s, {"bob": (300, 10)})
+            self.assertEqual(listed(self.s), set())
+        self.assertEqual(self.s.overflow(), 0)
+
     def test_each_grange_expires_by_its_own_seen_age(self):
         """R6.4."""
         self.clock.advance(30)

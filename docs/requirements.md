@@ -1762,7 +1762,15 @@ grange.
   taken again only if its `(incarnation, counter)` is greater than the
   remembered one, so a lagging neighbour cannot resurrect it. A grange that
   returns after expiry is readmitted by whichever peer first receives a copy of
-  its entry with a later counter, not only by direct contact.
+  its entry with a later counter, not only by direct contact. A grange
+  remembers at most 1000 removed granges in a group, as many as its list holds
+  (R5.17). One that was in its list is always remembered when it expires or
+  leaves, in place of the one remembered longest when there are 1000. A
+  `leaving` entry for an id that was never in its list is remembered and pushed
+  on (R6.12) only while there is room; beyond that it is passed over and
+  counted in `/health` with the ids ignored beyond the caps. Without that
+  limit a device with the tag could fill every grange's memory with ids it
+  made up.
 - **R6.7** A peer that restarts arrives with a greater incarnation and replaces
   its old entry under R4.5 without waiting for expiry.
 
