@@ -24,14 +24,17 @@ cd lightsail-test
 export AWS_PROFILE=<your profile>
 export OP_ITEM='op://<vault>/<item>'
 make up       # create the instance and start the grange; about five minutes
-make check    # does each board list the other grange?
-make agent    # push one test agent on the remote grange ...
-curl -s http://127.0.0.1:7788/v1/agents    # ... and see it arrive here
+make check    # does each grange list the other?
+make board    # does the remote board show the lead agents your own board shows?
 make down     # stop the grange and delete everything
 ```
 
-`make check` is the test. It reads your local board and the remote board and
-passes when each lists the other grange. Give discovery 30 seconds after
+`make check` is the test. It reads `/v1/mesh` on your local grange and on the
+remote one and passes when each lists the other grange. `make board` shows that
+content crosses too: no lead agent runs on the instance, and none has to, since
+a statement put to any grange of a group reaches every grange of it. `make up`
+gives the remote grange the groups and super user keys of your local
+`../docker/.env`, which the two must share. Give discovery 30 seconds after
 `make up` before you read a failure as real.
 
 Other targets: `make status` (stack, instance, tags, firewall, remote
@@ -85,7 +88,7 @@ the rest are optional.
 | `GIT_REPO` | this checkout's `origin` | HTTPS clone URL; must be public |
 | `OP_ITEM` | none: required | the 1Password item, as `op://<vault>/<item>` |
 | `OWNER` | your local username | value of the `Owner` tag on the stack and the instance |
-| `GRANGE_GROUP` | empty | set it only if your local `.env` sets one |
+| `GRANGE_GROUP` | empty | the group `make check` asks about; set it only if your local grange carries several |
 | `SSH_CIDR` | your public address, `/32` | who may reach SSH |
 | `BUNDLE` | `micro_3_0` | Lightsail plan |
 | `STACK`, `INSTANCE` | `grange-test` | stack and instance names |
@@ -118,11 +121,11 @@ new device there.
 - **`make check` says MISSING.** It prints both `/health` summaries. Zero
   `peers_discovered` on both sides means the two are not on one tailnet or
   do not carry the same tag. A count under `rejected.group` means the two
-  `GRANGE_GROUP` values differ.
+  carry different groups, and one under `rejected.superuser` that their super
+  user keys for a group differ.
 - **SSH stops working after you change networks.** `make up` again, which
   updates the firewall to your new address.
 
-The remote grange shows `farm_stale: true` on every board. That is expected:
-no agent-farm runs on the instance. It polls the release tag every two
+The remote grange polls the release tag every two
 minutes, not every 30 seconds, because it has no GitHub token and the
 unauthenticated API allows 60 requests an hour.

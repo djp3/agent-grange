@@ -16,7 +16,7 @@ GIT_REPO="${GIT_REPO:-}"                   # HTTPS clone URL; default: this chec
 BUNDLE="${BUNDLE:-micro_3_0}"              # Lightsail plan: 1 GB, 2 vCPUs
 OP_ITEM="${OP_ITEM:-}"                     # required: 1Password item with fields "preauthkey" and "URL"
 OWNER="${OWNER:-$(id -un)}"                # value of the AWS Owner tag; default: your local username
-GRANGE_GROUP="${GRANGE_GROUP:-}"           # set only if the local grange sets one
+GRANGE_GROUP="${GRANGE_GROUP:-}"           # the group to check; set only if the local grange carries several
 SSH_CIDR="${SSH_CIDR:-}"                   # who may reach SSH; default: this machine's public address
 LOCAL_PORT="${GRANGE_PORT:-7788}"          # the local grange's API port
 REPO_DIR=/opt/agent-grange                 # where the instance clones the repository
@@ -145,7 +145,11 @@ join() {
     # No GitHub token on this machine, and the unauthenticated API allows 60
     # requests an hour, so the tag is polled every two minutes, not every 30 s.
     printf 'RECHECK_SECONDS=120\n'
-    if [ -n "$GRANGE_GROUP" ]; then printf 'GRANGE_GROUP=%s\n' "$GRANGE_GROUP"; fi
+    # The groups and their super user keys, as the local grange has them: two granges
+    # that differ in either refuse each other. The keys are public halves, no secrets.
+    if [ -f ../docker/.env ]; then
+      grep -E '^(GRANGE_GROUPS|GRANGE_GROUP|GRANGE_SUPERUSER_PUBLIC_KEY)=' ../docker/.env || true
+    fi
   } | remote "sudo sh -c 'umask 077; cat > $REPO_DIR/docker/.env' && sudo make -C $REPO_DIR/docker up"
 }
 
@@ -188,28 +192,32 @@ cmd_status() {
   remote "sudo docker ps --format '{{.Names}}  {{.Status}}'; curl -fsS --max-time 5 http://127.0.0.1:7788/health" || true
 }
 
-# The test itself: each board should list the other grange.
+# One group's /v1/mesh, here or there. A grange that carries several groups
+# answers 400 with their names unless one is asked for.
+mesh_path() { printf '/v1/mesh%s' "${GRANGE_GROUP:+?group=$GRANGE_GROUP}"; }
+
+# The test itself: each grange should list the other in its list of granges.
 cmd_check() {
   need curl
   need jq
   local here there local_id failed=0
-  here="$(curl -fsS --max-time 5 "http://127.0.0.1:$LOCAL_PORT/v1/agents")" \
-    || die "no grange answers on 127.0.0.1:$LOCAL_PORT; start the local one with make up in ../docker"
+  here="$(curl -fsS --max-time 5 "http://127.0.0.1:$LOCAL_PORT$(mesh_path)")" \
+    || die "no grange answers $(mesh_path) on 127.0.0.1:$LOCAL_PORT; start the local one with make up in ../docker, and set GRANGE_GROUP if it carries several groups"
   local_id="$(jq -r '.grange' <<<"$here")"
-  there="$(remote 'curl -fsS --max-time 5 http://127.0.0.1:7788/v1/agents')" \
+  there="$(remote "curl -fsS --max-time 5 'http://127.0.0.1:7788$(mesh_path)'")" \
     || die "the remote grange does not answer; look at: make status, make logs"
-  lists() { jq -e --arg id "$2" '.granges | any(.grange == $id)' <<<"$1" >/dev/null; }
-  line() { jq -r --arg id "$2" '.granges[] | select(.grange == $id) | "seen \(.seen_age_s) s ago, \(.agents | length) agent(s)"' <<<"$1"; }
+  lists() { jq -e --arg id "$2" '.peers | any(.id == $id and .entry != null)' <<<"$1" >/dev/null; }
+  line() { jq -r --arg id "$2" '.peers[] | select(.id == $id and .entry != null) | "seen \(.entry.seen_age_s) s ago, counter \(.entry.counter)"' <<<"$1"; }
   if lists "$here" "$GRANGE_ID"; then
-    say "ok       local board ($local_id) lists $GRANGE_ID: $(line "$here" "$GRANGE_ID")"
+    say "ok       the local grange ($local_id) lists $GRANGE_ID: $(line "$here" "$GRANGE_ID")"
   else
-    say "MISSING  local board ($local_id) does not list $GRANGE_ID"
+    say "MISSING  the local grange ($local_id) does not list $GRANGE_ID"
     failed=1
   fi
   if lists "$there" "$local_id"; then
-    say "ok       remote board ($GRANGE_ID) lists $local_id: $(line "$there" "$local_id")"
+    say "ok       the remote grange ($GRANGE_ID) lists $local_id: $(line "$there" "$local_id")"
   else
-    say "MISSING  remote board ($GRANGE_ID) does not list $local_id"
+    say "MISSING  the remote grange ($GRANGE_ID) does not list $local_id"
     failed=1
   fi
   if [ "$failed" = 1 ]; then
@@ -220,15 +228,32 @@ cmd_check() {
   return "$failed"
 }
 
-# Push one agent to the remote grange, as agent-farm would. It should show up
-# on the local board within a second: content crossing the tailnet.
-cmd_agent() {
+# Content crossing the tailnet: the remote board should show the lead agents
+# the local board shows, each with the same statement. No lead agent runs on
+# the instance, and none has to: a statement put to any grange of a group
+# reaches every grange of it.
+cmd_board() {
+  need curl
   need jq
-  local name="${1:-lightsail smoke test}" state="${2:-busy}"
-  jq -cn --arg o "$GRANGE_ID" --arg n "$name" --arg s "$state" \
-    '{agents: [{owner: $o, name: $n, state: $s}]}' |
-    remote "curl -fsS -o /dev/null -w 'PUT /v1/farm answered %{http_code}\n' -X PUT -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:7788/v1/farm"
-  say "now look for it here: curl -s http://127.0.0.1:$LOCAL_PORT/v1/agents"
+  local here there
+  shown() { jq -c '[.groups[] | .name as $g | .lead_agents[] | [$g, .lead_agent, .key_serial, .statement_serial]]' <<<"$1"; }
+  here="$(curl -fsS --max-time 5 "http://127.0.0.1:$LOCAL_PORT/v1/agents")" \
+    || die "no grange answers on 127.0.0.1:$LOCAL_PORT; start the local one with make up in ../docker"
+  there="$(remote 'curl -fsS --max-time 5 http://127.0.0.1:7788/v1/agents')" \
+    || die "the remote grange does not answer; look at: make status, make logs"
+  say "local board:  $(shown "$here")"
+  say "remote board: $(shown "$there")"
+  if [ "$(shown "$here")" = "[]" ]; then
+    say "No lead agent has a statement standing here, so there is nothing to compare."
+    say "Have one put a statement to your own grange (../docker/tools/grange_statement.py) and run this again."
+    return 1
+  fi
+  if [ "$(shown "$here")" = "$(shown "$there")" ]; then
+    say "ok       both boards show the same lead agents and statements"
+  else
+    say "DIFFER   a statement signed a moment ago may still be on its way; try again before digging"
+    return 1
+  fi
 }
 
 cmd_logs() {
@@ -244,12 +269,12 @@ cmd_ssh() {
 }
 
 case "${1:-}" in
-  up | down | status | check | agent | logs | update | ssh)
+  up | down | status | check | board | logs | update | ssh)
     cmd="$1"
     shift
     "cmd_$cmd" "$@"
     ;;
   *)
-    die "usage: $0 up | check | agent [name] [state] | status | logs | update | ssh [command] | down"
+    die "usage: $0 up | check | board | status | logs | update | ssh [command] | down"
     ;;
 esac

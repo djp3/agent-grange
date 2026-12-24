@@ -169,6 +169,6 @@ def self_test() -> None:
     does not. An OpenSSL older than 3.5 has no ML-DSA and fails here."""
     from . import known
     key, sig = key_bytes(known.SUPERUSER_PUBLIC_KEY), sig_bytes(known.SIG)
-    text = signed_text(FORMAT_VERSION, known.GROUP, known.GRANGE, known.KEY_SERIAL, known.PUBLIC_KEY)
+    text = signed_text(FORMAT_VERSION, known.GROUP, known.ID, known.KEY_SERIAL, known.PUBLIC_KEY)
     if key is None or sig is None or not verify(key, sig, text) or verify(key, sig, text + b"\n"):
         raise NoOpenSSL("this OpenSSL does not check an ML-DSA-44 signature; it must be 3.5 or later")

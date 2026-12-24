@@ -174,12 +174,12 @@ class KeyEntryTextTest(unittest.TestCase):
     def test_the_text_is_the_one_release_1_1_0_signed(self):
         """R4.10: an entry signed then is, as it stands, the entry of the lead
         agent of that name. The one in the image was signed for release 1.1.0."""
-        text = keys.signed_text(1, known.GROUP, known.GRANGE, known.KEY_SERIAL, known.PUBLIC_KEY)
+        text = keys.signed_text(1, known.GROUP, known.ID, known.KEY_SERIAL, known.PUBLIC_KEY)
         self.assertEqual(text, f"agent-grange key v1\ndefault\ndjp3\n1\n{known.PUBLIC_KEY}\n".encode())
 
     @needs_openssl
     def test_an_entry_signed_for_release_1_1_0_verifies_as_a_lead_agents(self):
-        entry = parse_key_entry({"signed": {"format_version": 1, "group": known.GROUP, "lead_agent": known.GRANGE,
+        entry = parse_key_entry({"signed": {"format_version": 1, "group": known.GROUP, "lead_agent": known.ID,
                                             "key_serial": known.KEY_SERIAL, "public_key": known.PUBLIC_KEY},
                                  "sig": known.SIG})
         self.assertTrue(entry.verified_by(known.SUPERUSER_PUBLIC_KEY))
