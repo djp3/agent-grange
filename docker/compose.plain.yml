@@ -3,14 +3,15 @@
 # that carries real status never runs in plain mode.
 #
 # Driven by `make test-plain` (tools/scenario.py). Uses the image `make build`
-# made, so the git metadata is baked in. Each local API is published on its own
+# made, so the git metadata is baked in, or the one GRANGE_IMAGE names. Each local API is published on its own
 # loopback port away from 7788, so a real grange on this machine is undisturbed.
 # grange-e checks freshness against the mock GitHub for the stale scenario; the
-# others skip the check. No restart policy (R8.9).
+# others skip the check. All five carry the group `default`; grange-a and
+# grange-d carry `staging` as well (R5.39). No restart policy (R8.9).
 name: agent-grange-plain
 
 x-grange: &grange
-  image: agent-grange:local
+  image: ${GRANGE_IMAGE:-agent-grange:local}
   # As the grange of docker-compose.yml (R8.12).
   read_only: true
   security_opt: ["no-new-privileges:true"]
@@ -28,8 +29,8 @@ x-grange: &grange
 x-env: &env
   SKIP_FRESHNESS_CHECK: "1"
   FANOUT: ${PLAIN_FANOUT:-}
-  # The harness's own super user key, from tools/scenario_keys.json (R5.34).
-  GRANGE_SUPERUSER_PUBLIC_KEY: ${PLAIN_SUPERUSER_PUBLIC_KEY:-}
+  # The groups, and the super user keys the driver made for this run (R5.39).
+  GRANGE_GROUPS: ${PLAIN_GROUPS:-}
 
 services:
   grange-a:
@@ -39,6 +40,7 @@ services:
     environment:
       <<: *env
       GRANGE_ID: grange-a
+      GRANGE_GROUPS: ${PLAIN_GROUPS_TWO:-}
       GRANGE_PEERS: grange-b:7789,grange-c:7789,grange-d:7789,grange-e:7789
 
   grange-b:
@@ -66,6 +68,7 @@ services:
     environment:
       <<: *env
       GRANGE_ID: grange-d
+      GRANGE_GROUPS: ${PLAIN_GROUPS_TWO:-}
       GRANGE_PEERS: grange-a:7789,grange-b:7789,grange-c:7789,grange-e:7789
 
   grange-e:
@@ -86,7 +89,7 @@ services:
       RECHECK_SECONDS: "2"
 
   mock-github:
-    image: agent-grange:local
+    image: ${GRANGE_IMAGE:-agent-grange:local}
     entrypoint: ["python3", "/tools/mock_github.py", "--port", "8000"]
     volumes: ["./tools:/tools:ro"]
     ports: ["127.0.0.1:17890:8000"]
