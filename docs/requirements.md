@@ -1172,7 +1172,7 @@ none of them.
       "hint": true, "failed": false, "carries": true, "role": "successor",
       "last_ok_age_s": 0.8, "last_status": 204,
       "fails": 0, "last_fail_age_s": null, "last_fail_status": null, "last_error": "",
-      "sent": {"push": 96, "repair": 1, "probe": 0}, "recv": {"push": 88, "repair": 204},
+      "sent": {"push": 96, "repair": 124, "probe": 0}, "recv": {"push": 88, "repair": 121},
       "bytes_out": 181460, "bytes_in": 183020, "lag": 0,
       "entry": {"incarnation": 1763322000047, "counter": 535, "seen_age_s": 0.8,
                 "held_for_s": 4061.9, "admitted": "first"}
@@ -1225,8 +1225,9 @@ none of them.
   has succeeded, false when it has said it does not (R5.39), and null until
   either. `role` is the address's place in this group under R6.10 at this
   moment: `successor`, the first neighbour; `neighbour`, one of the other
-  `FANOUT` minus 1; `pool`, live but not a neighbour, so a candidate for the
-  periodic repair; `outside`, not in the live set, so only the probe tries it,
+  `FANOUT` minus 1; `pool`, live but not a neighbour, so it gets this grange's
+  repairs and none of its pushes; `outside`, not in the live set, so only the
+  probe tries it,
   and not even the probe when `carries` is false. `entry` is what this grange
   holds for `id` in this group's `granges` (R5.23), and null when `id` is null
   or no unexpired entry is held for it.
@@ -1478,11 +1479,11 @@ reads.
    beside its peer by `address`, which is the same string in both.
 
 2. **A healthy neighbour.** Alice is Don's successor, so every change Don's
-   grange learns is pushed to her: 96 pushes so far. Its one repair to her was
-   at startup; repairs go to the granges that are not neighbours. Alice does
-   repair with Don's grange, 204 times so far, because he is not one of her
-   neighbours. The last exchange between them was 0.8 seconds ago and was a
-   push, hence `last_status` 204. At her last repair Don's answer carried no
+   grange learns is pushed to her: 96 pushes so far. It also repairs with her,
+   as with any live peer (R6.10): 124 of its 1359 repairs, about one in eleven,
+   the first of them at startup. Her grange repairs with Don's about as often,
+   121 times so far. The last exchange between them was 0.8 seconds ago and was
+   a push, hence `last_status` 204. At her last repair Don's answer carried no
    key entries and no statements, so `lag` is 0: she was missing nothing. Her
    entry has been held for 4061.9 seconds, since Don's startup repairs, and was
    `first` because his grange had just started and remembered nobody.

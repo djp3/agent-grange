@@ -122,6 +122,7 @@ class _Net:
         self.live_key: Optional[tuple] = None
         self.neighbours: list = []
         self.sent = {"push": 0, "repair": 0, "probe": 0}
+        self.last_ok_at: Optional[float] = None   # the last successful exchange about this group, with anyone
 
 
 class Core:
@@ -242,10 +243,10 @@ class Core:
                 entry.update((net.ledger.get(addr) or Ledger()).view(now))
                 peers.append(entry)
             age = None if self.discovery_at is None else round(max(0.0, now - self.discovery_at), 1)
-            oks = [led.last_ok_at for led in net.ledger.values() if led.last_ok_at is not None]
+            ok_age = None if net.last_ok_at is None else round(max(0.0, now - net.last_ok_at), 1)
             return {"address": self.own, "sent": dict(net.sent), "outstanding": self.outstanding,
                     "neighbours": nbrs, "discovered": len(self.discovered), "live": len(live),
-                    "last_ok_age_s": round(max(0.0, now - max(oks)), 1) if oks else None,
+                    "last_ok_age_s": ok_age,
                     "discovery_age_s": age, "peers": peers}
 
     def find_address(self, peer: str) -> Optional[str]:
@@ -353,9 +354,10 @@ class Core:
             net = self.nets[group]
             self._carries(net, addr)
             self._bind(addr, sender)
+            net.last_ok_at = self.clock.monotonic()
             led = net.ledger.get(addr)
             if led is not None:
-                led.last_ok_at = self.clock.monotonic()
+                led.last_ok_at = net.last_ok_at
                 if status is not None:
                     led.last_status = status
                 if kind in led.recv:
@@ -418,6 +420,8 @@ class Core:
                 result = Result(False, result.status, None, refusal.message, result.bytes_out, result.bytes_in)
         with self._lock:
             net = self.nets[group]
+            if result.ok:
+                net.last_ok_at = self.clock.monotonic()
             led = net.ledger.get(addr)
             if led is not None:
                 now = self.clock.monotonic()
