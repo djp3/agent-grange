@@ -537,21 +537,32 @@ def second_group_scenario() -> None:
 
 def expiry_scenario() -> None:
     """R4.20: a lead agent that stops signing leaves every board when its last
-    statement expires. `expires_at` is by the containers' clock, so the wait
-    is counted by that clock."""
+    statement expires. `expires_at` is by the containers' clock, which is read
+    here through a container that takes a moment to start and stop, so how
+    far that clock is from this one is known only to within that moment. The
+    time the statement left the boards is therefore given as a span, and the
+    check is that the span reaches no earlier than its time and no later than
+    5 seconds after."""
     lead = LEADS["lead-short"]
     put("grange-c", "/v1/key", lead.entry)
     wait_for(lambda: all(remembered(s, lead.id) == 1 for s in PORTS), 15, step=0.05)
-    ahead = SHOP.clock() - time.time()                  # the containers' clock less this one
+    before = time.time()
+    theirs = SHOP.clock()                               # read at some instant between `before` and `after`
+    after = time.time()
+    ahead_least, ahead_most = theirs - after, theirs - before     # the containers' clock less this one
     status, statement, at = say_and_put(lead, "grange-c", [("acme-web-pr-1", "busy")], stands_for=20)
     shown = seen_everywhere(statement, at)
     expires = statement["signed"]["expires_at"] / 1000.0
     gone = wait_for(lambda: nowhere(lead.id), 60, step=0.05)
-    late = None if gone is None else time.time() + ahead - expires
+    now = time.time()
     CURRENT.pop(lead.id, None)
-    record("a lead agent stops signing", status == 204 and shown is not None and late is not None and 0 <= late <= 5,
+    if gone is None:
+        return record("a lead agent stops signing", False, f"put: {status}; still on a board 60s later")
+    earliest, latest = now + ahead_least - expires, now + ahead_most - expires
+    record("a lead agent stops signing", status == 204 and shown is not None and latest >= 0 and earliest <= 5,
            f"a statement to stand 20s put to grange-c: {status}, on all five boards after {took(shown)}; off all "
-           f"five {took(late)} after it expired (bound 5s; the containers' clock is {ahead:+.2f}s from this one)")
+           f"five between {earliest:+.2f}s and {latest:+.2f}s of the time it expired at (bound: not before it, and "
+           f"within 5s after)")
 
 
 def higher_serial_scenario() -> None:
