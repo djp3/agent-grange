@@ -1,8 +1,8 @@
 # agent-grange v1 requirements
 
 Status: approved by Don Patterson on 2026-12-03. Revised on 2026-12-23 for
-release 1.2.0, in which lead agents sign what a board shows; that revision
-awaits his approval.
+release 1.2.0, in which lead agents sign what a board shows; Don gave the
+go-ahead to build that revision the same day.
 
 ## 1. Purpose
 
@@ -2035,7 +2035,12 @@ lists is its concern (R5.4).
   one after another.
   The harness drivers in `tools/` run on the host, because they drive Docker,
   so `make test-plain` and `make test-headscale` need a host Python 3.9 or
-  later; the drivers use the standard library only.
+  later; the drivers use the standard library only. A driver needs keys, and
+  statements signed with them, and a host's `openssl` may be older than 3.5,
+  as CI's is. So a driver runs the tools of R8.16 and R8.17 inside a container
+  of the image under test, whose `openssl` is the one a grange verifies with,
+  and the host's does not matter. `GRANGE_IMAGE` names another image for the
+  drivers to run than `agent-grange:local`.
 - **R8.9** No automatic restart. Compose sets no restart policy on any
   service. After a reboot or a restart of Docker the grange stays down until
   the developer runs `make up`.
@@ -2397,9 +2402,11 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   the examples of 4.3, 4.6, and 5.6.
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
   on an ordinary Docker network with `GRANGE_PEERS`, lead agents played by the
-  program of R8.17 with keys made for the run, and the mock GitHub server from
-  the freshness work, which lives in `tools/`. The drivers run on the host
-  (R8.8). Automated scenarios:
+  program of R8.17 with keys made for the run by the tool of R8.16, both run
+  inside the image (R8.8), and the mock GitHub server from the freshness work,
+  which lives in `tools/`. The drivers run on the host (R8.8). The tools sign
+  and the driver puts what they signed, so that it knows the instant of each
+  put; one scenario has the tools put for themselves. Automated scenarios:
   - a statement put to one grange is on every other grange's `/v1/agents`
     within 5 seconds, and a changed one within 5 seconds again;
   - the same lead agent's next statement, put to another grange, replaces the

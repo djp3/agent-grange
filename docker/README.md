@@ -1,17 +1,19 @@
 # agent-grange: the service
 
-One grange runs on each developer's machine. It takes that machine's agent
-status from **agent-farm**, gossips it to every teammate's grange over a
-Tailscale tailnet run by headscale, serves the whole team's merged picture
-to **agent-frolic**, and shows **agent-grange-viz** how the mesh and the
-sidecar are doing. JSON only, nothing on disk, no history. The full design
+One grange runs on each developer's machine. A **lead agent**, such as
+**agent-farm**, signs a statement of its agents and puts it to any grange of
+its group. Granges check the signature, gossip the statement to each other
+over a Tailscale tailnet run by headscale, serve the merged picture to
+**agent-frolic**, and show **agent-grange-viz** how the mesh and the sidecar
+are doing. A grange checks signatures and signs nothing. JSON only, nothing
+on disk, no history. The full design
 is in [`docs/requirements.md`](../docs/requirements.md); the control server
 runbook is [`docs/headscale.md`](../docs/headscale.md).
 
 ```
  this machine                                              a teammate's machine
  ┌──────────────────────────────────────────────┐          ┌───────────────────┐
- │ agent-farm ──PUT /v1/farm──▶ 127.0.0.1:7788   │          │                   │
+ │ lead agent ─PUT /v1/statement▶ 127.0.0.1:7788 │          │                   │
  │ agent-frolic ◀─GET /v1/agents──┤              │          │                   │
  │ agent-grange-viz ◀─/v1/mesh────┘              │          │                   │
  │   ┌──────────────┐  shares its  ┌─────────┐   │  tailnet │ ┌───────┐ ┌─────┐ │
@@ -47,7 +49,7 @@ itself** (R8.9). Run `make up` again.
 
 ```bash
 make up            # build if needed, check .env, start both containers, wait for healthy
-make down          # stop; a leaving record tells the mesh at once
+make down          # stop; a leaving entry tells the mesh at once
 make update        # git pull --ff-only, then make up: the fix when the image is stale
 make logs          # follow the grange's log
 make info          # the git summary the build would bake in
@@ -58,15 +60,17 @@ make test-sim      # the hour-long simulations at 100 granges, about 10 minutes;
                    # SIM=HourLongTest.test_half_dead runs one (tools/list_sims.py names them)
 make test-plain    # five granges on a plain Docker network, scripted, several minutes
 make test-headscale  # a local headscale, three sidecar and grange pairs, an untagged device
-make new-key       # for the super user: a grange's key pair and its signed entry (below)
-make reload-key    # for the super user: an entry again, from a private key file
+make new-key       # for a super user: a lead agent's key pair and its signed entry (below)
+make reload-key    # for a super user: an entry again, from a private key file
 ```
 
 Use `make`, not `docker compose` directly: compose cannot run `git`, so the
 Makefile is where the build's git metadata comes from, and an image built
 without it refuses to start. `make test-plain` and `make test-headscale` drive
 Docker from the host and need Python 3.9 or later there; everything else needs
-only Docker.
+only Docker. The two drivers make their keys and sign inside the image, so
+the host needs no particular `openssl`. `GRANGE_IMAGE=<name>` has them run
+another image than `agent-grange:local`.
 
 ## Read the board
 
@@ -78,39 +82,49 @@ curl -s 'http://127.0.0.1:7788/v1/agents?after=42&wait=30'   # long-poll: answer
 curl -s http://127.0.0.1:7788/health                         # freshness, cursor, peers, rejected counts
 curl -s http://127.0.0.1:7788/version                        # the commit this image was built from
 curl -s http://127.0.0.1:7788/v1/mesh | python3 -m json.tool       # who this grange talks to, and how it went
-curl -s 'http://127.0.0.1:7788/v1/mesh/gossip?grange=alice'        # what gossip carries about one grange
+curl -s 'http://127.0.0.1:7788/v1/mesh/gossip?lead_agent=alice-web'  # what gossip carries about one lead agent
 curl -s http://127.0.0.1:7788/v1/tailnet | python3 -m json.tool    # what the sidecar reports
 curl -s -X POST 'http://127.0.0.1:7788/v1/tailnet/ping?peer=alice'  # one ping to a peer, by id or address
 ```
 
-`/v1/agents` is always the whole picture: this grange first, then the others by
-id, each with its agents, `seen_age_s`, `farm_age_s`, and `farm_stale`. Pass
-the `cursor` you last saw as `after` and the request waits, up to `wait`
-seconds (default and maximum 30), until something changes. An `after` other
-than the current cursor answers at once, which covers a grange restart.
+`/v1/agents` is always the whole picture: each group this grange carries, in
+order of name, and in each the lead agents whose statements it holds, in order
+of id, each with its `key_serial`, `statement_serial`, `expires_at`, key entry,
+and agents. Pass the `cursor` you last saw as `after` and the request waits, up
+to `wait` seconds (default and maximum 30), until something changes. An `after`
+other than the current cursor answers at once, which covers a grange restart.
 
-## How farm, frolic, and grange-viz connect
+A grange that carries several groups needs `?group=<name>` on `/v1/mesh` and
+`/v1/mesh/gossip`, and answers 400 with the list of them when it is left out.
 
-- **agent-farm** sends `PUT /v1/farm` with `{"agents": [{"owner", "name",
-  "state"}, ...]}`: the complete list it chooses to report, on every change and
-  at least every 30 seconds. Grange answers 204. Which sessions farm reports is
-  farm's business; grange relays exactly `owner`, `name`, and `state` and
-  nothing else (R4.4, R5.4). If farm goes quiet for 60 seconds, its last agents
-  stay on every board with `farm_stale: true`.
+## How lead agents, frolic, and grange-viz connect
+
+- **A lead agent** puts a statement with `PUT /v1/statement`: its group, its
+  id, the serial of its key, a statement serial that goes up, the time the
+  statement expires at, and the complete list of its agents as
+  `{"github_account", "agent_name", "state"}`, all of it signed with the lead
+  agent's private key (requirements section 4.5). The grange answers 204, or
+  refuses: 409 when it has no key entry for that lead agent and key serial, 403
+  when the signature does not check, 409 when the statement has expired, is
+  more than 72 hours ahead, or is no newer than the one held. A lead agent puts
+  to any grange of its group, and signs again before its statement expires to
+  stay on the boards. When it stops, its agents leave every board at
+  `expires_at`. Grange relays the three fields of an agent and nothing else
+  (R4.4).
 - **agent-frolic** long-polls `GET /v1/agents`, compares cursors for equality
-  only, and maps farm's raw states to what it draws.
+  only, and maps the raw states to what it draws.
 - **agent-grange-viz** reads four routes that show how the mesh itself is
   doing (requirements section 5.5):
-  - `GET /v1/mesh`: what this grange knows itself. For every discovered
-    address: who it is, whether it is a neighbour, when the last exchange
-    with it worked or failed and why, how much went each way, and the record
-    held for it. Also the granges that expired or left, and who was refused.
-    Agents appear as a count only.
-  - `GET /v1/mesh/gossip?grange=<id>`: what this grange holds for one grange,
-    its own included, as one gossip message: the top section, the full
-    digest, and that grange's record whole, with every agent and its key
-    entry. With no record held, `records` is empty. Asking changes nothing
-    and sends nothing.
+  - `GET /v1/mesh`: what this grange knows itself, for one group. For every
+    discovered address: who it is, whether it carries the group, whether it is
+    a neighbour, when the last exchange with it worked or failed and why, how
+    much went each way, and the entry held for it. Also the granges that
+    expired or left, who was refused, and the lead agents a key entry is
+    remembered for. Agents appear as a count only.
+  - `GET /v1/mesh/gossip?lead_agent=<id>`: what this grange holds for one lead
+    agent, as one gossip message: the group, the whole list of granges, and
+    that lead agent's key entry and statement, each whole. Asking changes
+    nothing and sends nothing.
   - `GET /v1/tailnet`: what the Tailscale sidecar reports, relayed: its state
     and health, whether the control server counts it as online and whether
     it carries the tag, traffic by path, and each grange device's path,
@@ -119,52 +133,68 @@ than the current cursor answers at once, which covers a grange restart.
     this is asked, at most once every 2 seconds, and never on a timer.
   - `POST /v1/tailnet/ping?peer=<id or address>`: one ping to one grange
     device, one at a time, with a 2-second limit.
-- **A key entry** is put with `PUT /v1/key`: a grange's public key, signed by
-  the mesh's super user (requirements sections 4.4 and 5.6). Any grange takes
-  an entry for any grange of its group, as long as the signature checks against
-  `GRANGE_SUPERUSER_PUBLIC_KEY`, so the super user puts them all to one grange.
-  Gossip carries each to the grange it is for, which puts it in its record, and
-  every board then shows it as that grange's `key`. Entries are held in memory.
-  Every grange remembers the newest entry it has seen for each grange, so a
-  grange that restarts gets its own back from the first one it talks to. An
-  entry has a serial, which the super user raises with each new key for a
-  grange. A grange takes no entry with a lower serial than the one it
-  remembers, so a replaced key cannot be put back (R4.14). Keys and signatures
-  are ML-DSA-44 (FIPS 204), a post-quantum signature scheme; the tailnet's
-  encryption is not post-quantum (R9.18).
+- **A key entry** is put with `PUT /v1/key`: a lead agent's public key, signed
+  by its group's super user (requirements sections 4.4 and 5.6). Any grange
+  that carries the group takes it, as long as the signature checks against the
+  group's super user key in its configuration. Gossip carries it to every
+  grange of the group, and every grange remembers the newest entry it has seen
+  for each lead agent, so a grange that restarts has them all back from the
+  first one it talks to. An entry has a serial, which the super user raises
+  with each new key for a lead agent. A grange takes no entry with a lower
+  serial than the one it remembers, so a replaced key cannot be put back, and a
+  new key takes the statement the old one signed off the boards (R4.14). Keys
+  and signatures are ML-DSA-44 (FIPS 204), a post-quantum signature scheme;
+  the tailnet's encryption is not post-quantum (R9.18).
 - All of these use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
   published, and nothing but the grange reaches into the sidecar (R9.14): a
   program that wants to know what the sidecar reports reads `/v1/tailnet`.
 
-## Keys, for the super user
+## Keys, for a super user
 
-One person, the mesh's super user, makes a key for each grange and signs it
-(requirements R8.16). Nobody else needs these two commands, and they are run on
-the super user's own machine, beside a running grange whose `.env` has
-`GRANGE_SUPERUSER_PUBLIC_KEY`.
+Each group has one super user, who makes a key pair for each lead agent, signs
+an entry for the public key, and gets the private key and its passphrase to the
+lead agent's user over a channel trusted with secrets (requirements R8.16,
+R9.19). Nobody else needs these two commands, and they are run on the super
+user's own machine, beside a running grange whose `.env` has the group's super
+user key.
 
 ```bash
-make new-key ID=alice SUPERUSER_PRIVATE_KEY=<your private key file>
-make reload-key ID=alice PRIVATE_KEY=<alice's private key file> SUPERUSER_PRIVATE_KEY=<your private key file>
+make new-key ID=alice-web SUPERUSER_PRIVATE_KEY=<your private key file>
+make reload-key ID=alice-web PRIVATE_KEY=<its private key file> SUPERUSER_PRIVATE_KEY=<your private key file>
 ```
 
-- `make new-key` makes a key pair for the grange, signs an entry for it with
-  the next serial, and puts the entry to this grange. Gossip carries it to the
-  grange it is for. It writes `<id>-private.pem` and `<id>-entry-<serial>.json`
-  to `~/agent-grange-keys/<id>/`; `OUT=<dir>` names another place, outside the
-  checkout.
+- `make new-key` makes a key pair for the lead agent, signs an entry for it,
+  and puts the entry to this grange. Gossip carries it to every grange of the
+  group. It writes `<id>-private.pem` and `<id>-entry-<serial>.json` to
+  `~/agent-grange-keys/<group>/<id>/`; `OUT=<dir>` names another place, outside
+  the checkout.
 - `make reload-key` makes no key. It reads the public half of a private key you
-  already have, signs a new entry for it with the next serial, and puts that.
-  It is how an entry is brought back when no grange remembers it, and the
-  private key is all you need to have kept. If the board shows another key for
-  that grange it stops; `REPLACE=1` says the change is meant.
+  already have, signs an entry for it, and puts that. It is how an entry is
+  brought back when no grange remembers it, and the private key is all you need
+  to have kept. If the grange remembers another key for that lead agent it
+  stops; `REPLACE=1` says the change is meant.
+- The serial is 1 for a lead agent's first entry. An entry made again for a key
+  that has not changed keeps its serial, because a lead agent names its key's
+  serial in every statement. A new key gets the next serial. `SERIAL=<n>` gives
+  one in place of that.
+- `GROUP=<name>` says which group the entry is for. It may be left out when the
+  grange carries one group.
 - `openssl` asks for every passphrase at the terminal: a new one, twice, for a
   new key, and the existing one for each key it reads. The tool sees no
   passphrase and no private key, and it talks to no password manager. The
-  private key file is the only secret it leaves: move it to where you keep
-  secrets, with its passphrase, and delete the file.
-- `SERIAL=<n>` gives the serial in place of the next one. The tool needs the
-  `openssl` command at 3.5 or later, which is where ML-DSA-44 arrived.
+  private key file is the only secret it leaves: get it to the lead agent's
+  user, and delete the file or move it to where you keep secrets.
+- The tool needs the `openssl` command at 3.5 or later, which is where
+  ML-DSA-44 arrived.
+
+A lead agent that has nothing of its own to sign with can use
+`tools/grange_statement.py`, which signs a list of agents with the lead agent's
+private key and puts it (R8.17):
+
+```bash
+python3 tools/grange_statement.py --lead-agent alice-web --private-key <its private key file> \
+    --agents agents.json --stands-for 300
+```
 
 ## What the containers may do
 
@@ -187,18 +217,30 @@ controls Docker on the machine (R8.13).
 
 Everything is in `.env`, documented key by key in `.env.example`. An empty
 value means the default, and the defaults live in `content/grange/config.py`.
-Four keys must be equal on every grange in a mesh: `GRANGE_GOSSIP_PORT`,
-`GRANGE_GROUP`, `TS_TAG`, and `GRANGE_SUPERUSER_PUBLIC_KEY`. The last is the
-super user's public key, and a team sets it together: a grange with a
-different value, or with none where the others have one, is refused by the
-rest with 409 and counted in `/health` under `rejected.superuser` (R5.34).
-Timing keys are local: you may try a value in
-your own `.env`; a team-wide change is a new default in the code.
+`GRANGE_GOSSIP_PORT` and `TS_TAG` must be equal on every grange that shares
+the tailnet. Timing keys are local: you may try a value in your own `.env`; a
+team-wide change is a new default in the code.
+
+`GRANGE_GROUPS` names the groups this grange carries and each group's super
+user's public key, as one JSON object on one line:
+
+```
+GRANGE_GROUPS='{"default": "ml-dsa-44:...", "staging": null}'
+```
+
+Each group is a mesh of its own, with its own granges, lead agents, and super
+user, and a grange carries up to 16. A group's super user key must be equal on
+every grange that carries the group: a grange with a different value, or with
+none where the others have one, is refused by the rest for that group with 409
+and counted in `/health` under `rejected.superuser` (R5.34). `null` means no
+super user key, and then the group takes no key entries and shows no agents.
+When `GRANGE_GROUPS` is empty, `GRANGE_GROUP` and `GRANGE_SUPERUSER_PUBLIC_KEY`
+name one group.
 
 ### Working ahead of the tag
 
-A build whose protocol or record schema differs from the tagged release must
-run with a private `GRANGE_GROUP` in its `.env`, for example
+A build whose protocol or message schema differs from the tagged release must
+run with a private group in its `.env`, for example
 `GRANGE_GROUP=proto-yourname` (R6.21). It then neither disturbs nor is disturbed
 by the team mesh; mismatched exchanges are refused with 409 and counted in
 `/health` under `rejected.group`, so a split mesh is visible.
@@ -222,9 +264,10 @@ content/grange/        config, model, state (the Store), ticker, gossip core, ru
                        local API, gossip endpoint, discovery, tailnet (every call to
                        the sidecar's daemon)
 tests/                 unittest modules, replays of the worked examples, tests/sim/
-tools/                 host-side: fake_farm.py, mock_github.py, scenario.py,
-                       headscale_scenario.py, list_sims.py, query_server.py, and
-                       grange_key.py, the super user's key tool
+tools/                 host-side: mock_github.py, scenario.py, headscale_scenario.py,
+                       lead_agents.py (keys and lead agents for those two), list_sims.py,
+                       query_server.py, grange_key.py, a super user's key tool, and
+                       grange_statement.py, which signs a list of agents and puts it
 ```
 
 ## Freshness check
@@ -289,7 +332,7 @@ error keeps the previous state. Once stale:
 - every route, `/health` and `/v1/gossip` included, answers `503` with a JSON
   body naming the built commit, the tag's commit, and the fix, plus
   `Connection: close` and `Retry-After` (R5.16);
-- the grange stops sending gossip, so its record ages out of every board, and
+- the grange stops sending gossip, so its entry ages out of every list of granges, and
   boards go blank for that teammate until they update (R6.18);
 - `healthcheck.py` sees the 503 and prints its summary, so after 3 misses Docker
   marks the container **unhealthy** with the reason in its health log;
@@ -348,6 +391,5 @@ python3 tools/query_server.py /health
 - Any restart policy: a refusal would become a crash loop, and the grange is
   meant to stay down until `make up` (R8.9). Compose sets none.
 - Building with plain `docker compose` instead of `make`: metadata is `unknown`.
-- Different `GRANGE_GOSSIP_PORT`, `GRANGE_GROUP`, `TS_TAG`, or
-  `GRANGE_SUPERUSER_PUBLIC_KEY` on one teammate: that grange forms a mesh of
-  one.
+- A different `GRANGE_GOSSIP_PORT` or `TS_TAG` on one teammate, or a different
+  group name or super user key for a group: that grange forms a mesh of one.

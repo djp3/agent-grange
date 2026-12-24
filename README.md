@@ -3,10 +3,11 @@
 The communication plane for three programs: **agent-farm**, which watches each
 developer's Claude Code sessions; **agent-frolic**, the team's board of pull
 requests; and **agent-grange-viz**, a dashboard of the mesh itself. Each
-developer runs one grange. It takes that machine's agent status from farm,
-gossips it to every teammate's grange over a Tailscale tailnet run by headscale,
-serves the whole team's merged picture to frolic, and shows grange-viz how the
-mesh and its own Tailscale sidecar are doing.
+developer runs one grange. A lead agent, such as farm, signs a statement of its
+agents and puts it to any grange of its group. Granges check the signature,
+gossip the statement to each other over a Tailscale tailnet run by headscale,
+serve the merged picture to frolic, and show grange-viz how the mesh and its
+own Tailscale sidecar are doing. A grange checks signatures and signs nothing.
 
 - To join: [docker/README.md](docker/README.md#join-the-mesh). In short, copy
   `docker/.env.example` to `docker/.env`, fill in three values, and run
