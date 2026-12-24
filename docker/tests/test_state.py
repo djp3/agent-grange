@@ -1224,6 +1224,21 @@ class StatementExpiryTest(StoreCase):
         self.s.expire()                                             # and the tick finds nothing left to drop
         self.assertEqual(self.s.cursor, cursor)
 
+    def test_a_key_entry_put_is_a_next_thing_taken_and_brings_the_drop_and_the_cursor_too(self):
+        """R4.20: the drop itself, and with it the cursor, comes with the grange's next tick or the next thing
+        it takes. Here the next thing is a key entry put for another lead agent, which by itself moves no
+        cursor (R5.6)."""
+        self.s.put_statement(self.lead.statement(self.s.now_ms() + 60_000, two_agents()))
+        self.clock.advance(60)                                      # its time has come; no tick since
+        cursor = self.s.cursor
+        other = Lead(self.don, "bob-docs")
+        self.s.put_key(other.entry)
+        self.assertGreater(self.s.cursor, cursor)
+        self.assertEqual((self.s.key_entry(GROUP, "bob-docs"), board(self.s)), (other.entry, {}))
+        cursor = self.s.cursor
+        self.s.expire()                                             # and the tick finds nothing left to drop
+        self.assertEqual(self.s.cursor, cursor)
+
     def test_expiry_goes_by_the_wall_clock_alone(self):
         """R4.20, R6.22: a machine that slept with its stopwatch stopped drops what expired meanwhile."""
         self.s.put_statement(self.lead.statement(self.s.now_ms() + FIVE_MINUTES_MS, two_agents()))

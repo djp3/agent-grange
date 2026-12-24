@@ -462,8 +462,9 @@ class WorkedExampleTest(unittest.TestCase):
     def test_step_6_the_stopwatch_stood_still(self):
         """4.3 step 6: no gap is seen. The next repair, at most 3 seconds away, offers counter 1199, and the
         peer takes it. A teammate who left while Don slept drops off his list within 60 seconds. Until then
-        his repairs offer the old entry: a peer that has forgotten the grange, because it left more than ten
-        minutes ago, takes the entry as new and pushes it on, and lists it for up to 60 seconds."""
+        his repairs offer the old entry: a peer that has forgotten the grange, because it removed that grange
+        from its list more than ten minutes ago, takes the entry as new and pushes it on, so the grange is
+        listed again for about a minute and then expires."""
         m, I2 = self.to_lid_close()
         don, alice = m.nodes["don"], m.nodes["alice"]
         old = self.close_the_lid(m, stopwatch_runs=False)
@@ -472,7 +473,9 @@ class WorkedExampleTest(unittest.TestCase):
         m.stop("bob")                                               # Bob leaves while Don sleeps
         m.run_to(at("13:14:59"))
         self.assertEqual((held(m, "alice"), remembered(m, "alice")), (None, None))
-        self.assertEqual((held(m, "alice", "bob"), remembered(m, "alice", "bob")), (None, None))    # forgotten
+        self.assertEqual((held(m, "alice", "bob"), remembered(m, "alice", "bob")), (None, None))    # forgotten:
+        removed_bob = [when for when, gone in alice.expired if gone == ["bob"]][-1]     # she removed him from her
+        self.assertGreater(at("13:15:00") - removed_bob, TEN_MINUTES)               # list over ten minutes ago
         self.assertEqual(listed(don.store), {"alice", "bob"})       # his list keeps the picture from before
         stale = held(m, "don", "alice")[1]
         self.assertLess(old["expires_at"], don.store.now_ms())
@@ -507,7 +510,7 @@ class WorkedExampleTest(unittest.TestCase):
         (pushed_on,) = [e for e in alice.store.events if (e.kind, e.grange) == (GRANGE, "bob")][about_bob:]
         self.assertEqual(pushed_on.source, "don")                   # and pushes it on
         self.assertEqual(listed_again, list(range(at("13:15:00"), at("13:16:00") + 1)))     # listed again for
-        self.assertEqual(alice.expired[-1], (at("13:16:01"), ["bob"]))              # 60 seconds, then it expires
+        self.assertEqual(alice.expired[-1], (at("13:16:01"), ["bob"]))              # about a minute, then expires
         self.assertEqual(noticed(alice), STEP_3)                    # no board is touched by it
 
     def test_step_6_the_stopwatch_stood_still_and_a_peer_still_remembers_who_left(self):
