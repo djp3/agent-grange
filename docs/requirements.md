@@ -307,10 +307,10 @@ only for narration: nothing below compares clocks across machines.
    corrects the teammates who are still running, and teammates who left while
    he slept drop off within 60 seconds. Until they do, his repairs offer their
    old entries. A peer that still remembers such a grange's last version
-   ignores the entry. One that has forgotten it, because the grange left more
-   than ten minutes ago, takes the entry as new and pushes it on, so a grange
-   that is gone is listed again across the mesh for up to 60 seconds and then
-   expires everywhere. No board is touched by it: a list of granges carries no
+   ignores the entry. One that has forgotten it, because it removed that grange
+   from its list more than ten minutes ago, takes the entry as new and pushes
+   it on, so a grange that is gone is listed again across the mesh for about a
+   minute and then expires everywhere. No board is touched by it: a list of granges carries no
    agents.
 
    *A sleep shorter than ten minutes* differs in one way: peers still remember
@@ -1012,8 +1012,9 @@ its own messages (R5.39).
   lower `key_serial` than the entry remembered, which a replaced key signed; a
   statement whose `key_serial` this grange remembers no entry for yet; and a
   statement that has expired, or expires too far ahead, by this grange's clock
-  (R4.20). Whatever is passed over is passed over before its signature is
-  checked, so sending old ones costs a grange nothing.
+  (R4.20). Whatever is passed over, an entry or a statement, is passed over
+  before its signature is checked, so sending old ones costs a grange nothing,
+  and a signature is checked only for what would change what a grange holds.
 - **R5.11** A message with another `proto` is refused with 409, logged once per
   peer, and counted in `/health` as `rejected.proto`. So is a message about a
   group this grange does not carry, counted as `rejected.group`. That refusal

@@ -342,6 +342,7 @@ class Store:
             if not entry.verified_by(key):
                 raise Refusal(403, "the entry is not signed by that group's super user")
             g = self._group(entry.group)
+            self._drop_expired(g, self.now_ms())
             remembered = g.key_entries.get(entry.lead_agent)
             if remembered is not None and entry.key_serial < remembered.key_serial:
                 raise Refusal(409, f"the entry has serial {entry.key_serial}, and this grange remembers serial "
@@ -416,21 +417,23 @@ class Store:
     def _absorb(self, g: _Group, msg: GossipMessage, source, events: list, now: float) -> int:
         """What a message brings, taken as R5.41 says: `granges` merged first,
         then the key entries, then the statements, each in its order. Before
-        anything is merged, every signature that has to hold is checked, and
-        a Refusal with nothing merged is raised for one that does not. Returns
-        the number of key entries and statements taken."""
+        anything is merged, the signature of every key entry and statement
+        that would be taken is checked, and a Refusal with nothing merged is
+        raised for one that does not check. What would be passed over is
+        passed over unchecked. Returns the number of key entries and
+        statements taken."""
         key = self.cfg.superuser_key(g.name)
-        for entry in msg.key_entries:
-            if not entry.verified_by(key):
-                raise Refusal(403, f"the key entry for {entry.lead_agent} is not signed by this group's super user",
-                              "key")
         now_ms = self.now_ms()
         self._drop_expired(g, now_ms)
         entries, taken, accept = dict(g.key_entries), dict(g.taken), []
         for entry in msg.key_entries:                         # as they will stand once these are taken
             cur = entries.get(entry.lead_agent)
-            if cur is None or entry.key_serial > cur.key_serial:
-                entries[entry.lead_agent] = entry
+            if cur is not None and entry.key_serial <= cur.key_serial:
+                continue                                      # not newer: passed over before any check
+            if not entry.verified_by(key):
+                raise Refusal(403, f"the key entry for {entry.lead_agent} is not signed by this group's super user",
+                              "key")
+            entries[entry.lead_agent] = entry
         for stmt in msg.statements:
             newest = taken.get(stmt.lead_agent)
             if newest is not None and stmt.version() <= newest:
