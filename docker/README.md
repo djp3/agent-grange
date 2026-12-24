@@ -25,14 +25,22 @@ runbook is [`docs/headscale.md`](../docs/headscale.md).
 
 ## Join the mesh
 
-You need Docker (Docker Desktop for Mac or Docker Engine on Linux, R8.6) and
-the three values from the team's password manager.
+You need Docker (Docker Desktop for Mac or Docker Engine on Linux, R8.6), the
+three values from the team's password manager, and your group's super user
+public key, which its super user gives you and which is no secret (R8.4).
 
 ```bash
 cd docker
-cp .env.example .env      # then fill in GRANGE_ID, TS_AUTHKEY, HEADSCALE_URL
+cp .env.example .env      # then fill in GRANGE_ID, TS_AUTHKEY, HEADSCALE_URL,
+                          # and GRANGE_SUPERUSER_PUBLIC_KEY
 make up
 ```
+
+Without the key your grange starts and reports healthy, and every grange that
+has the key refuses it: you are in nobody's list, and your board stays empty.
+`/health` on your grange then shows nobody live, and on theirs a count under
+`rejected.superuser`. A team with several groups sets `GRANGE_GROUPS` in place
+of the one key (see [Configuration](#configuration)).
 
 `GRANGE_ID` is your id on every board: 1 to 56 lowercase letters, digits, or
 hyphens, not starting or ending with a hyphen. `make up` builds the image,

@@ -10,7 +10,7 @@ serve the merged picture to frolic, and show grange-viz how the mesh and its
 own Tailscale sidecar are doing. A grange checks signatures and signs nothing.
 
 - To join: [docker/README.md](docker/README.md#join-the-mesh). In short, copy
-  `docker/.env.example` to `docker/.env`, fill in three values, and run
+  `docker/.env.example` to `docker/.env`, fill in four values, and run
   `make up` in `docker/`.
 - What it does and why: [docs/requirements.md](docs/requirements.md).
 - How it was built, phase by phase: [docs/plan.md](docs/plan.md).
