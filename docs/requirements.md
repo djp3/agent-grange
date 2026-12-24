@@ -224,7 +224,15 @@ and a digest entry beside it. R4.5 says what became of the two.
   its local API. The flag clears after `FORGET_SECONDS` with no further foreign
   greater entry. Two granges sharing an id therefore correct a bounded number
   of times, two in the common case, and settle with the one holding the greater
-  incarnation listed by the mesh and the other flagged.
+  incarnation listed by the mesh and the other flagged. One entry cannot be
+  outranked: an entry for its own id whose incarnation is the greatest a
+  message may carry, since one more is a number every grange refuses (R9.10).
+  A grange that receives it keeps its own incarnation and says so in its log,
+  at most once in `FORGET_SECONDS`. Its messages stay well formed, so it goes
+  on exchanging statements, and it is back in the other granges' lists when
+  that entry has expired there and been forgotten (R6.4, R6.6). Adopting the
+  number would have every message it sends refused, by every grange, until it
+  was started again.
 - **R4.9** Within one incarnation `counter` starts at 1 and never decreases.
   Two entries for one grange with equal `(incarnation, counter)` are the same
   entry.

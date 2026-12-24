@@ -44,7 +44,7 @@ from typing import Callable, Optional
 
 from .config import (MAX_EXPIRES_AHEAD_MS, MAX_GOSSIP_BYTES, MAX_GRANGES, MAX_KEY_ENTRIES_PER_MESSAGE,
                      MAX_LEAD_AGENTS, MAX_STATEMENTS_PER_MESSAGE, PROTO, Config)
-from .model import GossipMessage, GrangeEntry, KeyEntry, Statement, json_size, same_agents
+from .model import INT_LIMIT, GossipMessage, GrangeEntry, KeyEntry, Statement, json_size, same_agents
 
 LOCAL = "local"            # event: this grange's own entry is to be pushed, in every group (R6.11)
 GRANGE = "grange"          # event: an entry for another grange is to be pushed on (R6.12)
@@ -151,6 +151,7 @@ class Store:
         self.duplicate_source: Optional[str] = None
         self.corrections = 0
         self._last_correction_at: Optional[float] = None
+        self._outranked_logged_at: Optional[float] = None    # an own-id entry at the limit (R4.8)
         self._last_foreign_at: Optional[float] = None
 
         self.statements_put = 0                          # taken through PUT /v1/statement (R5.20)
@@ -241,7 +242,18 @@ class Store:
                      f"(possibly a relay); not correcting again")
             return
         old = self.incarnation
-        self.incarnation = max(self.now_ms(), version[0] + 1)
+        wanted = max(self.now_ms(), version[0] + 1)
+        if wanted >= INT_LIMIT:
+            # R4.8: nothing a message may carry outranks this entry, and an incarnation past the
+            # limit would have every message of ours refused by every peer. Ours is kept. The
+            # entry expires and is forgotten like any other that no grange refreshes.
+            if self._outranked_logged_at is None or now - self._outranked_logged_at > self.cfg.forget_s:
+                self._outranked_logged_at = now
+                self.log(f"an entry for our own id {self.grange_id!r} with the greatest incarnation there is, "
+                         f"{version[0]}, arrived from {source or 'unknown'}; it cannot be outranked, so our "
+                         f"own incarnation {old} is kept")
+            return
+        self.incarnation = wanted
         self.counter = 1
         self.corrections += 1
         self._last_correction_at = now

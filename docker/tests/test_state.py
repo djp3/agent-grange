@@ -16,7 +16,7 @@ from unittest import mock
 
 from grange import keys
 from grange.clock import FakeClock
-from grange.model import GossipMessage, GrangeEntry, json_size
+from grange.model import INT_LIMIT, GossipMessage, GrangeEntry, json_size, parse_gossip
 from grange.state import GRANGE, KEY, LOCAL, STATEMENT, Refusal
 
 from helpers import GROUP, agent, board, listed, make_store, push, repair
@@ -412,6 +412,48 @@ class CorrectionTest(StoreCase):
         self.assertEqual((self.s.corrections, self.s.duplicate_id), (1, False))
         self.assertEqual(kinds(self.s), [LOCAL])
         self.assertEqual(self.s.events[0].entry, GrangeEntry(seen + 1, 1, False))
+
+    def test_an_entry_with_the_greatest_incarnation_there_is_cannot_be_outranked_and_is_not_adopted(self):
+        """R4.8: one more than the greatest incarnation a message may carry is a number every grange
+        refuses, so adopting it would have every message this grange sends refused until it was started
+        again. It keeps its own, corrects nothing, pushes nothing, and says so in its log."""
+        greatest = INT_LIMIT - 1
+        for _ in range(4):
+            self.s.bump()
+        before = self.s.own_entry()
+        tell(self.s, {"djp3": (greatest, 1)})
+        self.assertEqual(self.s.own_entry(), before)
+        self.assertEqual((self.s.corrections, self.s.duplicate_id), (0, False))
+        self.assertEqual(kinds(self.s), [])
+        self.assertEqual(len([line for line in self.s.log if "cannot be outranked" in line]), 1)
+        with self.subTest("said at most once in FORGET_SECONDS, however often it comes"):
+            for _ in range(5):
+                self.clock.advance(1)
+                tell(self.s, {"djp3": (greatest, 1)})
+            self.assertEqual(len([line for line in self.s.log if "cannot be outranked" in line]), 1)
+            self.clock.advance(601)
+            tell(self.s, {"djp3": (greatest, 1)})
+            self.assertEqual(len([line for line in self.s.log if "cannot be outranked" in line]), 2)
+            self.assertEqual((self.s.own_entry().incarnation, self.s.corrections), (before.incarnation, 0))
+
+    def test_after_such_an_entry_another_grange_still_takes_what_this_one_sends(self):
+        """R4.8: its messages stay well formed. The message it sends next is parsed by the reader every
+        grange uses (R9.10) and taken; with the number adopted it would be refused with 400."""
+        tell(self.s, {"djp3": (INT_LIMIT - 1, 1)})
+        other = make_store("alice", self.clock)
+        for msg in self.s.push_messages(GROUP, {"djp3": self.s.own_entry()}, (), ()):
+            other.take_push(parse_gossip(msg.to_json()), source="djp3")
+        self.assertEqual(held(other, "djp3"), (self.own, 1))
+
+    def test_the_incarnation_just_below_the_greatest_is_still_outranked(self):
+        """R4.8: seen + 1 is adopted for as long as it is a number a message may carry."""
+        tell(self.s, {"djp3": (INT_LIMIT - 2, 1)})
+        self.assertEqual(self.s.own_entry(), GrangeEntry(INT_LIMIT - 1, 1, False))
+        self.assertEqual(self.s.corrections, 1)
+        other = make_store("alice", self.clock)
+        for msg in self.s.push_messages(GROUP, {"djp3": self.s.own_entry()}, (), ()):
+            other.take_push(parse_gossip(msg.to_json()), source="djp3")
+        self.assertEqual(held(other, "djp3"), (INT_LIMIT - 1, 1))
 
     def test_it_adopts_its_clock_reading_when_that_is_later(self):
         """R4.8: max(now_ms, seen + 1) when the clock has moved past the incarnation seen."""
