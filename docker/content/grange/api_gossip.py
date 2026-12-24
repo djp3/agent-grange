@@ -6,14 +6,12 @@
           key entries and statements the requester lacks (R5.10, R5.40)
 
 Checks, in order, before any field is used: the stale image (503, R5.16),
-the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON and
-the group object (400, R5.39), proto (409, R5.11), a group this grange does
-not carry (409, with the groups it does carry, R5.11; in tailnet mode a device
-without the tag is refused with 403 there and told nothing of the groups,
-R5.13), the sender's super user key for the group (409, R5.34), the schema and
-caps (400, 413), in tailnet mode the identity check (403, R5.13), and last the
-signatures: every key entry, and every statement that would be taken (403,
-R5.41). Each refusal
+the source address (403, R5.12 or R6.9), the size cap (413, R5.17), in
+tailnet mode the identity check (403, R5.13), JSON and the group object (400,
+R5.39), proto (409, R5.11), a group this grange does not carry (409, with the
+groups it does carry, R5.11), the sender's super user key for the group (409,
+R5.34), the schema and caps (400, 413), and last the signatures: every key
+entry, and every statement that would be taken (403, R5.41). Each refusal
 kind is logged once per peer and counted in /health, and the counted ones are
 kept by reason and source for /v1/mesh (R5.25).
 
@@ -30,6 +28,7 @@ from .config import MAX_GOSSIP_BYTES, MAX_REFUSALS, PROTO
 from .httpbase import JsonHandler
 from .keys import is_key_hash
 from .model import ValidationError, decode_json, gossip_header, json_size, parse_gossip
+from .gossip import EVERY_GROUP
 from .state import Refusal
 
 
@@ -85,9 +84,9 @@ class GossipApp:
         return status, body
 
     def _malformed(self, source: str, status: int, message: str, size: int, group: str):
-        """A message about a group this grange carries that cannot be used.
-        No counter of /health is for it, and it is in the ledger of its
-        address all the same: the body read, and the refusal answered (R5.22)."""
+        """A message that cannot be used. No counter of /health is for it, and
+        it is in the ledger of its address all the same: the body read, and
+        the refusal answered (R5.22)."""
         body = {"error": message}
         if self.core is not None:
             self.core.on_refused(self.core.address_for_source(source), status, size, json_size(body), group)
@@ -121,21 +120,23 @@ class GossipApp:
         if not self.allow_source(source_ip):
             return self._refuse("source", source_ip, 403, "source is not a grange address", "identity")
         if len(raw) > MAX_GOSSIP_BYTES:
-            return self._refuse("size", source_ip, 413, "body exceeds 1 MiB", "overflow", len(raw))
+            return self._refuse("size", source_ip, 413, "body exceeds 1 MiB", "overflow", len(raw), EVERY_GROUP)
+        if self.identity is not None and not self.identity(source_ip):
+            # R5.13: before anything the request says is read, so that a device without the tag
+            # learns nothing from the answer.
+            return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
+                                "identity", len(raw), EVERY_GROUP)
         try:
             obj = decode_json(raw)
             proto, group, their_hash = gossip_header(obj)
         except ValidationError as e:
-            return e.status, {"error": e.message}
+            return self._malformed(source_ip, e.status, e.message, len(raw), EVERY_GROUP)
         if proto != PROTO:
             return self._refuse("proto", source_ip, 409, f"proto {proto!r}, this grange speaks {PROTO}", "proto",
-                                len(raw))
+                                len(raw), EVERY_GROUP)
         if not self.cfg.carries(group):
             # R5.11: the refusal names the groups this grange does carry, so that the sender need
-            # not ask again. It names them to a grange only.
-            if self.identity is not None and not self.identity(source_ip):
-                return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
-                                    "identity", len(raw))
+            # not ask again.
             return self._refuse("group", source_ip, 409, f"this grange does not carry the group {group!r}", "group",
                                 len(raw), extra={"groups": list(self.cfg.group_names)})
         mismatch = other_superuser(their_hash, self.cfg, group)
@@ -150,10 +151,6 @@ class GossipApp:
         if msg.digest is not None and (msg.key_entries or msg.statements):
             return self._malformed(source_ip, 400, "a repair request carries the list of granges and a digest, and "
                                    "no key entries or statements; this has both", len(raw), group)
-        if self.identity is not None and not self.identity(source_ip):
-            return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
-                                "identity", len(raw), group)
-
         addr = self.core.address_for_source(source_ip) if self.core is not None else None
         addr = addr or source_ip
         try:
@@ -209,9 +206,10 @@ def make_handler(app: GossipApp, fresh_cfg=None, fresh_state=None):
                 raw = self.read_body(MAX_GOSSIP_BYTES)
             except ValidationError as e:
                 if e.status == 413:
-                    status, body = app._refuse("size", source, 413, e.message, "overflow")
-                    return self.send_json(status, body, close=True)
-                return self.send_error_json(e.status, e.message, close=True)
+                    status, body = app._refuse("size", source, 413, e.message, "overflow", group=EVERY_GROUP)
+                else:                                # no length, or a chunked body: nothing was read
+                    status, body = app._malformed(source, e.status, e.message, 0, EVERY_GROUP)
+                return self.send_json(status, body, close=True)
             status, body = app.handle(source, raw)
             self.send_json(status, body)
 

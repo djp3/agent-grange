@@ -232,7 +232,7 @@ and a digest entry beside it. R4.5 says what became of the two.
   device with the tag can therefore send a false one, as it could send a false
   record before. A false entry cannot add, change, or remove an agent on any
   board, since no entry holds an agent (R9.19). What it can do to how fast
-  statements spread is for the simulation to measure (R10.5).
+  statements spread is not yet measured, and is an open item (section 12).
 
 ### 4.3 Worked example: granges
 
@@ -1027,9 +1027,14 @@ its own messages (R5.39).
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
   answers only connections whose source is a tailnet address. Any other source
   is refused with 403.
-- **R5.13** Before merging, grange asks the sidecar's local API who the source
-  address is. The exchange is accepted only if that device carries the grange
-  tag; otherwise it is refused with 403. Failure to answer is treated as
+- **R5.13** Before it reads anything a request says, beyond its size, grange
+  asks the sidecar's local API who the source address is. The exchange is
+  accepted only if that device carries the grange tag; otherwise it is refused
+  with 403, whatever it sent, so a device without the tag learns nothing from
+  the answer: not the `proto`, not a group, not whether a key matches. Two
+  answers come before this check, and say nothing a request could change: the
+  503 of a stale image (R5.16), and the 413 for a body whose declared length is
+  over the cap (R5.17). Failure to answer is treated as
   rejection, logged once per peer, and counted in `/health`. The headscale ACL
   is the mandatory floor; this check is the belt on top.
 - **R5.17** Caps. A request or response body is at most 1 MiB. A message
@@ -1254,7 +1259,11 @@ none of them.
   - `bytes_out`, `bytes_in`: bytes of gossip bodies sent to it and received
     from it, requests and responses both, headers not counted. A request
     this grange refused counts too: the body it read, and the refusal it
-    answered.
+    answered. One refused before grange read which group it was about (a
+    device without the tag, a body over the cap, with no length, or not JSON,
+    another `proto`)
+    is entered for its address in the ledger of every group; one about a group
+    this grange does not carry is in none.
   - `lag`: at the most recent repair with it, in either direction, how many key
     entries and statements it lacked. That is the number of them in the
     follow-up push when this grange asked (R5.10), or in the answer when it
@@ -2512,8 +2521,8 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
     statement off a board before its time; a lead agent that stops is off every
     board within 5 seconds of its statement's expiry; bytes per grange per
     second, sent plus received, within R6.15;
-  - half of the discovered peers dead: the same three assertions over the
-    live half;
+  - half of the discovered peers dead: the same assertions over the live
+    half;
   - partition and rejoin: two halves cut off from each other past
     `EXPIRE_SECONDS`, then rejoined, converge to the full picture within
     `DISCOVERY_SECONDS` plus 15 seconds;
@@ -2711,10 +2720,19 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   version.
 - The check by hand of the hardened pair on Docker Desktop for Mac, with one
   sleep and wake (R10.7), on Don's machine before the tag moves.
-- Whether the idle traffic of R6.15 fits its budget at the design size. The
-  arithmetic puts it at about 10.4 KB per second against 10, and the simulation
-  has not run. If it does not fit, either statements stand for longer there, or
-  the budget moves.
+- The idle traffic of R6.15 does not fit its budget at the design size. The
+  arithmetic put it at about 10.4 KB per second against 10. The simulation of
+  R10.5, in the all-alive hour with no change in any list, measured 11,084
+  bytes per second for a grange on average and 18,739 for the worst grange in
+  its worst minute, sent plus received, with 150 bytes of HTTP overhead for
+  each request and each response; its ids are four characters, and real ones
+  would add about 0.8 KB per second. The traffic assertions of the all-alive
+  runs fail on this and are left as R6.15 has them. What gives way is Don's to
+  say: the budget moves, or statements stand for longer at that size, or a
+  repair carries less. At six granges the same traffic is about 0.6 KB per
+  second.
+- What a false entry in `granges` does to how fast statements spread (R4.22).
+  No run of the simulation measures it yet.
 - What program a lead agent is in the first rollout: farm with a key, or the
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.

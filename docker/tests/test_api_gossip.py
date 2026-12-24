@@ -2,14 +2,16 @@
 request goes through once it is read, and `parse_reply` is what a requester
 makes of an answer.
 
-The checks come in this order (R5.12, R5.17, R5.39, R5.11, R5.34, R5.10,
-R5.13, R5.41): a source that is no grange address, 403; a body over 1 MiB,
-413; a body that is not JSON or has no group object, 400; another `proto`,
-409; a group this grange does not carry, 409 with the groups it does carry;
-another super user key for the group, 409; a message over a cap, 413; a
-malformed one, 400; a device without the grange tag, 403; and last a key
-entry or a statement whose signature does not check, 403 with nothing merged.
-What is refused is counted for /health (R5.14) and kept for /v1/mesh (R5.25).
+The checks come in this order (R5.12, R5.17, R5.13, R5.39, R5.11, R5.34,
+R5.10, R5.41): a source that is no grange address, 403; a body over 1 MiB,
+413; a device without the grange tag, 403, before anything the request says
+is read; a body that is not JSON or has no group object, 400; another
+`proto`, 409; a group this grange does not carry, 409 with the groups it does
+carry; another super user key for the group, 409; a message over a cap, 413;
+a malformed one, 400; and last a key entry or a statement whose signature
+does not check, 403 with nothing merged. What is refused is counted for
+/health (R5.14), kept for /v1/mesh (R5.25), and entered in the ledger of the
+address it came from (R5.22).
 """
 import copy
 import http.client
@@ -192,6 +194,16 @@ class ProtoGroupAndSuperUserTest(Endpoint):
         self.assertEqual(self.rejected()["proto"], 5)
         self.nothing_merged()
 
+    def test_a_message_with_no_proto_at_all_is_one_with_another_proto(self):
+        """R5.11: 409 and counted as `proto`, whatever else it holds."""
+        body = self.message(granges={"alice": [1763323200123, 418, False]})
+        del body["proto"]
+        self.refused(body, 409, "proto")
+        self.refused({"group": "default"}, 409, "proto")
+        self.refused({}, 409, "proto")
+        self.assertEqual(self.rejected(), {**NO_REJECTIONS, "proto": 3})
+        self.nothing_merged()
+
     def test_a_message_in_the_form_of_release_1_1_0_is_409_and_not_400(self):
         """R5.11: its `proto` is told before the rest is looked at."""
         old = {"proto": 2, "group": "default", "superuser_public_key_hash": KEY_HASH, "from": "alice",
@@ -329,11 +341,49 @@ class CapsSchemaAndIdentityTest(Endpoint):
         self.assertEqual(listed(self.store), {"alice"})
 
     def test_such_a_device_is_not_told_which_groups_this_grange_carries(self):
-        """R5.13: an exchange with a device that does not carry the tag is
-        refused with 403. R9.13: the names of the groups are for granges."""
-        answer = self.refused(self.message(name="other"), 403, "identity", source=STRANGER_IP)
-        self.assertNotIn("groups", answer)
-        self.assertNotIn("default", answer["error"])
+        """R5.11: the refusal names the groups to a grange only. In tag mode a
+        device that does not carry the grange tag is refused with 403 under
+        R5.13 whatever group it asks about, and is told nothing of the groups."""
+        for name in ("other", "default", "another"):
+            answer = self.refused(self.message(name=name), 403, "identity", source=STRANGER_IP)
+            self.assertNotIn("groups", answer)
+            self.assertNotIn("default", json.dumps(answer))
+        self.assertEqual(self.rejected(), {**NO_REJECTIONS, "identity": 3})       # and none counted as `group`
+        answer = self.refused(self.message(name="other"), 409, "group")           # a grange is told
+        self.assertEqual(answer["groups"], ["default"])
+
+    def test_such_a_device_gets_the_same_answer_whatever_it_sent(self):
+        """R5.13: before anything the request says is read, beyond its size.
+        It learns nothing from the answer: not the `proto`, not a group, not
+        whether a key matches."""
+        good = {"alice": [1763323200123, 418, False]}
+        other_proto = self.message(granges=good)
+        other_proto["proto"] = 2
+        no_proto = self.message(granges=good)
+        del no_proto["proto"]
+        sent = (self.message(granges=good), self.message(granges=good, lead_agent_digest={}),
+                b"", b"{", b"NaN", [], {"proto": 3}, {"proto": 3, "group": "default"}, other_proto, no_proto,
+                self.message(name="other"), self.message(name="Not A Name"),
+                self.message(group_superuser_public_key_hash=None),
+                self.message(group_superuser_public_key_hash=keys.key_hash(OTHER_KEY)),
+                self.message(granges={f"g{i}": [1, 1, False] for i in range(1001)}),
+                self.message(granges={"bob": [1, 1]}), self.message(sending_grange="Not An Id"),
+                self.message(lead_agent_digest={}, key_entries=[ENTRY]),
+                self.message(key_entries=[{**ENTRY, "sig": STATEMENT["sig"]}]),
+                self.message(key_entries=[ENTRY], lead_agent_statements=[STATEMENT]))
+        answers = [self.post(body, source=STRANGER_IP) for body in sent]
+        self.assertEqual(answers[0][0], 403)
+        self.assertEqual(answers, [answers[0]] * len(sent))
+        self.assertEqual(self.rejected(), {**NO_REJECTIONS, "identity": len(sent)})
+        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals()],
+                         [("identity", 403, len(sent))])
+        self.nothing_merged()
+
+    def test_its_size_is_all_that_is_read_of_such_a_request(self):
+        """R5.13 with R5.17: over 1 MiB is 413 for any source on the tailnet, and says nothing of this grange."""
+        answer = self.refused(b" " * (MIB + 1), 413, "overflow", source=STRANGER_IP)
+        self.assertEqual(self.post(b" " * (MIB + 1)), (413, answer))               # the same to a grange
+        self.refused(b" " * MIB, 403, "identity", source=STRANGER_IP)
 
 
 class PlainModeTest(Endpoint):
@@ -356,7 +406,7 @@ class OrderOfChecksTest(Endpoint):
     groups = (("default", KEY), ("staging", ""))
 
     def test_each_check_comes_before_the_ones_after_it(self):
-        """R5.12, R5.17, R5.39, R5.11, R5.34, R5.10, R5.13, R5.41, in that order."""
+        """R5.12, R5.17, R5.13, R5.39, R5.11, R5.34, R5.10, R5.41, in that order."""
         other_hash = keys.key_hash(OTHER_KEY)
         too_many = {f"g{i}": [1, 1, False] for i in range(1001)}
         good = {"alice": [1763323200123, 418, False]}
@@ -364,10 +414,23 @@ class OrderOfChecksTest(Endpoint):
         old_form["proto"] = 2
         cases = (
             ("the source, before the size", LAN_IP, b" " * (MIB + 1), 403, "identity"),
+            ("the size, before the tag", STRANGER_IP, b"{" * (MIB + 1), 413, "overflow"),
             ("the size, before JSON", ALICE_IP, b"{" * (MIB + 1), 413, "overflow"),
+            ("the tag, before JSON", STRANGER_IP, b"{", 403, "identity"),
+            ("the tag, before the group object", STRANGER_IP, {"proto": 3}, 403, "identity"),
+            ("the tag, before proto", STRANGER_IP, old_form, 403, "identity"),
+            ("the tag, before the group carried", STRANGER_IP, self.message(name="other"), 403, "identity"),
+            ("the tag, before the super user key", STRANGER_IP,
+             self.message(granges=good, group_superuser_public_key_hash=None), 403, "identity"),
+            ("the tag, before the caps", STRANGER_IP, self.message(granges=too_many), 403, "identity"),
+            ("the tag, before the schema", STRANGER_IP, self.message(granges={"bob": [1, 1]}), 403, "identity"),
+            ("the tag, before a repair with key entries", STRANGER_IP,
+             self.message(granges=good, lead_agent_digest={}, key_entries=[ENTRY]), 403, "identity"),
+            ("the tag, before the signatures", STRANGER_IP,
+             self.message(granges=good, key_entries=[{**ENTRY, "sig": STATEMENT["sig"]}]), 403, "identity"),
+            ("JSON, before proto", ALICE_IP, b'{"proto": 2', 400, None),
             ("proto, before the group object", ALICE_IP, {"proto": 2}, 409, "proto"),
             ("proto, before the group carried", ALICE_IP, old_form, 409, "proto"),
-            ("proto, before the tag", STRANGER_IP, old_form, 409, "proto"),
             ("the group object, before anything in it", ALICE_IP,
              {"proto": 3, "name": "other", "granges": too_many}, 400, None),
             ("the group carried, before the super user key", ALICE_IP,
@@ -380,16 +443,8 @@ class OrderOfChecksTest(Endpoint):
              self.message(granges=too_many, group_superuser_public_key_hash=other_hash), 409, "superuser"),
             ("the super user key, before the schema", ALICE_IP,
              self.message(sending_grange="Not An Id", group_superuser_public_key_hash=other_hash), 409, "superuser"),
-            ("the super user key, before the tag", STRANGER_IP,
-             self.message(granges=good, group_superuser_public_key_hash=None), 409, "superuser"),
             ("the caps, before a repair with key entries", ALICE_IP,
              self.message(granges=good, lead_agent_digest={}, key_entries=[ENTRY] * 201), 413, "overflow"),
-            ("the caps, before the tag", STRANGER_IP, self.message(granges=too_many), 413, "overflow"),
-            ("the schema, before the tag", STRANGER_IP, self.message(granges={"bob": [1, 1]}), 400, None),
-            ("a repair with key entries, before the tag", STRANGER_IP,
-             self.message(granges=good, lead_agent_digest={}, key_entries=[ENTRY]), 400, None),
-            ("the tag, before the signatures", STRANGER_IP,
-             self.message(granges=good, key_entries=[{**ENTRY, "sig": STATEMENT["sig"]}]), 403, "identity"),
         )
         for what, source, body, status, kind in cases:
             with self.subTest(what):
@@ -956,17 +1011,136 @@ class LedgerOfRefusedRequestsTest(Endpoint):
             self.refuse(self.message(lead_agent_digest={}, key_entries=[ENTRY]), 400)
 
 
-class OverHttpTest(unittest.TestCase):
-    """The same endpoint behind its HTTP handler, on loopback and a port the
-    system picks: what is decided before a body is read, and the 503 of a
-    stale image."""
+class LedgersOfTwoGroupsTest(Endpoint):
+    """R5.22, for a grange that carries two groups, each with a ledger of its
+    own for Alice's address. A request refused before this grange read which
+    group it was about is entered in the ledger of every group: `last_status`,
+    and the bytes read and answered. One refused after that is in its group's
+    ledger alone, and one about a group this grange does not carry is in none."""
+    groups = (("default", KEY), ("staging", ""))
+
+    def setUp(self):
+        super().setUp()
+        self.core = discovered_core(self)
+        self.app = self.endpoint(self.core)
+        self.untagged = set()
+        self.app.identity = lambda ip: ip not in self.untagged
+        # one push about each group, so that each ledger has something a refusal would change
+        self.assertEqual(self.post(self.message("default", granges={"alice": [1763323200123, 418, False]})),
+                         (204, None))
+        self.assertEqual(self.post(self.message("staging", granges={"alice": [1763323200123, 418, False]})),
+                         (204, None))
+
+    def ledgers(self) -> dict:
+        """group -> (last_status, bytes_in, bytes_out) for Alice's address."""
+        out = {}
+        for name in ("default", "staging"):
+            peer = {p["address"]: p for p in self.core.mesh_view(name)["peers"]}["100.64.0.6:7789"]
+            out[name] = (peer["last_status"], peer["bytes_in"], peer["bytes_out"])
+        return out
+
+    def refuse(self, body, status: int, entered_in: tuple) -> None:
+        """One request from Alice's address, refused with `status`, and
+        entered in the ledgers of the groups named and in no other."""
+        raw = body if isinstance(body, bytes) else encode_json(body)
+        before = self.ledgers()
+        got, answer = self.app.handle(ALICE_IP, raw)
+        self.assertEqual(got, status, answer)
+        want = dict(before)
+        for name in entered_in:
+            _, bytes_in, bytes_out = before[name]
+            want[name] = (status, bytes_in + len(raw), bytes_out + json_size(answer))
+        self.assertEqual(self.ledgers(), want)
+
+    def test_each_group_has_a_ledger_of_its_own(self):
+        """R5.22, R5.39: the two pushes of the set-up, one in each."""
+        ledgers = self.ledgers()
+        self.assertEqual((ledgers["default"][0], ledgers["staging"][0]), (204, 204))
+        self.assertGreater(ledgers["default"][1], 0)
+        self.assertGreater(ledgers["staging"][1], 0)
+        self.assertNotEqual(ledgers["default"][1], ledgers["staging"][1])        # each its own message's bytes
+
+    def test_a_device_without_the_tag_is_in_the_ledger_of_every_group(self):
+        """R5.22 with R5.13: 403 before anything it sent was read, whichever group that named."""
+        self.untagged.add(ALICE_IP)
+        for body in (self.message("default", granges={"alice": [1763323200123, 419, False]}),
+                     self.message("staging"), self.message("other"), b"{", {"proto": 2}):
+            with self.subTest(repr(body)[:60]):
+                self.refuse(body, 403, ("default", "staging"))
+
+    def test_a_body_over_the_cap_is_in_the_ledger_of_every_group(self):
+        """R5.22 with R5.17: 413."""
+        good = encode_json(self.message("staging", granges={"alice": [1763323200123, 419, False]}))
+        self.refuse(good + b" " * (MIB + 1 - len(good)), 413, ("default", "staging"))
+
+    def test_a_body_that_is_not_json_is_in_the_ledger_of_every_group(self):
+        """R5.22 with R9.10: 400, though no counter of R5.14 is for it."""
+        for raw in (b"{", b"", b"NaN", b'{"proto": 3, "group": {"name": "staging"'):
+            with self.subTest(raw):
+                self.refuse(raw, 400, ("default", "staging"))
+        self.counted()
+
+    def test_a_message_with_no_group_object_to_read_is_in_the_ledger_of_every_group(self):
+        """R5.22 with R5.39: 400. No group was read, so it is about none of them more than another."""
+        for body in ({"proto": 3}, {"proto": 3, "group": "staging"}, {"proto": 3, "group": [{"name": "staging"}]},
+                     {"proto": 3, "group": {"sending_grange": "alice"}}, {"proto": 3, "group": {"name": "Not A Name"}},
+                     []):
+            with self.subTest(repr(body)):
+                self.refuse(body, 400, ("default", "staging"))
+        self.counted()
+
+    def test_another_proto_is_in_the_ledger_of_every_group(self):
+        """R5.22 with R5.11: 409, a message with no `proto` at all included."""
+        old_form = self.message("staging")
+        old_form["proto"] = 2
+        no_proto = self.message("default")
+        del no_proto["proto"]
+        for body in (old_form, no_proto, {"proto": 2, "group": "default", "from": "alice", "records": []}):
+            with self.subTest(repr(body)[:60]):
+                self.refuse(body, 409, ("default", "staging"))
+
+    def test_a_refusal_about_a_group_not_carried_is_in_no_ledger(self):
+        """R5.22 with R5.11: 409 with the groups carried, and neither ledger moves."""
+        for name in ("other", "default-2"):
+            self.refuse(self.message(name, granges={"alice": [1763323200123, 419, False]}), 409, ())
+        self.assertEqual(self.rejected()["group"], 2)
+        self.assertEqual([status for status, _, _ in self.ledgers().values()], [204, 204])
+
+    def test_a_refusal_after_the_group_was_read_is_in_that_groups_ledger_alone(self):
+        """R5.22: a ledger is kept for each group by itself. Another super user
+        key, 409; over a cap, 413; a malformed message, 400."""
+        too_many = {f"g{i}": [1, 1, False] for i in range(1001)}
+        self.refuse(self.message("default", group_superuser_public_key_hash=None), 409, ("default",))
+        self.refuse(self.message("staging", group_superuser_public_key_hash=KEY_HASH), 409, ("staging",))
+        self.refuse(self.message("default", granges=too_many), 413, ("default",))
+        self.refuse(self.message("staging", granges={"bob": [1, 1]}), 400, ("staging",))
+        self.refuse(self.message("default", lead_agent_digest={}, key_entries=[ENTRY]), 400, ("default",))
+        self.assertEqual([status for status, _, _ in self.ledgers().values()], [400, 400])
+
+    def test_a_refusal_from_a_source_that_is_no_discovered_address_is_in_no_ledger(self):
+        """R5.22: a ledger is kept for a discovered address. Example 4 of 5.5: the stranger is in no `peers`."""
+        before = self.ledgers()
+        self.untagged.add(STRANGER_IP)
+        for body in (self.message("default"), b"{", {"proto": 2}):
+            self.assertEqual(self.app.handle(STRANGER_IP, body if isinstance(body, bytes) else encode_json(body))[0],
+                             403)
+        self.assertEqual(self.ledgers(), before)
+        for name in ("default", "staging"):
+            self.assertEqual([p["address"] for p in self.core.mesh_view(name)["peers"]],
+                             ["100.64.0.6:7789", "100.64.0.7:7789"])
+
+
+class Http(unittest.TestCase):
+    """The same endpoint behind its HTTP handler, on loopback and a port the system picks."""
+    groups = (("default", KEY),)
 
     def setUp(self):
         self.clock = FakeClock()
-        self.store = make_store("djp3", self.clock, groups=(("default", KEY),))
+        self.store = make_store("djp3", self.clock, groups=self.groups)
         self.stats = Stats(self.clock)
-        self.allowed = True
-        self.app = GossipApp(self.store, None, self.stats, self.store.cfg, allow_source=lambda ip: self.allowed)
+        self.allowed, self.tagged = True, True
+        self.app = GossipApp(self.store, None, self.stats, self.store.cfg, allow_source=lambda ip: self.allowed,
+                             identity=lambda ip: self.tagged)
         self.fresh_cfg = freshness.Config.from_env({"GIT_COMMIT": "a" * 40, "GIT_REPO": "o/r",
                                                     "CHECK_TAG": "agent-grange-latest"})
         self.fresh_state = FreshnessState(30)
@@ -1000,6 +1174,26 @@ class OverHttpTest(unittest.TestCase):
             conn.close()
         return resp.status, (json.loads(data) if data else None)
 
+    def post_without_a_length(self, chunked: bool = False) -> tuple:
+        """POST /v1/gossip with no Content-Length, or with a chunked body."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.putrequest("POST", "/v1/gossip")
+            if chunked:
+                conn.putheader("Transfer-Encoding", "chunked")
+            conn.endheaders()
+            if chunked:
+                conn.send(b"2\r\n{}\r\n0\r\n\r\n")
+            resp = conn.getresponse()
+            data = resp.read()
+        finally:
+            conn.close()
+        return resp.status, (json.loads(data) if data else None)
+
+
+class OverHttpTest(Http):
+    """What is decided before a body is read, and the 503 of a stale image."""
+
     def test_a_push_is_204_with_no_body_and_a_repair_is_200_with_the_answer(self):
         """R5.10."""
         self.assertEqual(self.post(self.message()), (204, None))
@@ -1026,6 +1220,25 @@ class OverHttpTest(unittest.TestCase):
         self.assertEqual(self.stats.snapshot()["rejected"], {**NO_REJECTIONS, "identity": 3})
         self.assertEqual(listed(self.store), set())
 
+    def test_a_device_without_the_tag_is_403_whatever_it_sent(self):
+        """R5.13, counted as `identity`: the same answer each time, and nothing merged."""
+        self.tagged = False
+        other_proto = self.message()
+        other_proto["proto"] = 2
+        answers = [self.post(self.message()), self.post(self.message(name="other")), self.post(other_proto),
+                   self.post(self.message(group_superuser_public_key_hash=None)), self.post(raw=b"{"),
+                   self.post(raw=b"")]
+        self.assertEqual(answers[0][0], 403)
+        self.assertEqual(answers, [answers[0]] * 6)
+        self.assertEqual(self.stats.snapshot()["rejected"], {**NO_REJECTIONS, "identity": 6})
+        self.assertEqual(listed(self.store), set())
+
+    def test_its_size_is_read_before_the_tag_is_asked_about(self):
+        """R5.13, R5.17: over 1 MiB is 413 before the body is read, for any source on the tailnet."""
+        self.tagged = False
+        self.assertEqual(self.post(declare=(1 << 20) + 1)[0], 413)
+        self.assertEqual(self.stats.snapshot()["rejected"], {**NO_REJECTIONS, "overflow": 1})
+
     def test_a_body_that_is_not_json_is_400(self):
         """R9.10."""
         for raw in (b"{", b"NaN", b"[]"):
@@ -1044,6 +1257,79 @@ class OverHttpTest(unittest.TestCase):
         self.assertEqual(listed(self.store), set())
         self.assertEqual(self.stats.snapshot()["rejected"], NO_REJECTIONS)       # refused for the image, not counted
         self.assertIsNone(self.stats.snapshot()["last_gossip_age_s"])
+
+
+class LoopbackDiscovery:
+    """The one discovered address is the loopback address the test's requests come from."""
+    hostnames = {}
+
+    def peers(self) -> dict:
+        return {"127.0.0.1:7789": True}
+
+
+class OverHttpLedgersTest(Http):
+    """R5.22 over HTTP, for a grange that carries two groups: what is refused
+    before its group is read is in both ledgers of the address it came from."""
+    groups = (("default", KEY), ("staging", ""))
+
+    def setUp(self):
+        super().setUp()
+        self.core = Core(self.store, self.store.cfg, self.clock, Transport(), LoopbackDiscovery(), "127.0.0.2:7789",
+                         stats=self.stats)
+        self.core.refresh_discovery()
+        self.app.core = self.core
+
+    def ledgers(self) -> list:
+        """(last_status, bytes_in, bytes_out) for the address, in each group."""
+        out = []
+        for name in ("default", "staging"):
+            peer = self.core.mesh_view(name)["peers"][0]
+            self.assertEqual(peer["address"], "127.0.0.1:7789")
+            out.append((peer["last_status"], peer["bytes_in"], peer["bytes_out"]))
+        return out
+
+    def test_a_body_over_the_cap_is_refused_unread_and_is_in_both_ledgers(self):
+        """R5.22 with R5.17: the refusal answered is counted, and no body, since none was read."""
+        status, answer = self.post(declare=(1 << 20) + 1)
+        self.assertEqual(status, 413)
+        self.assertEqual(self.ledgers(), [(413, 0, json_size(answer))] * 2)
+
+    def test_the_other_refusals_before_the_group_is_read_are_in_both_ledgers(self):
+        """R5.22: not JSON, 400; another `proto`, 409; without the tag, 403."""
+        other_proto = encode_json({"proto": 2, "group": "default"})
+        good = encode_json(self.message())
+        bytes_in = bytes_out = 0
+        for raw, status in ((b"{", 400), (other_proto, 409)):
+            got, answer = self.post(raw=raw)
+            self.assertEqual(got, status)
+            bytes_in, bytes_out = bytes_in + len(raw), bytes_out + json_size(answer)
+            self.assertEqual(self.ledgers(), [(status, bytes_in, bytes_out)] * 2)
+        self.tagged = False
+        got, answer = self.post(raw=good)
+        self.assertEqual(got, 403)
+        self.assertEqual(self.ledgers(), [(403, bytes_in + len(good), bytes_out + json_size(answer))] * 2)
+
+    def test_a_request_refused_for_having_no_length_is_in_both_ledgers_as_well(self):
+        """R5.22: `last_status` is the status of the most recent gossip request
+        between the two, whatever its outcome. One with no Content-Length, or
+        with a chunked body, is refused with 400 before any group is read."""
+        self.assertEqual(self.post(self.message())[0], 204)
+        self.assertEqual(self.post(self.message(name="staging", group_superuser_public_key_hash=None))[0], 204)
+        for what, chunked in (("no Content-Length", False), ("a chunked body", True)):
+            with self.subTest(what):
+                before = self.ledgers()
+                status, answer = self.post_without_a_length(chunked)
+                self.assertEqual(status, 400)
+                self.assertEqual(self.ledgers(), [(400, bytes_in, bytes_out + json_size(answer))
+                                                  for _, bytes_in, bytes_out in before])
+
+    def test_a_group_not_carried_is_in_neither_and_a_push_in_its_own(self):
+        """R5.22: one about a group this grange does not carry is in none."""
+        self.assertEqual(self.post(self.message(name="other"))[0], 409)
+        self.assertEqual(self.ledgers(), [(None, 0, 0)] * 2)
+        raw = encode_json(self.message())
+        self.assertEqual(self.post(raw=raw), (204, None))
+        self.assertEqual(self.ledgers(), [(204, len(raw), 0), (None, 0, 0)])
 
 
 class ParseReplyTest(unittest.TestCase):

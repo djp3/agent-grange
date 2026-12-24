@@ -1301,6 +1301,35 @@ class MeshWithACoreTest(Local, MeshFields):
         self.assertEqual((self.peer(ALICE, "staging")["entry"], self.peer(ALICE, "staging")["carries"]), (None, None))
         self.assertEqual((staging["forgotten"], staging["gossip"]["last_ok_age_s"]), ([], None))
 
+    def test_a_request_refused_before_its_group_was_read_shows_in_the_peers_of_every_group(self):
+        """R5.22: a body that is not JSON, another `proto`, and a device
+        without the tag are entered for the address in the ledger of every
+        group; a request about a group this grange does not carry is in none."""
+        def shown() -> list:
+            return [(self.peer(ALICE, group)["last_status"], self.peer(ALICE, group)["bytes_in"],
+                     self.peer(ALICE, group)["bytes_out"]) for group in ("default", "staging")]
+
+        self.assertEqual(shown(), [(None, 0, 0)] * 2)
+        not_json = b"{"
+        status, answer = self.gossip_app.handle(ALICE_IP, not_json)
+        self.assertEqual(status, 400)
+        size = len(encode_json(answer))
+        self.assertEqual(shown(), [(400, 1, size)] * 2)
+
+        other_proto = encode_json({"proto": 2, "group": "default", "from": "alice"})
+        status, answer = self.gossip_app.handle(ALICE_IP, other_proto)
+        self.assertEqual(status, 409)
+        seen = (409, 1 + len(other_proto), size + len(encode_json(answer)))
+        self.assertEqual(shown(), [seen] * 2)
+
+        self.assertEqual(self.post({}, name="other")[0], 409)   # a group not carried: in neither
+        self.assertEqual(shown(), [seen] * 2)
+
+        self.assertEqual(self.post({"alice": [1763322000047, 535, False]}), (204, None))   # a push: in its own
+        self.assertEqual([status for status, _, _ in shown()], [204, 409])
+        self.check_mesh(self.app.mesh("default"))
+        self.check_mesh(self.app.mesh("staging"))
+
     def test_the_duplicate_flag_and_the_address_the_second_greater_entry_came_from(self):
         """5.5, `duplicate_id`, `duplicate_source`, `gossip.corrections` (R4.8)."""
         ahead = self.store.incarnation + 3_600_000

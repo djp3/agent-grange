@@ -110,6 +110,9 @@ def choose_neighbours(own_id: str, own_addr: str, live: list, fanout: int) -> li
     return [successor] + others[:fanout - 1]
 
 
+EVERY_GROUP = "*"                # not a group's name: a request refused before its group was read (R5.22)
+
+
 class _Net:
     """One group's side of the core (R5.39)."""
 
@@ -373,15 +376,17 @@ class Core:
                    group: Optional[str] = None) -> None:
         """A request from a discovered address that this grange refused: it is
         the most recent request between the two about that group (R5.22), and
-        nothing more. One about a group this grange does not carry has no
-        ledger to go in."""
+        nothing more. One refused before this grange read which group it was
+        about (`group` is EVERY_GROUP) is that in every group's ledger. One
+        about a group this grange does not carry has no ledger to go in."""
         with self._lock:
-            net = self.nets.get(group) if group is not None else None
-            led = net.ledger.get(addr) if net is not None and addr is not None else None
-            if led is not None:
-                led.last_status = status
-                led.bytes_in += bytes_in
-                led.bytes_out += bytes_out
+            nets = list(self.nets.values()) if group == EVERY_GROUP else [self.nets.get(group)]
+            for net in nets:
+                led = net.ledger.get(addr) if net is not None and addr is not None else None
+                if led is not None:
+                    led.last_status = status
+                    led.bytes_in += bytes_in
+                    led.bytes_out += bytes_out
 
     # ------------------------------------------------------------------ sending
 
