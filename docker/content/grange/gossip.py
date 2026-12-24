@@ -293,6 +293,11 @@ class Core:
                     known.intersection_update(self.discovered)
                 net.live_key = None                   # recount, and recompute if the live set moved
             self._source_map = {}
+            # An incarnation is kept to notice that a grange has started again (R5.39), which only
+            # matters for one bound to an address or still in a list. The rest are let go here, so
+            # ids that have gone, or were made up, do not stay for the life of the process.
+            wanted = set(self.binding.values()) | set(self.store.peer_ids())
+            self._incarnation = {gid: seen for gid, seen in self._incarnation.items() if gid in wanted}
         for group in self.nets:
             self.neighbours(group)
 
