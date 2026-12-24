@@ -5,9 +5,10 @@
           merge the list, answer 200 with our own list and digest, and the
           key entries and statements the requester lacks (R5.10, R5.40)
 
-Checks, in order, before any field is used: the stale image (503, R5.16),
-the source address (403, R5.12 or R6.9), the size cap (413, R5.17), in
-tailnet mode the identity check (403, R5.13), JSON and the group object (400,
+Checks, in order, before any field is used, and over HTTP before a path or a
+method is looked at or a body read: the stale image (503, R5.16), the source
+address (403, R5.12 or R6.9), the size cap (413, R5.17), in tailnet mode the
+identity check (403, R5.13), then JSON and the group object (400,
 R5.39), proto (409, R5.11), a group this grange does not carry (409, with the
 groups it does carry, R5.11), the sender's super user key for the group (409,
 R5.34), the schema and caps (400, 413), and last the signatures: every key
@@ -38,6 +39,18 @@ def _hash_shown(value) -> str:
     if value is None:
         return "none"
     return value[:19] if is_key_hash(value) else "something that is not a hash"
+
+
+def _proto_shown(value) -> str:
+    """The `proto` of a refused message, for the answer, the log, and the
+    refusal list: the number when it is a small whole one, and otherwise only
+    what kind of thing it was. A sender may put anything there, of any
+    length, and none of it is repeated."""
+    if value is None:
+        return "none"
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1_000_000:
+        return str(value)
+    return "something that is not a protocol number"
 
 
 def other_superuser(theirs, cfg, group: str) -> Optional[str]:
@@ -117,23 +130,45 @@ class GossipApp:
 
     def handle(self, source_ip: str, raw: bytes):
         """(status, reply body or None) for one request from `source_ip`."""
-        if not self.allow_source(source_ip):
-            return self._refuse("source", source_ip, 403, "source is not a grange address", "identity")
-        if len(raw) > MAX_GOSSIP_BYTES:
-            return self._refuse("size", source_ip, 413, "body exceeds 1 MiB", "overflow", len(raw), EVERY_GROUP)
-        if self.identity is not None and not self.identity(source_ip):
-            # R5.13: before anything the request says is read, so that a device without the tag
-            # learns nothing from the answer.
-            return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
-                                "identity", len(raw), EVERY_GROUP)
+        refusal = self.refuse_source(source_ip)
+        if refusal is None and len(raw) > MAX_GOSSIP_BYTES:
+            refusal = self.refuse_size(source_ip, "body exceeds 1 MiB", len(raw))
+        if refusal is None:
+            refusal = self.refuse_untagged(source_ip, len(raw))
+        return refusal if refusal is not None else self.take(source_ip, raw)
+
+    # The three answers given before anything a request says is looked at, in the order of R5.13.
+    # The HTTP handler asks them itself, before it reads a body, and then calls `take`.
+
+    def refuse_source(self, source_ip: str):
+        """R5.12, R6.9: the refusal for a source that is no grange address, or None."""
+        if self.allow_source(source_ip):
+            return None
+        return self._refuse("source", source_ip, 403, "source is not a grange address", "identity")
+
+    def refuse_size(self, source_ip: str, message: str, read: int = 0):
+        """R5.17: the refusal for a body over the cap. `read` is how much of it was read."""
+        return self._refuse("size", source_ip, 413, message, "overflow", read, EVERY_GROUP)
+
+    def refuse_untagged(self, source_ip: str, read: int = 0):
+        """R5.13: the refusal for a device without the grange tag, whatever it sent, or None."""
+        if self.identity is None or self.identity(source_ip):
+            return None
+        return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
+                            "identity", read, EVERY_GROUP)
+
+    def take(self, source_ip: str, raw: bytes):
+        """(status, reply body or None) for a request that has passed the three
+        checks above: what it says is read from here on."""
         try:
             obj = decode_json(raw)
             proto, group, their_hash = gossip_header(obj)
         except ValidationError as e:
             return self._malformed(source_ip, e.status, e.message, len(raw), EVERY_GROUP)
         if proto != PROTO:
-            return self._refuse("proto", source_ip, 409, f"proto {proto!r}, this grange speaks {PROTO}", "proto",
-                                len(raw), EVERY_GROUP)
+            return self._refuse("proto", source_ip, 409,
+                                f"proto {_proto_shown(proto)}, this grange speaks {PROTO}", "proto", len(raw),
+                                EVERY_GROUP)
         if not self.cfg.carries(group):
             # R5.11: the refusal names the groups this grange does carry, so that the sender need
             # not ask again.
@@ -193,30 +228,54 @@ def make_handler(app: GossipApp, fresh_cfg=None, fresh_state=None):
         fresh_cfg = stale_cfg
         fresh_state = stale_state
 
-        def do_POST(self):
+        def _admitted(self) -> bool:
+            """The answers given before anything a request says is looked at,
+            its path and its method included, in the order of R5.13: the 503
+            of a stale image, the 403 for a source that is no grange address,
+            the 413 for a declared length over the cap, and the 403 for a
+            device without the tag. False if one of them has been sent.
+
+            A body of a declared length within the cap is read before the tag
+            is asked about, and thrown away if the answer is a refusal: an
+            answer sent with the request still unread can reach the sender as
+            a dropped connection in place of the 403. `self.body` is what was
+            read, or None with `self.unreadable` saying why nothing could be."""
+            self.body, self.unreadable = None, None
             if self.refuse_if_stale():
+                return False
+            source = self.client_address[0]
+            refusal = app.refuse_source(source)          # before reading anything
+            if refusal is None:
+                try:
+                    self.body = self.read_body(MAX_GOSSIP_BYTES)
+                except ValidationError as e:
+                    if e.status == 413:                  # declared over the cap: refused unread
+                        refusal = app.refuse_size(source, e.message)
+                    else:
+                        self.unreadable = e              # no length, or chunked: said once the tag is known
+            if refusal is None:
+                refusal = app.refuse_untagged(source, len(self.body or b""))
+            if refusal is None:
+                return True
+            self.send_json(*refusal, close=True)
+            return False
+
+        def do_POST(self):
+            if not self._admitted():
                 return
             if urlsplit(self.path).path != "/v1/gossip":
-                return self.send_error_json(404, "no such route")
+                return self.send_error_json(404, "no such route", close=self.body is None)
             source = self.client_address[0]
-            if not app.allow_source(source):         # before reading anything
-                status, body = app.handle(source, b"")
+            if self.unreadable is not None:
+                status, body = app._malformed(source, self.unreadable.status, self.unreadable.message, 0, EVERY_GROUP)
                 return self.send_json(status, body, close=True)
-            try:
-                raw = self.read_body(MAX_GOSSIP_BYTES)
-            except ValidationError as e:
-                if e.status == 413:
-                    status, body = app._refuse("size", source, 413, e.message, "overflow", group=EVERY_GROUP)
-                else:                                # no length, or a chunked body: nothing was read
-                    status, body = app._malformed(source, e.status, e.message, 0, EVERY_GROUP)
-                return self.send_json(status, body, close=True)
-            status, body = app.handle(source, raw)
+            status, body = app.take(source, self.body)
             self.send_json(status, body)
 
         def do_GET(self):
-            if self.refuse_if_stale():
+            if not self._admitted():
                 return
-            self.send_error_json(405, "/v1/gossip accepts POST")
+            self.send_error_json(405, "/v1/gossip accepts POST", close=self.body is None)
 
         do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = do_GET
 

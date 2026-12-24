@@ -44,7 +44,7 @@ from typing import Callable, Optional
 
 from .config import (MAX_EXPIRES_AHEAD_MS, MAX_GOSSIP_BYTES, MAX_GRANGES, MAX_KEY_ENTRIES_PER_MESSAGE,
                      MAX_LEAD_AGENTS, MAX_STATEMENTS_PER_MESSAGE, PROTO, Config)
-from .model import GossipMessage, GrangeEntry, KeyEntry, Statement, json_size, same_agents
+from .model import INT_LIMIT, GossipMessage, GrangeEntry, KeyEntry, Statement, json_size, same_agents
 
 LOCAL = "local"            # event: this grange's own entry is to be pushed, in every group (R6.11)
 GRANGE = "grange"          # event: an entry for another grange is to be pushed on (R6.12)
@@ -151,6 +151,7 @@ class Store:
         self.duplicate_source: Optional[str] = None
         self.corrections = 0
         self._last_correction_at: Optional[float] = None
+        self._outranked_logged_at: Optional[float] = None    # an own-id entry at the limit (R4.8)
         self._last_foreign_at: Optional[float] = None
 
         self.statements_put = 0                          # taken through PUT /v1/statement (R5.20)
@@ -241,7 +242,18 @@ class Store:
                      f"(possibly a relay); not correcting again")
             return
         old = self.incarnation
-        self.incarnation = max(self.now_ms(), version[0] + 1)
+        wanted = max(self.now_ms(), version[0] + 1)
+        if wanted >= INT_LIMIT:
+            # R4.8: nothing a message may carry outranks this entry, and an incarnation past the
+            # limit would have every message of ours refused by every peer. Ours is kept. The
+            # entry expires and is forgotten like any other that no grange refreshes.
+            if self._outranked_logged_at is None or now - self._outranked_logged_at > self.cfg.forget_s:
+                self._outranked_logged_at = now
+                self.log(f"an entry for our own id {self.grange_id!r} with the greatest incarnation there is, "
+                         f"{version[0]}, arrived from {source or 'unknown'}; it cannot be outranked, so our "
+                         f"own incarnation {old} is kept")
+            return
+        self.incarnation = wanted
         self.counter = 1
         self.corrections += 1
         self._last_correction_at = now
@@ -273,8 +285,8 @@ class Store:
                         admitted = "restart" if entry.incarnation > remembered[0] else "readmit"
                     del g.forget[gid]
                 if entry.leaving:                             # taken, and removed at once (R6.5)
-                    g.forget[gid] = (entry.version(), now, "left")
-                    events.append(Event(GRANGE, g.name, source, gid, entry))
+                    if self._note_removed(g, gid, entry.version(), now, "left", held=False):
+                        events.append(Event(GRANGE, g.name, source, gid, entry))
                     continue
                 if len(g.peers) + 1 >= MAX_GRANGES:
                     g.overflow += 1
@@ -290,9 +302,24 @@ class Store:
                 peer.held_at, peer.admitted = now, "restart"
             if entry.leaving:                                 # R6.5
                 del g.peers[gid]
-                g.forget[gid] = (entry.version(), now, "left")
+                self._note_removed(g, gid, entry.version(), now, "left", held=True)
             if entry.leaving or restart:
                 events.append(Event(GRANGE, g.name, source, gid, entry))
+
+    @staticmethod
+    def _note_removed(g: _Group, gid: str, version: tuple, now: float, why: str, held: bool) -> bool:
+        """The forget map's note of a grange removed (R6.6). The map holds at
+        most MAX_GRANGES notes for a group (R5.17). A grange this one held is
+        always noted, in place of the oldest note when the map is full. A
+        `leaving` entry for an id it never held is noted only while there is
+        room, and is otherwise passed over and counted: False then."""
+        if gid not in g.forget and len(g.forget) >= MAX_GRANGES:
+            if not held:
+                g.overflow += 1
+                return False
+            del g.forget[min(g.forget, key=lambda other: g.forget[other][1])]
+        g.forget[gid] = (version, now, why)
+        return True
 
     def _granges(self, g: _Group) -> dict:
         """The whole list as it is sent: this grange's own entry first."""
@@ -549,7 +576,7 @@ class Store:
             for g in self._groups.values():
                 for gid in [gid for gid, p in g.peers.items() if now - p.seen_at > self.cfg.expire_s]:
                     peer = g.peers.pop(gid)
-                    g.forget[gid] = (peer.version(), now, "expired")
+                    self._note_removed(g, gid, peer.version(), now, "expired", held=True)
                     gone.append(gid)
                 for gid in [gid for gid, (_, at, _why) in g.forget.items() if now - at > self.cfg.forget_s]:
                     del g.forget[gid]

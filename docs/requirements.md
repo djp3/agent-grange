@@ -224,7 +224,15 @@ and a digest entry beside it. R4.5 says what became of the two.
   its local API. The flag clears after `FORGET_SECONDS` with no further foreign
   greater entry. Two granges sharing an id therefore correct a bounded number
   of times, two in the common case, and settle with the one holding the greater
-  incarnation listed by the mesh and the other flagged.
+  incarnation listed by the mesh and the other flagged. One entry cannot be
+  outranked: an entry for its own id whose incarnation is the greatest a
+  message may carry, since one more is a number every grange refuses (R9.10).
+  A grange that receives it keeps its own incarnation and says so in its log,
+  at most once in `FORGET_SECONDS`. Its messages stay well formed, so it goes
+  on exchanging statements, and it is back in the other granges' lists when
+  that entry has expired there and been forgotten (R6.4, R6.6). Adopting the
+  number would have every message it sends refused, by every grange, until it
+  was started again.
 - **R4.9** Within one incarnation `counter` starts at 1 and never decreases.
   Two entries for one grange with equal `(incarnation, counter)` are the same
   entry.
@@ -1064,20 +1072,28 @@ its own messages (R5.39).
   again (R5.39). It names them to a grange only: in tag mode a device that does
   not carry the grange tag is refused with 403 under R5.13 whatever group it
   asks about, and is told nothing of the groups. A message with no `proto` at
-  all is one with another `proto`.
+  all is one with another `proto`. The refusal says which `proto` the message
+  had only when that is a whole number under a million. A sender may put
+  anything there, of any length, and a grange repeats none of it: not in its
+  answer, not in its log, and not in the refusal list (R5.25), where the words
+  of a refusal are kept for each source.
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
   answers only connections whose source is a tailnet address. Any other source
   is refused with 403.
-- **R5.13** (Don, 2026-12-23, for the order.) Before it reads anything a
-  request says, beyond its size, grange asks the sidecar's local API who the source address is. The exchange is
-  accepted only if that device carries the grange tag; otherwise it is refused
-  with 403, whatever it sent, so a device without the tag learns nothing from
-  the answer: not the `proto`, not a group, not whether a key matches. Two
-  answers come before this check, and say nothing a request could change: the
-  503 of a stale image (R5.16), and the 413 for a body whose declared length is
-  over the cap (R5.17). Failure to answer is treated as
-  rejection, logged once per peer, and counted in `/health`. The headscale ACL
-  is the mandatory floor; this check is the belt on top.
+- **R5.13** (Don, 2026-12-23, for the order.) Before it looks at anything a
+  request says, beyond its size, grange asks the sidecar's local API who the
+  source address is. The exchange is accepted only if that device carries the
+  grange tag; otherwise it is refused with 403, whatever it sent, so a device
+  without the tag learns nothing from the answer: not the `proto`, not a group,
+  not whether a key matches, and not whether a path or a method is one the
+  port has. Two answers come before this check, and say nothing a request
+  could change: the 503 of a stale image (R5.16), and the 413 for a body whose
+  declared length is over the cap (R5.17). A body within the cap is read
+  before the check and thrown away on a refusal, since an answer sent with the
+  request still unread can reach the sender as a dropped connection. Failure
+  of the sidecar to answer is treated as rejection, logged once per peer, and
+  counted in `/health`. The headscale ACL is the mandatory floor; this check
+  is the belt on top.
 - **R5.17** Caps. A request or response body is at most 1 MiB. A message
   carries one group object (R5.39), and in it at most 1000 entries in
   `granges`, at most 1000 `lead_agent_digest` entries, at most 200 key entries,
@@ -1754,7 +1770,15 @@ grange.
   taken again only if its `(incarnation, counter)` is greater than the
   remembered one, so a lagging neighbour cannot resurrect it. A grange that
   returns after expiry is readmitted by whichever peer first receives a copy of
-  its entry with a later counter, not only by direct contact.
+  its entry with a later counter, not only by direct contact. A grange
+  remembers at most 1000 removed granges in a group, as many as its list holds
+  (R5.17). One that was in its list is always remembered when it expires or
+  leaves, in place of the one remembered longest when there are 1000. A
+  `leaving` entry for an id that was never in its list is remembered and pushed
+  on (R6.12) only while there is room; beyond that it is passed over and
+  counted in `/health` with the ids ignored beyond the caps. Without that
+  limit a device with the tag could fill every grange's memory with ids it
+  made up.
 - **R6.7** A peer that restarts arrives with a greater incarnation and replaces
   its old entry under R4.5 without waiting for expiry.
 

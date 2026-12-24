@@ -194,6 +194,30 @@ class ProtoGroupAndSuperUserTest(Endpoint):
         self.assertEqual(self.rejected()["proto"], 5)
         self.nothing_merged()
 
+    def test_the_refusal_names_a_proto_that_is_a_small_whole_number(self):
+        """R5.11: the grange says which `proto` the message had, and which it speaks."""
+        for proto in (2, 0, 30, 999_999):
+            body = self.message()
+            body["proto"] = proto
+            self.assertEqual(self.refused(body, 409, "proto")["error"], f"proto {proto}, this grange speaks 3")
+
+    def test_the_refusal_repeats_nothing_else_a_sender_put_as_its_proto(self):
+        """R5.11: a sender may put anything there, of any length. None of it is in the answer, the log,
+        or the refusal list of R5.25, which keeps the words of a refusal for each source."""
+        long_text = "A" * 900_000
+        shown = set()
+        for proto in (long_text, "\x1b[2J", "3", 2.5, 1_000_000, -1, 10 ** 400, True, [long_text], {"x": long_text}):
+            body = self.message()
+            body["proto"] = proto
+            shown.add(self.refused(body, 409, "proto")["error"])
+        self.assertEqual(shown, {"proto something that is not a protocol number, this grange speaks 3"})
+        kept = [row["note"] for row in self.app.refusals()] + self.lines
+        self.assertTrue(kept)
+        for text in kept:
+            self.assertLess(len(text), 300, text[:120])
+            self.assertNotIn("AAAA", text)
+            self.assertNotIn("\x1b", text)
+
     def test_a_message_with_no_proto_at_all_is_one_with_another_proto(self):
         """R5.11: 409 and counted as `proto`, whatever else it holds."""
         body = self.message(granges={"alice": [1763323200123, 418, False]})
@@ -1238,6 +1262,51 @@ class OverHttpTest(Http):
         self.tagged = False
         self.assertEqual(self.post(declare=(1 << 20) + 1)[0], 413)
         self.assertEqual(self.stats.snapshot()["rejected"], {**NO_REJECTIONS, "overflow": 1})
+
+    def ask(self, method: str, path: str, body: bytes = None) -> tuple:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body=body)
+            resp = conn.getresponse()
+            data = resp.read()
+        finally:
+            conn.close()
+        return resp.status, (json.loads(data) if data else None)
+
+    def test_a_device_without_the_tag_gets_the_same_403_whatever_it_asks_for(self):
+        """R5.13: whatever it sent, so it learns nothing from the answer: not whether a body can be read,
+        nor whether a path or a method is one the port has."""
+        self.tagged = False
+        good = encode_json(self.message())
+        answers = [self.post(raw=good), self.post(raw=b"{"), self.post_without_a_length(),
+                   self.post_without_a_length(chunked=True), self.ask("POST", "/v1/other", good),
+                   self.ask("POST", "/v1/other"), self.ask("GET", "/v1/gossip"), self.ask("PUT", "/v1/gossip", good),
+                   self.ask("DELETE", "/nowhere"), self.ask("PATCH", "/v1/gossip", b"{}")]
+        self.assertEqual([status for status, _ in answers], [403] * len(answers))
+        self.assertEqual(len({json.dumps(answer, sort_keys=True) for _, answer in answers}), 1)
+        self.assertEqual(self.stats.snapshot()["rejected"], {**NO_REJECTIONS, "identity": len(answers)})
+        self.assertEqual(listed(self.store), set())
+
+    def test_a_source_that_is_no_grange_address_is_403_before_the_path_and_the_method(self):
+        """R5.12: before anything is read, and before the tag is asked about."""
+        self.allowed, self.tagged = False, False
+        for status, _ in (self.ask("POST", "/v1/other"), self.ask("GET", "/v1/gossip"), self.post_without_a_length()):
+            self.assertEqual(status, 403)
+        self.assertEqual(len(self.app.refusals()), 1)
+        self.assertEqual(self.app.refusals()[0]["note"], "source is not a grange address")
+
+    def test_a_grange_is_still_told_of_a_wrong_path_a_wrong_method_and_a_missing_length(self):
+        """R5.13 changes nothing for a device with the tag."""
+        good = encode_json(self.message())
+        self.assertEqual(self.ask("POST", "/v1/other", good)[0], 404)
+        self.assertEqual(self.ask("GET", "/v1/gossip")[0], 405)
+        self.assertEqual(self.ask("PUT", "/v1/gossip", good)[0], 405)
+        self.assertEqual(self.post_without_a_length()[0], 400)
+        self.assertEqual(self.post_without_a_length(chunked=True)[0], 400)
+        self.assertEqual(self.stats.snapshot()["rejected"], NO_REJECTIONS)
+        self.assertEqual(listed(self.store), set())
+        self.assertEqual(self.post(raw=good)[0], 204)
+        self.assertEqual(listed(self.store), {"alice"})
 
     def test_a_body_that_is_not_json_is_400(self):
         """R9.10."""

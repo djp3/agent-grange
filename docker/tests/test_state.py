@@ -16,7 +16,7 @@ from unittest import mock
 
 from grange import keys
 from grange.clock import FakeClock
-from grange.model import GossipMessage, GrangeEntry, json_size
+from grange.model import INT_LIMIT, GossipMessage, GrangeEntry, json_size, parse_gossip
 from grange.state import GRANGE, KEY, LOCAL, STATEMENT, Refusal
 
 from helpers import GROUP, agent, board, listed, make_store, push, repair
@@ -384,6 +384,51 @@ class ExpiryAndForgetTest(StoreCase):
         tell(self.s, {"alice": (100, 1)})
         self.assertEqual(held(self.s, "alice"), (100, 1))
 
+    def test_leaving_entries_for_ids_never_listed_are_remembered_only_while_there_is_room(self):
+        """R6.6, R5.17: at most 1000 removed granges are remembered in a group. Beyond that a `leaving`
+        entry for an id that was never in the list is passed over, counted, and not pushed on, so ids a
+        device made up cannot fill a grange's memory."""
+        fresh = make_store("djp3", self.clock)
+        tell(fresh, {f"made-up-{i}": (1, 1, True) for i in range(1000)})
+        self.assertEqual(len(fresh.mesh_view(GROUP)["forgotten"]), 1000)
+        self.assertEqual((len(fresh.events), fresh.overflow()), (1000, 0))          # each pushed on once (R6.12)
+        tell(fresh, {f"more-{i}": (1, 1, True) for i in range(1000)})
+        tell(fresh, {f"and-more-{i}": (1, 1, True) for i in range(1000)})
+        self.assertEqual(len(fresh.mesh_view(GROUP)["forgotten"]), 1000)
+        self.assertEqual((len(fresh.events), fresh.overflow()), (1000, 2000))       # none pushed on, all counted
+        self.assertEqual(listed(fresh), set())
+        with self.subTest("one already remembered is not counted again"):
+            tell(fresh, {"made-up-7": (1, 2, True)})
+            self.assertEqual(fresh.overflow(), 2000)
+        with self.subTest("there is room again when the notes have been forgotten"):
+            self.clock.advance(FORGET_SECONDS + 1)
+            fresh.expire()
+            tell(fresh, {"carol": (5, 1, True)})
+            self.assertEqual([f["id"] for f in fresh.mesh_view(GROUP)["forgotten"]], ["carol"])
+
+    def test_a_grange_that_was_listed_is_always_remembered_even_when_the_notes_are_full(self):
+        """R6.6: one that was in the list is remembered when it leaves or expires, in place of the one
+        remembered longest, so a lagging copy still cannot bring it back."""
+        tell(self.s, {"bob": (300, 9)})
+        self.clock.advance(1)
+        tell(self.s, {"alice": (100, 6), "bob": (300, 10)})
+        tell(self.s, {f"made-up-{i}": (1, 1, True) for i in range(1000)})
+        self.assertEqual(len(self.s.mesh_view(GROUP)["forgotten"]), 1000)
+        with self.subTest("one that leaves"):
+            tell(self.s, {"alice": (100, 7, True)})
+            notes = {f["id"]: f["why"] for f in self.s.mesh_view(GROUP)["forgotten"]}
+            self.assertEqual((len(notes), notes.get("alice")), (1000, "left"))
+            tell(self.s, {"alice": (100, 6)})
+            self.assertEqual(listed(self.s), {"bob"})
+        with self.subTest("one that expires"):
+            self.clock.advance(EXPIRE_SECONDS + 1)
+            self.s.expire()
+            notes = {f["id"]: f["why"] for f in self.s.mesh_view(GROUP)["forgotten"]}
+            self.assertEqual((len(notes), notes.get("bob"), notes.get("alice")), (1000, "expired", "left"))
+            tell(self.s, {"bob": (300, 10)})
+            self.assertEqual(listed(self.s), set())
+        self.assertEqual(self.s.overflow(), 0)
+
     def test_each_grange_expires_by_its_own_seen_age(self):
         """R6.4."""
         self.clock.advance(30)
@@ -412,6 +457,48 @@ class CorrectionTest(StoreCase):
         self.assertEqual((self.s.corrections, self.s.duplicate_id), (1, False))
         self.assertEqual(kinds(self.s), [LOCAL])
         self.assertEqual(self.s.events[0].entry, GrangeEntry(seen + 1, 1, False))
+
+    def test_an_entry_with_the_greatest_incarnation_there_is_cannot_be_outranked_and_is_not_adopted(self):
+        """R4.8: one more than the greatest incarnation a message may carry is a number every grange
+        refuses, so adopting it would have every message this grange sends refused until it was started
+        again. It keeps its own, corrects nothing, pushes nothing, and says so in its log."""
+        greatest = INT_LIMIT - 1
+        for _ in range(4):
+            self.s.bump()
+        before = self.s.own_entry()
+        tell(self.s, {"djp3": (greatest, 1)})
+        self.assertEqual(self.s.own_entry(), before)
+        self.assertEqual((self.s.corrections, self.s.duplicate_id), (0, False))
+        self.assertEqual(kinds(self.s), [])
+        self.assertEqual(len([line for line in self.s.log if "cannot be outranked" in line]), 1)
+        with self.subTest("said at most once in FORGET_SECONDS, however often it comes"):
+            for _ in range(5):
+                self.clock.advance(1)
+                tell(self.s, {"djp3": (greatest, 1)})
+            self.assertEqual(len([line for line in self.s.log if "cannot be outranked" in line]), 1)
+            self.clock.advance(601)
+            tell(self.s, {"djp3": (greatest, 1)})
+            self.assertEqual(len([line for line in self.s.log if "cannot be outranked" in line]), 2)
+            self.assertEqual((self.s.own_entry().incarnation, self.s.corrections), (before.incarnation, 0))
+
+    def test_after_such_an_entry_another_grange_still_takes_what_this_one_sends(self):
+        """R4.8: its messages stay well formed. The message it sends next is parsed by the reader every
+        grange uses (R9.10) and taken; with the number adopted it would be refused with 400."""
+        tell(self.s, {"djp3": (INT_LIMIT - 1, 1)})
+        other = make_store("alice", self.clock)
+        for msg in self.s.push_messages(GROUP, {"djp3": self.s.own_entry()}, (), ()):
+            other.take_push(parse_gossip(msg.to_json()), source="djp3")
+        self.assertEqual(held(other, "djp3"), (self.own, 1))
+
+    def test_the_incarnation_just_below_the_greatest_is_still_outranked(self):
+        """R4.8: seen + 1 is adopted for as long as it is a number a message may carry."""
+        tell(self.s, {"djp3": (INT_LIMIT - 2, 1)})
+        self.assertEqual(self.s.own_entry(), GrangeEntry(INT_LIMIT - 1, 1, False))
+        self.assertEqual(self.s.corrections, 1)
+        other = make_store("alice", self.clock)
+        for msg in self.s.push_messages(GROUP, {"djp3": self.s.own_entry()}, (), ()):
+            other.take_push(parse_gossip(msg.to_json()), source="djp3")
+        self.assertEqual(held(other, "djp3"), (INT_LIMIT - 1, 1))
 
     def test_it_adopts_its_clock_reading_when_that_is_later(self):
         """R4.8: max(now_ms, seen + 1) when the clock has moved past the incarnation seen."""

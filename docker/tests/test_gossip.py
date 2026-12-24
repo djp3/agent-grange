@@ -1525,6 +1525,31 @@ class KnownGroupsTest(unittest.TestCase):
 
 
 @needs_openssl
+class IncarnationsKeptTest(unittest.TestCase):
+    """R5.39: the core keeps the latest incarnation it has seen of a grange, to notice that the grange has
+    started again. It keeps one only for a grange bound to an address or still in a list."""
+
+    def test_ids_neither_bound_nor_listed_are_let_go_at_a_discovery_refresh(self):
+        rig = Rig([ALICE])
+        alice = rig.peer("alice")
+        self.assertEqual(rig.push_from(alice, ALICE), [204])                     # bound to her address, and listed
+        told = {f"made-up-{i}": GrangeEntry(1, 1, True) for i in range(500)}     # ids nobody holds, said to leave
+        told["bob"] = GrangeEntry(100, 5, False)                                 # listed, and bound to no address
+        self.assertEqual(rig.push_from(alice, ALICE, granges=told), [204])
+        self.assertEqual(len(rig.core._incarnation), 502)
+        rig.core.refresh_discovery()
+        self.assertEqual(rig.core._incarnation, {"alice": alice.incarnation, "bob": 100})
+
+    def test_a_grange_that_expired_and_is_bound_to_no_address_is_let_go_too(self):
+        rig = Rig([ALICE])
+        alice = rig.peer("alice")
+        rig.push_from(alice, ALICE, granges={"alice": alice.own_entry(), "bob": GrangeEntry(100, 5, False)})
+        rig.clock.advance(61)
+        rig.store.expire()
+        rig.core.refresh_discovery()
+        self.assertEqual(rig.core._incarnation, {"alice": alice.incarnation})    # she is still bound
+
+
 class TwoGroupsTest(unittest.TestCase):
     """R5.39, R5.11, in a running mesh: Alice's grange carries default and
     staging, and Bob's carries default only."""
