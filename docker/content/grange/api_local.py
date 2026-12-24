@@ -149,7 +149,8 @@ class LocalApp:
         values = parse_qs(query, keep_blank_values=True).get("peer")
         peer = values[-1].strip() if values else ""
         if not peer or len(peer) > MAX_PEER_PARAM:
-            return 400, {"error": f"peer must be a grange id or a discovered address, at most {MAX_PEER_PARAM} characters"}
+            return 400, {"error": "peer must be a grange id or a discovered address, "
+                                  f"at most {MAX_PEER_PARAM} characters"}
         address = self.core.find_address(peer) if self.core is not None else None
         if address is None:
             return 404, {"error": f"no discovered address matches {peer!r}"}

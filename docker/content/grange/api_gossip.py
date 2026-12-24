@@ -162,7 +162,8 @@ class GossipApp:
                 reply, lag, kind, status = None, None, "push", 204
             else:
                 answer = self.store.answer_repair(msg, source=addr)
-                reply, lag, kind, status = answer.to_json(), len(answer.key_entries) + len(answer.statements), "repair", 200
+                lag = len(answer.key_entries) + len(answer.statements)
+                reply, kind, status = answer.to_json(), "repair", 200
         except Refusal as refusal:                        # R5.41: a signature that does not check
             return self._refuse(refusal.counter or "key", source_ip, refusal.status, refusal.message,
                                 refusal.counter, len(raw), group)
