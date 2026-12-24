@@ -211,13 +211,10 @@ class Core:
             return sorted(a for a in self.discovered if a not in live and a not in net.absent)
 
     def repair_peer(self, group: str) -> Optional[str]:
-        """Uniform from live non-neighbours, else from the whole live set (R6.10)."""
-        nbrs = set(self.neighbours(group))
+        """Uniform from the whole live set, neighbours included (R6.10). Heartbeats travel by
+        repair alone, so no live grange may be out of repair's reach."""
         live = self.live(group)
-        if not live:
-            return None
-        pool = [a for a in live if a not in nbrs] or live
-        return self.rng.choice(pool)
+        return self.rng.choice(live) if live else None
 
     def mesh_view(self, group: str) -> dict:
         """What /v1/mesh takes from the core for one group (R5.20 to R5.22):

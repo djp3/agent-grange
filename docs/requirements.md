@@ -1716,8 +1716,16 @@ grange.
   every grange uses this same order, which is what makes the successor edges
   form one ring. Python's built-in `hash()` is salted per process and must not
   be used. Neighbours are recomputed only when the live set changes. The repair
-  peer is drawn uniformly from the live addresses that are not neighbours, or
-  from the whole live set when every live address is a neighbour.
+  peer is drawn uniformly from the whole live set, neighbours included.
+  Heartbeats and refreshed statements travel by repair alone (R6.13), so
+  repairs must be able to reach every live grange. Under the first rule, which
+  kept repairs away from neighbours, a group with exactly `FANOUT` + 2 granges
+  live could fall into two sides that never exchanged a heartbeat, with every
+  grange up and reachable: each grange then has one live address that is not a
+  neighbour, every repair goes to it, and those pairs need not join up. With
+  seven granges that happened in 3,028 of 20,000 random arrangements of ids
+  and addresses; each side expired the other after `EXPIRE_SECONDS` and
+  nothing healed it (decision 83).
 - **R6.19** Address and id. An address is bound to a grange id by
   `sending_grange` in the most recent successful exchange with it, about any
   group, in either direction: a request this grange sent there, or an accepted
@@ -1778,9 +1786,10 @@ seconds, expiry at 60 seconds.
    over.
 
 4. **Who gets the repairs.** Every 3 seconds Don's grange picks one peer at
-   random from the seven live ones that are not his neighbours. His
-   pushes already reach the five neighbours, so repairs are how his
-   heartbeats, and anything a push missed, reach the rest of the team.
+   random from the twelve live ones, his five neighbours among them. Pushes
+   carry changes to the neighbours; repairs are how heartbeats, refreshed
+   statements, and anything a push missed reach everyone, a neighbour as much
+   as anyone else.
 
 5. **A laptop closes.** At 17:30 Frank shuts his lid. Don's next push to him
    waits one second for a connection, gives up, and marks the address failed;
@@ -2651,6 +2660,7 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 80 | a grange asked about a group it does not carry (Don, 2026-12-23) | answers 409 and names the groups it does carry; the sender does not ask that address about the group again until the grange is seen to have started again | 409 alone, with the address marked failed and tried again at every discovery refresh, so that two granges with different groups refuse each other every 30 seconds for good, and it shows in both counts and in the viewer as a fault |
 | 81 | two things known and left as they are (Don, 2026-12-23) | a grange that has just started takes an old statement that has not yet expired, for as long as the 72 hours of decision 71 allow; and every change of an agent's state is a new signed statement to every grange | a lower ceiling, or the serials kept across a restart, which grange has no disk for; the changes of a second or so bundled into one statement by whatever signs |
 | 82 | an entry made again for a key that has not changed (Don, 2026-12-23) | keeps its serial; a new serial is for a new key | the next serial every time, the first form of the tool, where a running lead agent's statements were refused until it signed with the new serial, since a statement names the serial of its key |
+| 83 | which peer a repair goes to (2026-12-23; found by a test while 1.2.0 was built, and awaiting Don's word) | any live peer, drawn uniformly, neighbours included | a live peer that is not a neighbour, the rule of releases 1.0.0 to 1.1.0: with exactly `FANOUT` + 2 granges live each grange has one such peer, and about one arrangement in seven left two sides that never exchanged a heartbeat and expired each other for good (R6.10) |
 
 ## 12. Open items
 
