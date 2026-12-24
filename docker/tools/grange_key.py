@@ -68,24 +68,28 @@ def say(text: str = "") -> None:
 def env_value(text: str) -> str:
     """What compose takes a `.env` value to be, since compose is what hands
     the grange its settings. A value in quotes ends at the closing quote, and
-    a `#` inside it is part of it. A bare value ends where a comment begins,
-    and a comment begins at a `#` that has a space before it."""
+    a `#` inside it is part of it; in double quotes `\\n`, `\\r` and `\\t` are
+    a newline, a return and a tab, and a backslash before anything else keeps
+    it. A bare value ends where a comment begins, and a comment begins at a
+    `#` that has a space before it: a tab before one does not begin a comment."""
     quoted = text.strip()
     if quoted[:1] == "'":
         end = quoted.find("'", 1)
         if end > 0:
             return quoted[1:end]
-    if quoted[:1] == '"':                               # in double quotes a backslash keeps the next character
+    if quoted[:1] == '"':                               # in double quotes a backslash escapes the next character
         out, i = [], 1
         while i < len(quoted) and quoted[i] != '"':
             if quoted[i] == "\\" and i + 1 < len(quoted):
                 i += 1
-            out.append(quoted[i])
+                out.append({"n": "\n", "r": "\r", "t": "\t"}.get(quoted[i], quoted[i]))
+            else:
+                out.append(quoted[i])
             i += 1
         if i < len(quoted):
             return "".join(out)
-    comment = re.search(r"\s#", text)                   # in the text as written: `KEY=  # note` is empty
-    return (text[:comment.start()] if comment else text).strip()
+    comment = text.find(" #")                           # in the text as written: `KEY=  # note` is empty
+    return (text[:comment] if comment >= 0 else text).strip(" ")
 
 
 def read_env(path: Path) -> dict:
