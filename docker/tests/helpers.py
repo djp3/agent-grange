@@ -10,8 +10,14 @@ GROUP = "default"
 
 
 class Logs(list):
+    """A log that keeps its lines. True even while empty, since the code takes
+    `log or a do-nothing` and would otherwise drop every line."""
+
     def __call__(self, msg: str) -> None:
         self.append(msg)
+
+    def __bool__(self) -> bool:
+        return True
 
 
 def make_store(gid: str, clock: FakeClock | None = None, superuser_key: str = "", groups=None, **cfg) -> Store:

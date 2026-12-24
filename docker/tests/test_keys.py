@@ -1,227 +1,469 @@
-"""Keys, key entries, and the check of a signature (4.4, R5.34, R8.2)."""
+"""Keys and signatures (4.4, 4.5, R5.34, R8.2): how a key, a signature, and the
+hash of a key are written; the text a signature covers, for a key entry
+(R4.10) and for a statement (R4.15); the check of an ML-DSA-44 signature; and
+the example of the requirements, `statement_example.json`, checked exactly as
+it is written (R4.12, R4.17)."""
+import base64
 import copy
-import dataclasses
+import datetime
+import hashlib
 import json
-import os
-import subprocess
-import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
-import grange
 from grange import keys, known
-from grange.config import EX_CONFIG, Config, ConfigError, check_signatures
-from grange.model import ValidationError, encode_json, parse_gossip, parse_key_entry, parse_record
+from grange.model import parse_key_entry, parse_statement
 
 from keysupport import EXAMPLE, Signer, needs_openssl
-from test_model import message_json, record_json
 
-CHECK = Path(grange.__file__).resolve().parent.parent / "check_config.py"
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
-ENTRY = EXAMPLE["entry"]
-SUPERUSER = EXAMPLE["superuser_public_key"]
-replace = dataclasses.replace
+SUPERUSER = EXAMPLE["group_superuser_public_key"]
+SUPERUSER_HASH = EXAMPLE["group_superuser_public_key_hash"]
+ENTRY = EXAMPLE["key_entry"]
+STATEMENT = EXAMPLE["statement"]
+TEN_AGENTS = EXAMPLE["statement_with_ten_agents"]
+NO_AGENTS = EXAMPLE["statement_with_no_agents"]
+ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+# R4.15 prints the signed text of the statement of 4.5. This is it, copied from there.
+STATEMENT_TEXT = ("agent-grange statement v1\n"
+                  "default\n"
+                  "alice-web\n"
+                  "1\n"
+                  "12\n"
+                  "1798034700000\n"
+                  "YWxpY2U= YWNtZS13ZWItcHItOTggZml4IHRlc3Rz YnVzeQ==\n"
+                  "YWxpY2U= YWNtZS13ZWItcHItMTAyIHJldmlldw== d2FpdGluZw==\n")
 
 
-def changed(path, value):
-    """The example entry with one field replaced."""
-    entry = copy.deepcopy(ENTRY)
-    target = entry
-    for name in path[:-1]:
-        target = target[name]
-    target[path[-1]] = value
-    return entry
+def compact(obj) -> bytes:
+    """Compact JSON, which is what the sizes in 4.4 and 4.5 are of."""
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def entry_text(entry: dict) -> bytes:
+    """The signed text of a key entry given as JSON, built from its fields (R4.10)."""
+    s = entry["signed"]
+    return keys.signed_text(s["format_version"], s["group"], s["lead_agent"], s["key_serial"], s["public_key"])
+
+
+def statement_text(statement: dict) -> bytes:
+    """The signed text of a statement given as JSON, built from its fields (R4.15)."""
+    s = statement["signed"]
+    agents = [(a["github_account"], a["agent_name"], a["state"]) for a in s["agents"]]
+    return keys.statement_text(s["format_version"], s["group"], s["lead_agent"], s["key_serial"],
+                               s["statement_serial"], s["expires_at"], agents)
+
+
+def changed(original: dict, **fields) -> dict:
+    """An entry or a statement with fields of its `signed` part replaced."""
+    out = copy.deepcopy(original)
+    out["signed"].update(fields)
+    return out
+
+
+def with_agent(statement: dict, index: int, **fields) -> dict:
+    out = copy.deepcopy(statement)
+    out["signed"]["agents"][index].update(fields)
+    return out
+
+
+def other_character(text: str, at: int) -> str:
+    """`text` with the one character at `at` replaced by another of the base64 alphabet."""
+    return text[:at] + ALPHABET[(ALPHABET.index(text[at]) + 1) % 64] + text[at + 1:]
 
 
 class FormatTest(unittest.TestCase):
+    """How a key, a signature, and the hash of a key are written (R4.11, R4.16, R5.34)."""
+
     def test_the_lengths_the_requirements_give(self):
-        """R4.11 and section 7: every number in them, from the example itself."""
-        key, sig = ENTRY["signed"]["public_key"], ENTRY["sig"]
-        self.assertEqual((len(keys.key_bytes(key)), len(keys.sig_bytes(sig))), (1312, 2420))
-        self.assertEqual((len(key) - len("ml-dsa-44:"), len(sig), len(SUPERUSER)), (1752, 3228, 1762))
-        self.assertEqual(len(encode_json(ENTRY)), 5095)
-        self.assertEqual(len(parse_key_entry(ENTRY).signed_text()), 1798)
+        """R4.11, R4.16, and section 7: 1312 bytes in 1752 characters after the
+        prefix, 1762 in all, and 2420 bytes in 3228 characters."""
+        self.assertEqual((keys.KEY_BYTES, keys.SIG_BYTES, keys.KEY_PREFIX), (1312, 2420, "ml-dsa-44:"))
+        for key in (SUPERUSER, ENTRY["signed"]["public_key"]):
+            self.assertEqual((len(key), len(key) - len("ml-dsa-44:"), len(keys.key_bytes(key))), (1762, 1752, 1312))
+        for sig in (ENTRY["sig"], STATEMENT["sig"], TEN_AGENTS["sig"], NO_AGENTS["sig"]):
+            self.assertEqual((len(sig), len(keys.sig_bytes(sig))), (3228, 2420))
 
-    def test_the_names_of_the_signed_fields(self):
-        """4.4: these five, in this order as grange writes them, and `sig` beside them."""
-        self.assertEqual(list(parse_key_entry(ENTRY).to_json()["signed"]),
-                         ["format_version", "group", "grange", "key_serial", "public_key"])
-        self.assertEqual(list(parse_key_entry(ENTRY).to_json()), ["signed", "sig"])
-
-    def test_the_signed_text_is_five_lines_built_from_the_fields(self):
-        """R4.10."""
-        text = parse_key_entry(ENTRY).signed_text().decode()
-        self.assertEqual(text, "agent-grange key v1\ndefault\ndjp3\n1\n" + ENTRY["signed"]["public_key"] + "\n")
-        shuffled = {"sig": ENTRY["sig"], "signed": dict(reversed(list(ENTRY["signed"].items())))}
-        self.assertEqual(parse_key_entry(json.loads(json.dumps(shuffled, indent=4))), parse_key_entry(ENTRY))
-
-    def test_the_serial_is_written_in_decimal_digits(self):
-        """R4.10: no sign, no leading zero, whatever its size."""
-        for serial in (1, 2, 10, 20261222, 9007199254740991):
-            lines = keys.signed_text(1, "default", "djp3", serial, "k").decode().split("\n")
-            self.assertEqual(lines, ["agent-grange key v1", "default", "djp3", str(serial), "k", ""])
-
-    def test_no_other_fields_give_the_same_text(self):
-        """R4.10: a group may hold a line feed, and the three lines after it may not."""
-        texts = {keys.signed_text(1, group, grange, serial, "k")
-                 for group in ("a", "a\nb", "a\nb\n1", "") for grange in ("b", "1") for serial in (1, 11)}
-        self.assertEqual(len(texts), 16)
+    def test_a_key_is_the_prefix_and_standard_base64_of_its_bytes(self):
+        key = ENTRY["signed"]["public_key"]
+        raw = keys.key_bytes(key)
+        self.assertEqual(key, "ml-dsa-44:" + base64.b64encode(raw).decode("ascii"))
+        self.assertEqual(ENTRY["sig"], base64.b64encode(keys.sig_bytes(ENTRY["sig"])).decode("ascii"))
 
     def test_a_key_or_a_signature_has_one_spelling(self):
+        """R4.11: the standard alphabet with padding, in the one spelling that
+        decoding and encoding again gives back."""
         key, sig = ENTRY["signed"]["public_key"], ENTRY["sig"]
         self.assertTrue(key.endswith("==") and sig.endswith("="))
-        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        loose = key[:-3] + alphabet[alphabet.index(key[-3]) + 1] + "=="     # the same bytes, spelled otherwise
-        for bad in (loose, key[:-1], key + "=", key.replace("ml-dsa-44:", "ed25519:"), key.upper(),
-                    key[len("ml-dsa-44:"):], "ml-dsa-44:", "", None, 7, key.encode(), key[:-2] + "\n\n"):
+        loose_key = other_character(key, len(key) - 3)           # the same bytes, spelled otherwise
+        loose_sig = other_character(sig, len(sig) - 2)
+        self.assertEqual(base64.b64decode(loose_key[10:]), base64.b64decode(key[10:]))
+        self.assertEqual(base64.b64decode(loose_sig), base64.b64decode(sig))
+        url_safe = "ml-dsa-44:" + key[10:].replace("+", "-").replace("/", "_")
+        self.assertNotEqual(url_safe, key)
+        for bad in (loose_key, url_safe, key[:-1], key[:-2], key + "=", key + "AAAA", key[:-4],
+                    key.replace("ml-dsa-44:", "ed25519:"), key.replace("ml-dsa-44:", "ML-DSA-44:"), key.upper(),
+                    key[len("ml-dsa-44:"):], "ml-dsa-44:", " " + key, key + "\n", key[:-2] + "\n\n",
+                    key[:50] + "\n" + key[50:], key[:50] + " " + key[51:], "", None, 7, key.encode(), [key]):
             self.assertIsNone(keys.key_bytes(bad), repr(bad)[:40])
-        for bad in (sig[:-1], sig + "A", sig[:-4], "", None, [sig], "é" * 3228):
+        for bad in (loose_sig, sig[:-1], sig + "A", sig + "AAAA", sig[:-4], sig[:-1] + "\n", " " + sig[1:],
+                    sig.replace("+", "-"), "", None, 7, [sig], sig.encode(), "é" * 3228, key):
             self.assertIsNone(keys.sig_bytes(bad), repr(bad)[:40])
 
     def test_the_hash_of_a_key(self):
-        """R5.34: sha256: and 64 hexadecimal digits, of the key's bytes."""
-        self.assertEqual(keys.key_hash(SUPERUSER), EXAMPLE["superuser_public_key_hash"])
-        self.assertTrue(keys.is_key_hash(EXAMPLE["superuser_public_key_hash"]))
-        for bad in ("sha256:" + "a" * 63, "sha256:" + "A" * 64, "sha256:" + "a" * 64 + "\n", "a" * 64, None, 5):
-            self.assertFalse(keys.is_key_hash(bad), bad)
+        """R5.34: `sha256:` and the SHA-256 of the key's 1312 bytes in 64
+        hexadecimal digits. The example is the one the requirements give."""
+        self.assertEqual(SUPERUSER_HASH, "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478")
+        self.assertEqual(keys.key_hash(SUPERUSER), SUPERUSER_HASH)
+        raw = base64.b64decode(SUPERUSER[len("ml-dsa-44:"):])
+        self.assertEqual(keys.key_hash(SUPERUSER), "sha256:" + hashlib.sha256(raw).hexdigest())
+        self.assertNotEqual(keys.key_hash(ENTRY["signed"]["public_key"]), SUPERUSER_HASH)
 
-    def test_the_known_signature_in_the_image_is_the_example(self):
-        self.assertEqual((known.SUPERUSER_PUBLIC_KEY, known.PUBLIC_KEY, known.SIG, known.GROUP, known.GRANGE,
-                          known.KEY_SERIAL),
-                         (SUPERUSER, ENTRY["signed"]["public_key"], ENTRY["sig"], "default", "djp3", 1))
+    def test_what_is_written_as_a_hash(self):
+        self.assertTrue(keys.is_key_hash(SUPERUSER_HASH))
+        self.assertTrue(keys.is_key_hash("sha256:" + "0" * 64))
+        for bad in ("sha256:" + "a" * 63, "sha256:" + "a" * 65, "sha256:" + "A" * 64, "sha256:" + "g" * 64,
+                    "sha256:" + "a" * 64 + "\n", " sha256:" + "a" * 64, "a" * 64, "sha512:" + "a" * 64,
+                    "SHA256:" + "a" * 64, "", None, 5, [SUPERUSER_HASH]):
+            self.assertFalse(keys.is_key_hash(bad), repr(bad))
+
+    def test_a_serial_is_an_integer_every_json_reader_keeps_exact(self):
+        """R4.11: 1 to 9007199254740991."""
+        self.assertEqual(keys.SERIAL_LIMIT - 1, 9007199254740991)
+        self.assertEqual(keys.FORMAT_VERSION, 1)
+
+
+class KeyEntryTextTest(unittest.TestCase):
+    """R4.10: five lines of UTF-8, each ended by a line feed."""
+
+    def test_five_lines_in_their_order(self):
+        text = keys.signed_text(1, "default", "alice-web", 1, "ml-dsa-44:AAAA")
+        self.assertEqual(text, b"agent-grange key v1\ndefault\nalice-web\n1\nml-dsa-44:AAAA\n")
+        self.assertEqual(text.count(b"\n"), 5)
+
+    def test_the_serial_is_written_in_decimal_digits(self):
+        """No sign and no leading zero, whatever its size."""
+        for serial in (1, 2, 10, 20261223, 9007199254740991):
+            lines = keys.signed_text(1, "default", "djp3", serial, "k").decode().split("\n")
+            self.assertEqual(lines, ["agent-grange key v1", "default", "djp3", str(serial), "k", ""])
+            self.assertRegex(lines[3], r"^[1-9][0-9]*$")
+
+    def test_the_key_is_written_exactly_as_the_entry_writes_it(self):
+        key = ENTRY["signed"]["public_key"]
+        self.assertTrue(keys.signed_text(1, "default", "alice-web", 1, key).endswith(b"\n" + key.encode() + b"\n"))
+
+    def test_each_field_changes_the_text(self):
+        """The group and the id are in the text so that an entry cannot be
+        moved, and the serial so that an older one cannot be given a higher."""
+        base = keys.signed_text(1, "default", "alice-web", 1, "k")
+        for other in (keys.signed_text(1, "staging", "alice-web", 1, "k"),
+                      keys.signed_text(1, "default", "bob-docs", 1, "k"),
+                      keys.signed_text(1, "default", "alice-web", 2, "k"),
+                      keys.signed_text(1, "default", "alice-web", 11, "k"),
+                      keys.signed_text(1, "default", "alice-web", 1, "j")):
+            self.assertNotEqual(other, base)
+
+    def test_no_two_sets_of_ids_and_serials_give_one_text(self):
+        """An id holds no line feed (section 7), so the lines cannot run together."""
+        texts = {keys.signed_text(1, group, lead, serial, "k")
+                 for group in ("a", "a-1", "1", "default") for lead in ("b", "1", "a") for serial in (1, 11)}
+        self.assertEqual(len(texts), 24)
+
+    def test_the_text_is_the_one_release_1_1_0_signed(self):
+        """R4.10: an entry signed then is, as it stands, the entry of the lead
+        agent of that name. The one in the image was signed for release 1.1.0."""
+        text = keys.signed_text(1, known.GROUP, known.GRANGE, known.KEY_SERIAL, known.PUBLIC_KEY)
+        self.assertEqual(text, f"agent-grange key v1\ndefault\ndjp3\n1\n{known.PUBLIC_KEY}\n".encode())
+
+    @needs_openssl
+    def test_an_entry_signed_for_release_1_1_0_verifies_as_a_lead_agents(self):
+        entry = parse_key_entry({"signed": {"format_version": 1, "group": known.GROUP, "lead_agent": known.GRANGE,
+                                            "key_serial": known.KEY_SERIAL, "public_key": known.PUBLIC_KEY},
+                                 "sig": known.SIG})
+        self.assertTrue(entry.verified_by(known.SUPERUSER_PUBLIC_KEY))
+        self.assertEqual(entry.lead_agent, "djp3")
+
+
+class StatementTextTest(unittest.TestCase):
+    """R4.15: six lines, then one for each agent, each ended by a line feed."""
+
+    def test_the_first_six_lines(self):
+        text = keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [])
+        self.assertEqual(text, b"agent-grange statement v1\ndefault\nalice-web\n1\n12\n1798034700000\n")
+
+    def test_one_line_for_each_agent_in_the_order_of_the_list(self):
+        one, two = ("alice", "acme-web-pr-98 fix tests", "busy"), ("alice", "acme-web-pr-102 review", "waiting")
+        lines = keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [one, two]).decode().split("\n")
+        self.assertEqual(lines[6:], ["YWxpY2U= YWNtZS13ZWItcHItOTggZml4IHRlc3Rz YnVzeQ==",
+                                     "YWxpY2U= YWNtZS13ZWItcHItMTAyIHJldmlldw== d2FpdGluZw==", ""])
+        swapped = keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [two, one]).decode().split("\n")
+        self.assertEqual(swapped[6:8], [lines[7], lines[6]])
+
+    def test_the_three_fields_are_in_base64_with_one_space_between_them(self):
+        """Base64 as R4.11 writes it: the standard alphabet, with padding."""
+        agent = (">>>", "acme-web-pr-98 \u00e9t\u00e9 \U0001F600", "???")
+        line = keys.statement_text(1, "g", "l", 1, 1, 1, [agent]).decode().split("\n")[6]
+        parts = line.split(" ")
+        self.assertEqual(len(parts), 3)
+        self.assertEqual(tuple(base64.b64decode(p, validate=True).decode("utf-8") for p in parts), agent)
+        self.assertEqual(parts, [base64.b64encode(field.encode("utf-8")).decode("ascii") for field in agent])
+        self.assertEqual((parts[0], parts[2]), ("Pj4+", "Pz8/"))          # the standard alphabet, not the URL one
+        padded = keys.statement_text(1, "g", "l", 1, 1, 1, [("a", "ab", "abc")]).decode().split("\n")[6]
+        self.assertEqual(padded, "YQ== YWI= YWJj")
+
+    def test_the_numbers_are_written_in_decimal_digits(self):
+        for n in (1, 10, 1798034700000, 9007199254740991):
+            lines = keys.statement_text(1, "g", "l", n, n, n, []).decode().split("\n")
+            self.assertEqual(lines[3:], [str(n), str(n), str(n), ""])
+
+    def test_one_agent_cannot_pass_for_two(self):
+        """The three may hold any character, a line feed included."""
+        two = keys.statement_text(1, "g", "l", 1, 1, 1, [("alice", "a", "busy"), ("alice", "b", "idle")])
+        for name in ("a busy\nalice b", "a\nb", "YQ== YnVzeQ==\nYWxpY2U= Yg=="):
+            one = keys.statement_text(1, "g", "l", 1, 1, 1, [("alice", name, "idle")])
+            self.assertEqual(one.count(b"\n"), 7, name)
+            self.assertEqual(two.count(b"\n"), 8)
+            self.assertNotEqual(one, two)
+
+    def test_no_two_lists_give_one_text(self):
+        lists = ([], [("", "", "")], [("", "", ""), ("", "", "")], [("a", "", "")], [("", "a", "")], [("", "", "a")],
+                 [("a", "b", "c")], [("a b", "c", "")], [("a", "b c", "")], [("ab", "c", "")], [("a", "bc", "")],
+                 [("a", "b", "c"), ("a", "b", "c")], [("a", "b", "c"), ("c", "b", "a")],
+                 [("c", "b", "a"), ("a", "b", "c")], [("a", "b", "c\n")], [("a", "b", "C")], [("a", "b", "c ")])
+        texts = {keys.statement_text(1, "g", "l", 1, 1, 1, agents) for agents in lists}
+        self.assertEqual(len(texts), len(lists))
+
+    def test_each_field_changes_the_text(self):
+        base = keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [("alice", "a", "busy")])
+        for other in (keys.statement_text(1, "staging", "alice-web", 1, 12, 1798034700000, [("alice", "a", "busy")]),
+                      keys.statement_text(1, "default", "bob-docs", 1, 12, 1798034700000, [("alice", "a", "busy")]),
+                      keys.statement_text(1, "default", "alice-web", 2, 12, 1798034700000, [("alice", "a", "busy")]),
+                      keys.statement_text(1, "default", "alice-web", 1, 13, 1798034700000, [("alice", "a", "busy")]),
+                      keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700001, [("alice", "a", "busy")]),
+                      keys.statement_text(1, "default", "alice-web", 12, 1, 1798034700000, [("alice", "a", "busy")]),
+                      keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [("bob", "a", "busy")]),
+                      keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [("alice", "b", "busy")]),
+                      keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [("alice", "a", "idle")]),
+                      keys.statement_text(1, "default", "alice-web", 1, 12, 1798034700000, [])):
+            self.assertNotEqual(other, base)
+
+    def test_a_statement_and_a_key_entry_never_share_a_text(self):
+        """Their first lines differ, so a signature over one is none over the other."""
+        self.assertNotEqual(keys.statement_text(1, "g", "l", 1, 1, 1, []).split(b"\n")[0],
+                            keys.signed_text(1, "g", "l", 1, "k").split(b"\n")[0])
+
+
+class TheExampleTest(unittest.TestCase):
+    """`statement_example.json`: the key entry of 4.4 and the statement of 4.5,
+    whole, exactly as written."""
+
+    def test_the_fields_are_the_ones_the_requirements_show(self):
+        self.assertEqual({k: v for k, v in ENTRY["signed"].items() if k != "public_key"},
+                         {"format_version": 1, "group": "default", "lead_agent": "alice-web", "key_serial": 1})
+        self.assertEqual(list(ENTRY["signed"]), ["format_version", "group", "lead_agent", "key_serial", "public_key"])
+        self.assertEqual(list(ENTRY), ["signed", "sig"])
+        self.assertEqual(STATEMENT["signed"], {
+            "format_version": 1, "group": "default", "lead_agent": "alice-web", "key_serial": 1,
+            "statement_serial": 12, "expires_at": 1798034700000,
+            "agents": [{"github_account": "alice", "agent_name": "acme-web-pr-98 fix tests", "state": "busy"},
+                       {"github_account": "alice", "agent_name": "acme-web-pr-102 review", "state": "waiting"}]})
+        self.assertEqual(list(STATEMENT["signed"]), ["format_version", "group", "lead_agent", "key_serial",
+                                                     "statement_serial", "expires_at", "agents"])
+        self.assertEqual(list(STATEMENT), ["signed", "sig"])
+
+    def test_the_time_the_statement_expires_at(self):
+        """4.5: 1798034700000 is 14:05:00 UTC on 2026-12-23."""
+        when = datetime.datetime.fromtimestamp(STATEMENT["signed"]["expires_at"] / 1000, tz=datetime.timezone.utc)
+        self.assertEqual(when, datetime.datetime(2026, 12, 23, 14, 5, 0, tzinfo=datetime.timezone.utc))
+
+    def test_the_sizes_4_4_gives_for_the_entry(self):
+        """As compact JSON it is 5104 bytes, and its signed text 1803."""
+        self.assertEqual(len(compact(ENTRY)), 5104)
+        self.assertEqual(len(entry_text(ENTRY)), 1803)
+
+    def test_the_sizes_4_5_gives_for_the_statement(self):
+        """As compact JSON 3551 bytes, of which the signature is 3228; with ten
+        agents 4214, and with none 3387; its signed text is 169 bytes."""
+        self.assertEqual((len(compact(STATEMENT)), len(STATEMENT["sig"])), (3551, 3228))
+        self.assertEqual((len(TEN_AGENTS["signed"]["agents"]), len(compact(TEN_AGENTS))), (10, 4214))
+        self.assertEqual((NO_AGENTS["signed"]["agents"], len(compact(NO_AGENTS))), ([], 3387))
+        self.assertEqual(len(statement_text(STATEMENT)), 169)
+
+    def test_the_entrys_signed_text_is_what_the_code_builds_from_the_fields(self):
+        """R4.10."""
+        want = "agent-grange key v1\ndefault\nalice-web\n1\n" + ENTRY["signed"]["public_key"] + "\n"
+        self.assertEqual(EXAMPLE["key_entry_signed_text"], want)
+        self.assertEqual(entry_text(ENTRY), want.encode("utf-8"))
+        self.assertEqual(parse_key_entry(ENTRY).signed_text(), want.encode("utf-8"))
+
+    def test_the_statements_signed_text_is_what_the_code_builds_from_the_fields(self):
+        """R4.15, with the text as the requirements print it."""
+        self.assertEqual(EXAMPLE["statement_signed_text"], STATEMENT_TEXT)
+        self.assertEqual(statement_text(STATEMENT), STATEMENT_TEXT.encode("utf-8"))
+        self.assertEqual(parse_statement(STATEMENT).signed_text(), STATEMENT_TEXT.encode("utf-8"))
+
+    def test_the_text_is_built_from_the_fields_and_not_from_the_json_as_it_arrived(self):
+        """R4.10, R4.15: the order of the fields and the spacing do not matter."""
+        for original, parse in ((ENTRY, parse_key_entry), (STATEMENT, parse_statement)):
+            shuffled = {"sig": original["sig"], "signed": dict(reversed(list(original["signed"].items())))}
+            again = parse(json.loads(json.dumps(shuffled, indent=4)))
+            self.assertEqual(again, parse(original))
+            self.assertEqual(again.signed_text(), parse(original).signed_text())
+
+    def test_the_super_users_key_hash(self):
+        self.assertEqual(keys.key_hash(SUPERUSER), SUPERUSER_HASH)
 
     @unittest.skipUnless(REQUIREMENTS.is_file(), "the requirements are not in the image")
     def test_the_requirements_show_this_example(self):
-        text = REQUIREMENTS.read_text()
-        for shown in (ENTRY["signed"]["public_key"][:34] + "…", ENTRY["sig"][:24] + "…", SUPERUSER[:34] + "…",
-                      EXAMPLE["superuser_public_key_hash"]):
+        text = REQUIREMENTS.read_text(encoding="utf-8")
+        for shown in (ENTRY["signed"]["public_key"][:34] + "…", ENTRY["sig"][:24] + "…",
+                      STATEMENT["sig"][:24] + "…", SUPERUSER_HASH):
             self.assertIn(shown, text)
+        indented = "".join("  " + line + "\n" for line in STATEMENT_TEXT.splitlines())
+        self.assertIn(indented, text)
 
+    @needs_openssl
+    def test_both_signatures_verify(self):
+        """R4.12: the entry against the super user key in the file. R4.17: the
+        statement against the entry's key."""
+        superuser, lead = keys.key_bytes(SUPERUSER), keys.key_bytes(ENTRY["signed"]["public_key"])
+        self.assertTrue(keys.verify(superuser, keys.sig_bytes(ENTRY["sig"]), entry_text(ENTRY)))
+        self.assertTrue(keys.verify(lead, keys.sig_bytes(STATEMENT["sig"]), statement_text(STATEMENT)))
+        entry = parse_key_entry(ENTRY)
+        self.assertTrue(entry.verified_by(SUPERUSER))
+        self.assertTrue(parse_statement(STATEMENT).verified_by(entry))
 
-class WellFormedTest(unittest.TestCase):
-    def test_each_way_of_not_being_an_entry_is_400(self):
-        """R4.11. A refusal repeats neither long string."""
-        key, sig = ENTRY["signed"]["public_key"], ENTRY["sig"]
-        without = {name: {k: v for k, v in ENTRY["signed"].items() if k != name} for name in ENTRY["signed"]}
-        self.assertEqual(len(without), 5)
-        cases = [None, [], "x", {}, {"sig": sig}, {"signed": ENTRY["signed"]}, changed(["signed"], [])]
-        cases += [{"signed": part, "sig": sig} for part in without.values()]
-        cases += [changed(["signed", "format_version"], v) for v in (0, 2, "1", True, 1.0, None)]
-        cases += [changed(["signed", "group"], g) for g in (None, 7, "g\udc80", "x" * 257)]
-        cases += [changed(["signed", "grange"], g) for g in ("Djp3", "", "djp3\n", None, "d" * 57)]
-        cases += [changed(["signed", "key_serial"], n) for n in (0, -1, "1", True, 1.0, 1.5, None, [1],
-                                                                  9007199254740992, 1 << 63, 10 ** 30)]
-        cases += [changed(["signed", "public_key"], k) for k in (key[:-1], key + "A",
-                                                                  key.replace("ml-dsa-44", "ed25519"),
-                                                                  None, 5, "x" * 1762)]
-        # the names this form had before it was released are not this form
-        cases += [{"signed": {"v": 1, "group": "default", "grange": "djp3", "serial": 1, "key": key}, "sig": sig}]
-        cases += [changed(["sig"], s) for s in (sig[:-1], sig + "=", "", None, key)]
-        for case in cases:
-            with self.assertRaises(ValidationError) as cm:
-                parse_key_entry(case)
-            self.assertEqual(cm.exception.status, 400, str(case)[:60])
-            self.assertLess(len(cm.exception.message), 200)
+    @needs_openssl
+    def test_the_statements_with_ten_agents_and_with_none_verify_too(self):
+        entry = parse_key_entry(ENTRY)
+        for statement in (TEN_AGENTS, NO_AGENTS):
+            self.assertTrue(parse_statement(statement).verified_by(entry))
+            self.assertTrue(keys.verify(keys.key_bytes(entry.public_key), keys.sig_bytes(statement["sig"]),
+                                        statement_text(statement)))
 
-    def test_any_other_field_is_dropped(self):
-        entry = changed(["signed", "issued"], "2026-12-17")
-        entry["signed"]["serial"] = 99
-        entry["note"] = "x"
-        self.assertEqual(parse_key_entry(entry).to_json(), ENTRY)
+    @needs_openssl
+    def test_each_change_to_the_entry_that_r4_12_names_fails(self):
+        """Change `alice-web` to `bob-docs`, its serial to 2, or one character of its key."""
+        key = ENTRY["signed"]["public_key"]
+        one_character = other_character(key, 400)
+        self.assertEqual(sum(a != b for a, b in zip(key, one_character)), 1)
+        self.assertIsNotNone(keys.key_bytes(one_character))                # still written as a key
+        superuser, sig = keys.key_bytes(SUPERUSER), keys.sig_bytes(ENTRY["sig"])
+        for other in (changed(ENTRY, lead_agent="bob-docs"), changed(ENTRY, key_serial=2),
+                      changed(ENTRY, public_key=one_character),
+                      changed(ENTRY, group="staging"), changed(ENTRY, key_serial=11)):
+            self.assertFalse(keys.verify(superuser, sig, entry_text(other)), other["signed"])
+            self.assertFalse(parse_key_entry(other).verified_by(SUPERUSER), other["signed"])
+        self.assertTrue(keys.verify(superuser, sig, entry_text(ENTRY)))
 
-    def test_the_serials_an_entry_may_have(self):
-        """R4.11: 1 to 9007199254740991."""
-        for serial in (1, 2, 20261222, 9007199254740991):
-            self.assertEqual(parse_key_entry(changed(["signed", "key_serial"], serial)).key_serial, serial)
+    @needs_openssl
+    def test_each_change_to_the_statement_that_r4_17_names_fails(self):
+        """Change `busy` to `idle`, `alice` to `bob`, `alice-web` to `bob-docs`,
+        `default` to `staging`, or 12 to 13, or leave out the second agent."""
+        first_only = copy.deepcopy(STATEMENT)
+        del first_only["signed"]["agents"][1]
+        both_bob = with_agent(with_agent(STATEMENT, 0, github_account="bob"), 1, github_account="bob")
+        changes = (with_agent(STATEMENT, 0, state="idle"), with_agent(STATEMENT, 0, github_account="bob"),
+                   with_agent(STATEMENT, 1, github_account="bob"), both_bob,
+                   changed(STATEMENT, lead_agent="bob-docs"), changed(STATEMENT, group="staging"),
+                   changed(STATEMENT, statement_serial=13), first_only)
+        self.assertEqual(len({statement_text(c) for c in changes}), len(changes))
+        lead, sig = keys.key_bytes(ENTRY["signed"]["public_key"]), keys.sig_bytes(STATEMENT["sig"])
+        entry = parse_key_entry(ENTRY)
+        for other in changes:
+            self.assertFalse(keys.verify(lead, sig, statement_text(other)), other["signed"])
+            self.assertFalse(parse_statement(other).verified_by(entry), other["signed"])
+        self.assertTrue(keys.verify(lead, sig, statement_text(STATEMENT)))
 
-    def test_an_entry_in_a_record_is_for_that_record(self):
-        """R4.13."""
-        rec = parse_record(record_json(grange="djp3", key=ENTRY))
-        self.assertEqual(rec.key, parse_key_entry(ENTRY))
-        self.assertEqual(parse_record(rec.to_json()), rec)
-        self.assertIsNone(parse_record(record_json(key=None)).key)
-        for record in (record_json(grange="alice", key=ENTRY), record_json(grange="djp3", group="other", key=ENTRY),
-                       record_json(grange="djp3", key={}), {k: v for k, v in record_json().items() if k != "key"}):
-            with self.assertRaises(ValidationError) as cm:
-                parse_record(record)
-            self.assertEqual(cm.exception.status, 400)
+    @needs_openssl
+    def test_other_changes_to_the_statement_fail_as_well(self):
+        """Everything in `signed` is under the signature (4.5)."""
+        swapped = copy.deepcopy(STATEMENT)
+        swapped["signed"]["agents"].reverse()
+        twice = copy.deepcopy(STATEMENT)
+        twice["signed"]["agents"].append(twice["signed"]["agents"][0])
+        lead, sig = keys.key_bytes(ENTRY["signed"]["public_key"]), keys.sig_bytes(STATEMENT["sig"])
+        for other in (changed(STATEMENT, expires_at=1798034700001), changed(STATEMENT, expires_at=1798121100000),
+                      changed(STATEMENT, key_serial=2), with_agent(STATEMENT, 1, agent_name="acme-web-pr-103 review"),
+                      with_agent(STATEMENT, 0, state="busy "), swapped, twice):
+            self.assertFalse(keys.verify(lead, sig, statement_text(other)), other["signed"])
 
-    def test_the_hash_in_a_message(self):
-        """R5.34: null or a hash, and it must be there."""
-        same = EXAMPLE["superuser_public_key_hash"]
-        self.assertIsNone(parse_gossip(message_json("djp3", records=[])).superuser_hash)
-        with_one = parse_gossip({**message_json("djp3", records=[]), "superuser_public_key_hash": same})
-        self.assertEqual(with_one.to_json()["superuser_public_key_hash"], same)
-        missing = {k: v for k, v in message_json("djp3", records=[]).items() if k != "superuser_public_key_hash"}
-        for body in (missing, {**missing, "superuser_public_key_hash": same.upper()},
-                     {**missing, "superuser_public_key_hash": ""}, {**missing, "superuser_public_key_hash": 0}):
-            with self.assertRaises(ValidationError) as cm:
-                parse_gossip(body)
-            self.assertEqual(cm.exception.status, 400)
+    @needs_openssl
+    def test_one_signature_does_not_serve_for_the_other(self):
+        superuser, lead = keys.key_bytes(SUPERUSER), keys.key_bytes(ENTRY["signed"]["public_key"])
+        self.assertFalse(keys.verify(lead, keys.sig_bytes(ENTRY["sig"]), entry_text(ENTRY)))
+        self.assertFalse(keys.verify(superuser, keys.sig_bytes(STATEMENT["sig"]), statement_text(STATEMENT)))
+        self.assertFalse(keys.verify(lead, keys.sig_bytes(NO_AGENTS["sig"]), statement_text(STATEMENT)))
+        self.assertFalse(keys.verify(lead, keys.sig_bytes(STATEMENT["sig"]), statement_text(TEN_AGENTS)))
 
 
 @needs_openssl
-class VerifiedTest(unittest.TestCase):
-    def test_the_example_verifies_and_a_changed_one_does_not(self):
-        """R4.12, with the example of 4.4 as it is written."""
-        self.assertTrue(parse_key_entry(ENTRY).verified_by(SUPERUSER))
-        for other in (changed(["signed", "grange"], "bob"), changed(["signed", "group"], "other"),
-                      changed(["signed", "key_serial"], 2), changed(["signed", "key_serial"], 11),
-                      changed(["signed", "public_key"], Signer().public), changed(["sig"], Signer().sign(b"x"))):
-            self.assertFalse(parse_key_entry(other).verified_by(SUPERUSER))
-        self.assertFalse(parse_key_entry(ENTRY).verified_by(Signer().public))
+class VerifyTest(unittest.TestCase):
+    """The check of one ML-DSA-44 signature (R4.10, R4.12, R4.17, R9.18)."""
 
-    def test_with_no_super_user_key_nothing_is_verified(self):
-        self.assertFalse(parse_key_entry(ENTRY).verified_by(""))
+    def test_a_signature_made_for_a_test_checks_and_a_changed_text_does_not(self):
+        """R4.10: ML-DSA-44 over the text itself, with an empty context
+        string, which is what OpenSSL does when it is asked for nothing else."""
+        signer, other = Signer(), Signer()
+        text = keys.signed_text(1, "default", "alice-web", 1, other.public)
+        sig = keys.sig_bytes(signer.sign(text))
+        self.assertIsNotNone(sig)
+        self.assertTrue(keys.verify(keys.key_bytes(signer.public), sig, text))
+        self.assertFalse(keys.verify(keys.key_bytes(other.public), sig, text))
+        for changed_text in (text + b"\n", text[:-1], text.replace(b"alice-web", b"bob-docs"), b"", text.upper()):
+            self.assertFalse(keys.verify(keys.key_bytes(signer.public), sig, changed_text))
 
-    def test_a_signer_made_for_a_test(self):
-        boss = Signer()
-        entry = boss.entry("alice")
-        self.assertEqual(parse_key_entry(entry.to_json()), entry)
-        self.assertTrue(entry.verified_by(boss.public))
-        self.assertEqual((entry.key_serial, boss.entry("alice", key_serial=7).key_serial), (1, 7))
-        for moved in (replace(entry, grange="bob"), replace(entry, key_serial=2), replace(entry, group="other")):
-            self.assertFalse(moved.verified_by(boss.public))
+    def test_a_changed_signature_does_not_check(self):
+        signer = Signer()
+        text = b"agent-grange statement v1\ndefault\nalice-web\n1\n1\n1798034700000\n"
+        sig = bytearray(keys.sig_bytes(signer.sign(text)))
+        self.assertTrue(keys.verify(keys.key_bytes(signer.public), bytes(sig), text))
+        sig[100] ^= 1
+        self.assertFalse(keys.verify(keys.key_bytes(signer.public), bytes(sig), text))
 
     def test_a_key_or_signature_of_the_wrong_length_is_false_not_an_error(self):
         key, sig = keys.key_bytes(SUPERUSER), keys.sig_bytes(ENTRY["sig"])
-        text = parse_key_entry(ENTRY).signed_text()
+        text = entry_text(ENTRY)
         self.assertTrue(keys.verify(key, sig, text))
-        for k, s in ((key[:-1], sig), (key, sig[:-1]), (b"", b""), (key, sig + b"\0")):
+        for k, s in ((key[:-1], sig), (key, sig[:-1]), (b"", b""), (key, sig + b"\0"), (key + b"\0", sig), (sig, key)):
             self.assertFalse(keys.verify(k, s, text))
         self.assertFalse(keys.verify(bytes(1312), sig, text))
+        self.assertFalse(keys.verify(key, bytes(2420), text))
         self.assertTrue(keys.verify(key, sig, text))                 # and the library carries on
 
+    def test_many_checks_one_after_another(self):
+        key, sig, text = keys.key_bytes(SUPERUSER), keys.sig_bytes(ENTRY["sig"]), entry_text(ENTRY)
+        for i in range(50):
+            self.assertEqual(keys.verify(key, sig, text + (b"" if i % 2 else b"x")), bool(i % 2))
 
-class ConfigTest(unittest.TestCase):
-    def test_the_key_from_the_environment(self):
-        cfg = Config.from_env({"GRANGE_ID": "djp3", "GRANGE_SUPERUSER_PUBLIC_KEY": f"  {SUPERUSER}\n"})
-        self.assertEqual((cfg.superuser_key, cfg.superuser_hash), (SUPERUSER, EXAMPLE["superuser_public_key_hash"]))
-        none = Config.from_env({"GRANGE_ID": "djp3", "GRANGE_SUPERUSER_PUBLIC_KEY": ""})
-        self.assertEqual((none.superuser_key, none.superuser_hash), ("", None))
-        self.assertIsNone(Config(grange_id="djp3").superuser_hash)
 
-    def test_a_value_that_is_not_a_key_is_refused_without_being_repeated(self):
-        for value in (SUPERUSER[:-1], SUPERUSER.replace("ml-dsa-44", "ed25519"), "yes", ENTRY["sig"]):
-            with self.assertRaises(ConfigError) as cm:
-                Config.from_env({"GRANGE_ID": "djp3", "GRANGE_SUPERUSER_PUBLIC_KEY": value})
-            self.assertIn("GRANGE_SUPERUSER_PUBLIC_KEY", str(cm.exception))
-            self.assertNotIn(value[:40], str(cm.exception))
-            self.assertLess(len(str(cm.exception)), 200)
+class SelfTest(unittest.TestCase):
+    """R8.2: one signature whose answer is known, checked at start."""
 
     @needs_openssl
-    def test_a_grange_with_a_key_checks_a_known_signature_at_start(self):
-        """R8.2."""
-        check_signatures(Config(grange_id="djp3", superuser_key=SUPERUSER))
-        check_signatures(Config(grange_id="djp3"))
+    def test_it_passes_where_the_library_checks_ml_dsa_44(self):
+        keys.self_test()
 
-    def test_the_check_script_refuses_a_bad_key(self):
-        """R8.1: before the sidecar starts, as a bad GRANGE_ID is."""
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("GRANGE_")}
-        done = subprocess.run([sys.executable, str(CHECK)], capture_output=True, text=True, timeout=10,
-                              env={**clean, "GRANGE_ID": "carol", "GRANGE_SUPERUSER_PUBLIC_KEY": "ml-dsa-44:AAAA"})
-        self.assertEqual(done.returncode, EX_CONFIG)
-        self.assertIn("REFUSING TO START: GRANGE_SUPERUSER_PUBLIC_KEY is not a key", done.stderr)
+    def test_it_fails_when_the_library_says_no_to_the_known_signature(self):
+        with mock.patch.object(keys, "verify", return_value=False):
+            with self.assertRaises(keys.NoOpenSSL):
+                keys.self_test()
+
+    def test_it_fails_when_the_library_says_yes_to_everything(self):
+        with mock.patch.object(keys, "verify", return_value=True):
+            with self.assertRaises(keys.NoOpenSSL):
+                keys.self_test()
+
+    def test_it_fails_when_there_is_no_library(self):
+        with mock.patch.object(keys, "openssl", side_effect=keys.NoOpenSSL("no OpenSSL 3 library")):
+            with self.assertRaises(keys.NoOpenSSL):
+                keys.self_test()
+
+    def test_the_known_signature_is_written_as_a_key_entry_is(self):
+        self.assertEqual((len(keys.key_bytes(known.SUPERUSER_PUBLIC_KEY)), len(keys.key_bytes(known.PUBLIC_KEY)),
+                          len(keys.sig_bytes(known.SIG))), (1312, 1312, 2420))
 
 
 if __name__ == "__main__":
