@@ -52,14 +52,41 @@ KEY = "key"                # event: a key entry is to be pushed on (R6.23)
 STATEMENT = "statement"    # event: a statement that is a change is to be pushed on (R6.23)
 
 
+# Why a put is refused, as a program reads it (R5.42). The words of a refusal may change; these do not.
+BODY_TOO_LARGE = "body_too_large"
+MALFORMED = "malformed"
+GROUP_REQUIRED = "group_required"
+GROUP_NOT_CARRIED = "group_not_carried"
+GROUP_WITHOUT_SUPERUSER_KEY = "group_without_superuser_key"
+NO_KEY_ENTRY = "no_key_entry"
+KEY_SERIAL_MISMATCH = "key_serial_mismatch"
+SIGNATURE_INVALID = "signature_invalid"
+EXPIRED = "expired"
+EXPIRES_TOO_FAR_AHEAD = "expires_too_far_ahead"
+NOT_NEWER = "not_newer"
+KEY_SERIAL_LOWER = "key_serial_lower"
+TOO_MANY_LEAD_AGENTS = "too_many_lead_agents"
+
+
 class Refusal(Exception):
     """Why something put to this grange, or a whole gossip message, is not
     taken. `status` is the HTTP status, and `counter` the /health counter it
-    falls under, if any."""
+    falls under, if any. For a put, `reason` is the code of R5.42 and
+    `detail` the numbers the refusal speaks of, each a field of its own."""
 
-    def __init__(self, status: int, message: str, counter: Optional[str] = None):
+    def __init__(self, status: int, message: str, counter: Optional[str] = None, reason: Optional[str] = None,
+                 **detail):
         super().__init__(message)
         self.status, self.message, self.counter = status, message, counter
+        self.reason, self.detail = reason, detail
+
+    def body(self) -> dict:
+        """What a refused put is answered with (R5.42)."""
+        out = {"error": self.message}
+        if self.reason is not None:
+            out["refusal_reason"] = self.reason
+        out.update(self.detail)
+        return out
 
 
 @dataclass(frozen=True)
@@ -309,7 +336,8 @@ class Store:
                 g.overflow += 1
                 if put:                                       # said to the one who put it (R5.29)
                     raise Refusal(409, f"this grange remembers key entries for {MAX_LEAD_AGENTS} lead agents in "
-                                       f"{g.name}, the most it holds, and {lead} would be one more")
+                                       f"{g.name}, the most it holds, and {lead} would be one more",
+                                  reason=TOO_MANY_LEAD_AGENTS, lead_agents_remembered=len(g.key_entries))
                 return False
             g.key_entries[lead] = entry
             events.append(Event(KEY, g.name, source, key_entry=entry))
@@ -335,33 +363,44 @@ class Store:
         entry taken. Refusal if one fails. True if what is remembered changed."""
         events: list = []
         with self._lock:
-            key = self.cfg.superuser_key(entry.group) if self.cfg.carries(entry.group) else ""
-            if not key:
-                raise Refusal(409, f"this grange does not carry the group {entry.group!r} with a super user key, "
-                                   f"so it takes no key entry for it")
+            key = self._key_for_a_put(entry.group, "key entry")
             if not entry.verified_by(key):
-                raise Refusal(403, "the entry is not signed by that group's super user")
+                raise Refusal(403, "the entry is not signed by that group's super user", reason=SIGNATURE_INVALID)
             g = self._group(entry.group)
             self._drop_expired(g, self.now_ms())
             remembered = g.key_entries.get(entry.lead_agent)
             if remembered is not None and entry.key_serial < remembered.key_serial:
                 raise Refusal(409, f"the entry has serial {entry.key_serial}, and this grange remembers serial "
-                                   f"{remembered.key_serial} for {entry.lead_agent}")
+                                   f"{remembered.key_serial} for {entry.lead_agent}",
+                              reason=KEY_SERIAL_LOWER, key_serial_remembered=remembered.key_serial)
             changed = self._take_key(g, entry, None, events, put=True)
         self._dispatch(events)
         return changed
 
     # ---------------------------------------------------------------- statements
 
-    def _too_old_or_far(self, stmt: Statement, now_ms: int) -> Optional[str]:
-        """R4.20: why a statement is not taken for its time, or None."""
+    def _too_old_or_far(self, stmt: Statement, now_ms: int) -> Optional[tuple]:
+        """R4.20: why a statement is not taken for its time, as (the code of
+        R5.42, the words), or None."""
         if stmt.expires_at <= now_ms:
-            return (f"the statement expired at {stmt.expires_at}, and this grange's clock reads {now_ms} "
-                    f"(milliseconds since 1970)")
+            return EXPIRED, (f"the statement expired at {stmt.expires_at}, and this grange's clock reads {now_ms} "
+                             f"(milliseconds since 1970)")
         if stmt.expires_at > now_ms + MAX_EXPIRES_AHEAD_MS:
-            return (f"the statement expires at {stmt.expires_at}, more than 72 hours ahead of this grange's "
-                    f"clock, which reads {now_ms} (milliseconds since 1970)")
+            return EXPIRES_TOO_FAR_AHEAD, (f"the statement expires at {stmt.expires_at}, more than 72 hours ahead "
+                                           f"of this grange's clock, which reads {now_ms} (milliseconds since 1970)")
         return None
+
+    def _key_for_a_put(self, group: str, what: str) -> str:
+        """The super user key of the group something put is for, or the
+        Refusal that says why this grange takes nothing for it (R5.1, R5.29)."""
+        if not self.cfg.carries(group):
+            raise Refusal(409, f"this grange does not carry the group {group!r}, so it takes no {what} for it",
+                          reason=GROUP_NOT_CARRIED, groups=list(self.cfg.group_names))
+        key = self.cfg.superuser_key(group)
+        if not key:
+            raise Refusal(409, f"this grange has no super user key for the group {group!r}, so it takes no {what} "
+                               f"for it", reason=GROUP_WITHOUT_SUPERUSER_KEY)
+        return key
 
     def _take_statement(self, g: _Group, stmt: Statement, source, events: list) -> bool:
         """A verified statement, newer than the newest taken (R4.19). True if
@@ -381,31 +420,30 @@ class Store:
         statement taken. Refusal if one fails. True if it was a change."""
         events: list = []
         with self._lock:
-            key = self.cfg.superuser_key(stmt.group) if self.cfg.carries(stmt.group) else ""
-            if not key:
-                raise Refusal(409, f"this grange does not carry the group {stmt.group!r} with a super user key, "
-                                   f"so it takes no statement for it")
+            self._key_for_a_put(stmt.group, "statement")
             g = self._group(stmt.group)
             entry = g.key_entries.get(stmt.lead_agent)
             if entry is None:
                 raise Refusal(409, f"this grange remembers no key entry for {stmt.lead_agent} in {stmt.group}; "
-                                   f"the entry has to be put first")
+                                   f"the entry has to be put first", reason=NO_KEY_ENTRY)
             if entry.key_serial != stmt.key_serial:
                 raise Refusal(409, f"the statement names key serial {stmt.key_serial}, and this grange remembers "
-                                   f"key serial {entry.key_serial} for {stmt.lead_agent}")
+                                   f"key serial {entry.key_serial} for {stmt.lead_agent}",
+                              reason=KEY_SERIAL_MISMATCH, key_serial_remembered=entry.key_serial)
             if not stmt.verified_by(entry):
                 raise Refusal(403, f"the signature does not check against the key of {stmt.lead_agent}, "
-                                   f"serial {entry.key_serial}")
+                                   f"serial {entry.key_serial}", reason=SIGNATURE_INVALID)
             now_ms = self.now_ms()
             self._drop_expired(g, now_ms)
             when = self._too_old_or_far(stmt, now_ms)
             if when is not None:
-                raise Refusal(409, when)
+                raise Refusal(409, when[1], reason=when[0], expires_at=stmt.expires_at, grange_clock=now_ms)
             taken = g.taken.get(stmt.lead_agent)
             if taken is not None and stmt.version() <= taken:
                 raise Refusal(409, f"the statement has key serial {stmt.key_serial} and statement serial "
                                    f"{stmt.statement_serial}; the newest this grange has taken for "
-                                   f"{stmt.lead_agent} has {taken[0]} and {taken[1]}")
+                                   f"{stmt.lead_agent} has {taken[0]} and {taken[1]}",
+                              reason=NOT_NEWER, key_serial_taken=taken[0], statement_serial_taken=taken[1])
             change = self._take_statement(g, stmt, None, events)
             self.statements_put += 1
             self.last_put_at = self._now()

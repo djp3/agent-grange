@@ -735,8 +735,49 @@ puts an agent on a board.
   and this grange's clock. It is newer than the newest this grange has taken
   (R4.19), or 409, and the refusal gives the serials on both sides. Which
   grange the statement is put to does not matter. A refusal says which of these
-  failed and changes nothing. The route is on the local API, with no
+  failed, in words and as a code (R5.42), and changes nothing. The route is on the local API, with no
   authentication (R9.9), and answers 503 while the image is stale (R5.16).
+- **R5.42** What a refusal says (Don, 2026-12-23). A refusal of `PUT
+  /v1/statement` or of `PUT /v1/key` is a JSON object. `error` says in words
+  what failed, for a person. `refusal_reason` says it as a code, for a program,
+  and each number the refusal speaks of is a field of its own, so no program
+  has to read one out of the words. The words may change from one release to
+  the next. The codes and the fields do not, short of a new `proto`. A program
+  that meets a code it does not know shows the words.
+
+  | status | `refusal_reason` | what failed | fields beside it |
+  |---|---|---|---|
+  | 413 | `body_too_large` | the body is over the limit for the route; it was not read | |
+  | 400 | `malformed` | the body is not JSON, comes with no length, or is not a well-formed statement or entry | |
+  | 409 | `group_not_carried` | this grange does not carry the group | `groups`: the names of the groups it carries |
+  | 409 | `group_without_superuser_key` | it carries the group with no super user key, so it takes nothing for it | |
+  | 409 | `no_key_entry` | statement: it remembers no key entry for the lead agent | |
+  | 409 | `key_serial_mismatch` | statement: it remembers an entry with another serial | `key_serial_remembered` |
+  | 403 | `signature_invalid` | the signature does not check: a statement's against the lead agent's key, an entry's against the group's super user key | |
+  | 409 | `expired` | statement: its time has passed by this grange's clock | `expires_at`, the statement's own; `grange_clock`, this grange's clock when it refused, in the same milliseconds |
+  | 409 | `expires_too_far_ahead` | statement: it expires more than 72 hours ahead of this grange's clock | `expires_at`, `grange_clock` |
+  | 409 | `not_newer` | statement: this grange has taken one as new or newer | `key_serial_taken`, `statement_serial_taken`: those of the newest it has taken |
+  | 409 | `key_serial_lower` | entry: its serial is lower than the one remembered | `key_serial_remembered` |
+  | 409 | `too_many_lead_agents` | entry: it would be one lead agent more than the cap of R5.17 | `lead_agents_remembered` |
+
+  The checks come in the order of R5.1 and R5.29, so a refusal names the first
+  that failed. The two views that take `group=` and `lead_agent=` (R5.19,
+  R5.36) refuse in the same form: `group_required` with `groups`, 400, when a
+  grange that carries several groups is not told which; `group_not_carried`
+  with `groups`, 404; and `malformed`, 400, for a name or an id that breaks the
+  rule, with `groups` when it is the group's name that does. Every other refusal of the local API has `error` alone, and the 503 of
+  a stale image has the body of R5.16. Example: Alice's lead agent, started
+  again, signs statement 14 when her grange has taken 15, and is answered 409
+  with
+
+  ```json
+  {"error": "the statement has key serial 1 and statement serial 14; the newest this grange has taken for alice-web has 1 and 15",
+   "refusal_reason": "not_newer", "key_serial_taken": 1, "statement_serial_taken": 15}
+  ```
+
+  so it signs 16 without asking anything. A lead agent whose machine's clock is
+  ten minutes slow is answered `expired` with both times, and can say by how
+  much the two clocks differ.
 - **R5.2** When a lead agent puts. A lead agent puts a statement at every
   change in its agents, and again before the one that stands expires, with the
   same agents if nothing has changed (R4.20). How often that is, is the lead
@@ -1027,8 +1068,8 @@ its own messages (R5.39).
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
   answers only connections whose source is a tailnet address. Any other source
   is refused with 403.
-- **R5.13** Before it reads anything a request says, beyond its size, grange
-  asks the sidecar's local API who the source address is. The exchange is
+- **R5.13** (Don, 2026-12-23, for the order.) Before it reads anything a
+  request says, beyond its size, grange asks the sidecar's local API who the source address is. The exchange is
   accepted only if that device carries the grange tag; otherwise it is refused
   with 403, whatever it sent, so a device without the tag learns nothing from
   the answer: not the `proto`, not a group, not whether a key matches. Two
@@ -1136,7 +1177,7 @@ none of them.
   group takes that one when the parameter is left out. Leaving it out when the
   grange carries several is refused with 400, and the refusal lists the groups
   carried; so is a name that breaks the rule for one. A group this grange does
-  not carry is answered 404. A grange whose four routes are never called does
+  not carry is answered 404. Each of these refusals has a code (R5.42). A grange whose four routes are never called does
   nothing it would not do without them, apart from keeping a few counts in
   memory (R5.22 to R5.25): it reads its sidecar no more often, and it sends no
   pings.
@@ -1599,8 +1640,9 @@ is stale (R5.16).
   verified (R4.12), or 403. Its serial is not lower than that of the entry this
   grange remembers for the same lead agent (R4.14), or 409. It is for a lead
   agent this grange remembers an entry for, or there is room for one more
-  under the cap of R5.17, or 409. Which lead agent the entry is for does not
-  matter. A refusal says which of these failed and changes nothing.
+  under the cap of R5.17, or 409, which is counted as R5.17 says. Which lead agent the entry is for does not
+  matter. A refusal says which of these failed, in words and as a code (R5.42),
+  and changes nothing.
 - **R5.30** Taking it. Grange answers 204 and remembers the entry (R4.14). If
   its serial is higher than that of the entry remembered, or none was
   remembered, the statement held under the older key is dropped and the entry
@@ -2707,6 +2749,8 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 81 | two things known and left as they are (Don, 2026-12-23) | a grange that has just started takes an old statement that has not yet expired, for as long as the 72 hours of decision 71 allow; and every change of an agent's state is a new signed statement to every grange | a lower ceiling, or the serials kept across a restart, which grange has no disk for; the changes of a second or so bundled into one statement by whatever signs |
 | 82 | an entry made again for a key that has not changed (Don, 2026-12-23) | keeps its serial; a new serial is for a new key | the next serial every time, the first form of the tool, where a running lead agent's statements were refused until it signed with the new serial, since a statement names the serial of its key |
 | 83 | which peer a repair goes to (2026-12-23; found by a test while 1.2.0 was built, and awaiting Don's word) | any live peer, drawn uniformly, neighbours included | a live peer that is not a neighbour, the rule of releases 1.0.0 to 1.1.0: with exactly `FANOUT` + 2 granges live each grange has one such peer, and about one arrangement in seven left two sides that never exchanged a heartbeat and expired each other for good (R6.10) |
+| 84 | when the tag of a device is checked (Don, 2026-12-23) | before anything its request says is read, so a device without the tag gets the same 403 whatever it sends (R5.13) | after the `proto`, the group, the super user key, and the schema, as the code first had it, where the answers told such a device all four |
+| 85 | what a refused put says (Don, 2026-12-23) | the words as `error`, a code as `refusal_reason`, and each number as a field of its own (R5.42) | words alone, which the lead agent's program had to match to know what to do next |
 
 ## 12. Open items
 
@@ -3005,3 +3049,14 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   text through: a grange asked about a group it does not carry names the ones
   it does (R5.11), two concerns are left as they are, and `make reload-key`
   keeps the serial of a key that has not changed (R8.16, decision 82).
+- **2026-12-23** While 1.2.0 was built. Tests written from this text found what
+  the text had wrong or unsaid: a repair goes to any live peer, since the first
+  rule let seven granges split (R6.10, decision 83, awaiting Don's word); the
+  tag is checked before a request is read (R5.13, decision 84); a refused put
+  has a code and its numbers as fields (R5.42, decision 85); the worked
+  examples of 4.3, 4.6, 5.5, and 5.6 corrected where their replays differed;
+  what is passed over is passed over unchecked (R5.41); two keys with one
+  serial (R4.14); the cap on lead agents said to the one who puts (R5.29);
+  which ledger a request refused early is in (R5.22); the harness drivers sign
+  inside the image (R8.8, R10.2); and the measured traffic set against the
+  budget of R6.15 as an open item.

@@ -797,13 +797,17 @@ class KeyEntryTest(StoreCase):
         self.assertEqual(self.s.health()["overflow_ids"], 1)
 
     def test_an_entry_for_one_lead_agent_more_than_1000_is_refused_with_409_when_it_is_put(self):
-        """R5.29, R5.17: the last check. An entry for a lead agent not yet remembered, when the group already
-        remembers 1000, is refused with 409, and the id is counted like any beyond the cap. A lead agent that
-        is remembered is not one more, so a new key for it is taken."""
+        """R5.29, R5.17, R5.42: the last check. An entry for a lead agent not yet remembered, when the group
+        already remembers 1000, is refused with 409, as `too_many_lead_agents` with `lead_agents_remembered`,
+        and the id is counted like any beyond the cap. A lead agent that is remembered is not one more, so a
+        new key for it is taken."""
         leads = self.remember_1000()
         last = leads[1000]
         with self.unchanged(self.s):
-            self.refused(409, self.s.put_key, last.entry)
+            refusal = self.refused(409, self.s.put_key, last.entry)
+        self.assertEqual((refusal.reason, refusal.detail), ("too_many_lead_agents", {"lead_agents_remembered": 1000}))
+        self.assertEqual(refusal.body(), {"error": refusal.message, "refusal_reason": "too_many_lead_agents",
+                                          "lead_agents_remembered": 1000})
         self.assertIsNone(self.s.key_entry(GROUP, last.id))
         self.assertEqual((len(self.s.repair_request(GROUP).digest), self.s.overflow()), (1000, 1))
         with self.unchanged(self.s):                                # the signature is asked before the cap
@@ -964,6 +968,182 @@ class PutStatementTest(StoreCase):
         self.s.put_statement(self.signed(serial=14))
         desk.put_statement(self.signed(serial=15))
         self.assertEqual(board(desk)["alice-web"]["statement_serial"], 15)
+
+
+@needs_openssl
+class RefusalCodeTest(StoreCase):
+    """R5.42: what a refused put says: the words, a code, and each number as a field of its own. The cap on
+    lead agents, `too_many_lead_agents`, is with the other tests of that cap, in KeyEntryTest."""
+
+    def setUp(self):
+        self.don = Signer()
+        self.clock = FakeClock()
+        self.s = make_store("alice", self.clock, groups=((GROUP, self.don.public), ("staging", "")))
+        self.lead = Lead(self.don, "alice-web", key_serial=7)
+        self.s.put_key(self.lead.entry)
+        self.now = self.s.now_ms()
+        self.soon = self.now + FIVE_MINUTES_MS
+        self.s.put_statement(self.signed(serial=419))
+
+    def signed(self, serial=420, expires_at=None, signer=None, lead_agent="alice-web", group=GROUP, key_serial=7):
+        """A statement of alice-web that names what is given, whatever key signs it."""
+        return (signer or self.lead.signer).statement(lead_agent, serial, self.soon if expires_at is None else
+                                                      expires_at, two_agents(), group, key_serial)
+
+    def says(self, refusal: Refusal, reason: str, **fields) -> None:
+        """The refusal has this code, these fields beside it and no others, and words for a person; and the
+        object it is answered with is made of exactly those."""
+        self.assertEqual((refusal.reason, refusal.detail), (reason, fields))
+        self.assertIsInstance(refusal.message, str)
+        self.assertTrue(refusal.message)
+        self.assertEqual(refusal.body(), {"error": refusal.message, "refusal_reason": reason, **fields})
+        self.assertIsNone(refusal.counter)                          # the counts of R5.14 are of gossip messages
+
+    # ------------------------------------------------------------------------------- PUT /v1/statement
+    def test_a_statement_for_a_group_not_carried_names_the_groups_that_are(self):
+        """R5.42: 409, `group_not_carried`, with `groups`, the names of the groups this grange carries."""
+        refusal = self.refused(409, self.s.put_statement, self.signed(group="lab"))
+        self.assertIsInstance(refusal.detail.get("groups"), list)
+        self.assertEqual(sorted(refusal.detail["groups"]), [GROUP, "staging"])
+        self.says(refusal, "group_not_carried", groups=refusal.detail["groups"])
+
+    def test_a_statement_for_a_group_with_no_super_user_key(self):
+        """R5.42: 409, `group_without_superuser_key`, and no field beside it."""
+        self.says(self.refused(409, self.s.put_statement, self.signed(group="staging")),
+                  "group_without_superuser_key")
+
+    def test_a_statement_of_a_lead_agent_with_no_key_entry(self):
+        """R5.42: 409, `no_key_entry`, and no field beside it."""
+        self.says(self.refused(409, self.s.put_statement, self.signed(lead_agent="bob-docs")), "no_key_entry")
+
+    def test_a_statement_that_names_another_key_serial_is_told_the_one_remembered(self):
+        """R5.42: 409, `key_serial_mismatch`, with `key_serial_remembered`."""
+        for key_serial in (6, 8):
+            self.says(self.refused(409, self.s.put_statement, self.signed(key_serial=key_serial)),
+                      "key_serial_mismatch", key_serial_remembered=7)
+
+    def test_a_statement_whose_signature_does_not_check(self):
+        """R5.42: 403, `signature_invalid`, and no field beside it."""
+        self.says(self.refused(403, self.s.put_statement, self.signed(signer=Signer())), "signature_invalid")
+
+    def test_an_expired_statement_is_told_both_times(self):
+        """R5.42: 409, `expired`, with `expires_at`, the statement's own, and `grange_clock`, this grange's
+        clock when it refused, in the same milliseconds."""
+        for expires_at in (self.now, self.now - FIVE_MINUTES_MS):
+            self.says(self.refused(409, self.s.put_statement, self.signed(expires_at=expires_at)),
+                      "expired", expires_at=expires_at, grange_clock=self.s.now_ms())
+        self.clock.advance(7)                                       # the clock is read at the refusal
+        self.says(self.refused(409, self.s.put_statement, self.signed(expires_at=self.now)),
+                  "expired", expires_at=self.now, grange_clock=self.now + 7_000)
+
+    def test_a_statement_that_expires_too_far_ahead_is_told_both_times(self):
+        """R5.42: 409, `expires_too_far_ahead`, with `expires_at` and `grange_clock`."""
+        expires_at = self.now + HOURS_72_MS + 1
+        self.says(self.refused(409, self.s.put_statement, self.signed(expires_at=expires_at)),
+                  "expires_too_far_ahead", expires_at=expires_at, grange_clock=self.s.now_ms())
+
+    def test_a_statement_that_is_not_newer_is_told_the_serials_of_the_newest_taken(self):
+        """R5.42: 409, `not_newer`, with `key_serial_taken` and `statement_serial_taken`, for an older one
+        and for the same one again."""
+        for serial in (412, 419):
+            self.says(self.refused(409, self.s.put_statement, self.signed(serial=serial)),
+                      "not_newer", key_serial_taken=7, statement_serial_taken=419)
+
+    def test_the_serials_taken_are_told_after_the_statement_has_expired_too(self):
+        """R5.42, R4.19: the serials are those of the newest taken, whether or not it is still held."""
+        self.clock.advance(301)
+        self.s.expire()
+        self.assertEqual(board(self.s), {})
+        again = self.signed(serial=419, expires_at=self.s.now_ms() + FIVE_MINUTES_MS)
+        self.says(self.refused(409, self.s.put_statement, again),
+                  "not_newer", key_serial_taken=7, statement_serial_taken=419)
+
+    def test_a_refused_statement_names_the_first_check_that_failed(self):
+        """R5.42, R5.1: the checks come in the order of R5.1."""
+        forger, late, far = Signer(), self.now - FIVE_MINUTES_MS, self.now + HOURS_72_MS + 1
+
+        def reason(**fields) -> str:
+            with self.assertRaises(Refusal) as caught:
+                self.s.put_statement(self.signed(serial=412, **fields))
+            return caught.exception.reason
+
+        self.assertEqual(reason(group="lab", key_serial=6, signer=forger, expires_at=late), "group_not_carried")
+        self.assertEqual(reason(group="staging", key_serial=6, signer=forger, expires_at=late),
+                         "group_without_superuser_key")
+        self.assertEqual(reason(lead_agent="bob-docs", signer=forger, expires_at=late), "no_key_entry")
+        self.assertEqual(reason(key_serial=6, signer=forger, expires_at=late), "key_serial_mismatch")
+        self.assertEqual(reason(signer=forger, expires_at=late), "signature_invalid")
+        self.assertEqual(reason(expires_at=late), "expired")
+        self.assertEqual(reason(expires_at=far), "expires_too_far_ahead")
+        self.assertEqual(reason(), "not_newer")
+
+    def test_the_example_of_r5_42(self):
+        """R5.42, example: the lead agent signs statement 14 when the grange has taken 15, and is answered 409
+        with the object the text gives, so it signs 16 without asking anything. One whose clock is ten minutes
+        slow is answered `expired` with both times, and can say by how much the two clocks differ."""
+        grange = make_store("alice", self.clock, superuser_key=self.don.public)
+        lead = Lead(self.don, "alice-web")
+        grange.put_key(lead.entry)
+        grange.put_statement(lead.statement(self.soon, two_agents(), serial=15))
+        refusal = self.refused(409, grange.put_statement, lead.statement(self.soon, two_agents(), serial=14))
+        self.assertEqual(refusal.body(), {
+            "error": "the statement has key serial 1 and statement serial 14; the newest this grange has taken "
+                     "for alice-web has 1 and 15",
+            "refusal_reason": "not_newer", "key_serial_taken": 1, "statement_serial_taken": 15})
+        following = refusal.detail["statement_serial_taken"] + 1
+        grange.put_statement(lead.statement(self.soon, two_agents(), serial=following))
+        self.assertEqual(board(grange)["alice-web"]["statement_serial"], 16)
+
+        slow_by = 600_000                                           # the lead agent's clock, ten minutes slow
+        signed_at = grange.now_ms() - slow_by
+        refusal = self.refused(409, grange.put_statement, lead.statement(signed_at + FIVE_MINUTES_MS, two_agents()))
+        self.assertEqual(refusal.reason, "expired")
+        self.assertEqual(refusal.detail["grange_clock"] - (refusal.detail["expires_at"] - FIVE_MINUTES_MS), slow_by)
+
+    # ------------------------------------------------------------------------------------- PUT /v1/key
+    def test_a_key_entry_for_a_group_not_carried_names_the_groups_that_are(self):
+        """R5.42: 409, `group_not_carried`, with `groups`."""
+        refusal = self.refused(409, self.s.put_key, self.don.entry("alice-web", group="lab"))
+        self.assertEqual(sorted(refusal.detail["groups"]), [GROUP, "staging"])
+        self.says(refusal, "group_not_carried", groups=refusal.detail["groups"])
+
+    def test_a_key_entry_for_a_group_with_no_super_user_key(self):
+        """R5.42: 409, `group_without_superuser_key`, and no field beside it."""
+        self.says(self.refused(409, self.s.put_key, self.don.entry("alice-web", group="staging")),
+                  "group_without_superuser_key")
+
+    def test_a_key_entry_the_super_user_did_not_sign(self):
+        """R5.42: 403, `signature_invalid`, and no field beside it."""
+        self.says(self.refused(403, self.s.put_key, Signer().entry("alice-web", key_serial=8)), "signature_invalid")
+
+    def test_a_key_entry_with_a_lower_serial_is_told_the_one_remembered(self):
+        """R5.42: 409, `key_serial_lower`, with `key_serial_remembered`."""
+        self.says(self.refused(409, self.s.put_key, self.don.entry("alice-web", key_serial=6)),
+                  "key_serial_lower", key_serial_remembered=7)
+
+    def test_a_refused_key_entry_names_the_first_check_that_failed(self):
+        """R5.42, R5.29: the checks come in the order of R5.29."""
+        forger = Signer()
+        for status, reason, entry in (
+                (409, "group_not_carried", forger.entry("alice-web", group="lab", key_serial=6)),
+                (409, "group_without_superuser_key", forger.entry("alice-web", group="staging", key_serial=6)),
+                (403, "signature_invalid", forger.entry("alice-web", key_serial=6)),
+                (409, "key_serial_lower", self.don.entry("alice-web", key_serial=6))):
+            with self.unchanged(self.s):
+                self.assertEqual(self.refused(status, self.s.put_key, entry).reason, reason)
+
+    # ------------------------------------------------------------------------------------------ gossip
+    def test_a_refused_gossip_message_has_no_code(self):
+        """R5.42, R5.41: the codes are for the two puts. A gossip message refused for a key entry or for a
+        statement is counted (R5.14), and has neither a code nor fields."""
+        forged_entry = Signer().entry("bob-docs")
+        forged_statement = self.signed(signer=Signer())
+        for msg, counter in ((message(entries=[forged_entry]), "key"),
+                             (message(statements=[forged_statement]), "statement")):
+            for take in (self.s.take_push, self.s.answer_repair, self.s.take_repair_response):
+                refusal = self.refused(403, take, msg, SOURCE)
+                self.assertEqual((refusal.counter, refusal.reason, refusal.detail), (counter, None, {}))
+                self.assertEqual(refusal.body(), {"error": refusal.message})
 
 
 @needs_openssl

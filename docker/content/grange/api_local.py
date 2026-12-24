@@ -26,7 +26,7 @@ from .config import (MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, MAX_STATEMENT_BODY_BYTE
                      is_grange_id)
 from .httpbase import JsonHandler
 from .model import HASH_FIELD, ValidationError, decode_json, parse_key_entry, parse_statement
-from .state import Refusal
+from .state import BODY_TOO_LARGE, GROUP_NOT_CARRIED, GROUP_REQUIRED, MALFORMED, Refusal
 from .tailnet import NoSidecar
 
 ROUTES = {"/v1/statement": ("PUT",), "/v1/key": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",),
@@ -63,12 +63,14 @@ class LocalApp:
             if len(names) == 1:
                 return names[0], None
             return None, (400, {"error": "this grange carries several groups; name one with group=<name>",
-                                "groups": names})
+                                "refusal_reason": GROUP_REQUIRED, "groups": names})
         name = values[-1]
         if not is_grange_id(name):
-            return None, (400, {"error": f"group must be a group's name: {ID_RULE}", "groups": names})
+            return None, (400, {"error": f"group must be a group's name: {ID_RULE}",
+                                "refusal_reason": MALFORMED, "groups": names})
         if name not in names:
-            return None, (404, {"error": f"this grange does not carry the group {name!r}", "groups": names})
+            return None, (404, {"error": f"this grange does not carry the group {name!r}",
+                                "refusal_reason": GROUP_NOT_CARRIED, "groups": names})
         return name, None
 
     def mesh(self, group: str) -> dict:
@@ -114,31 +116,31 @@ class LocalApp:
             return refusal
         values = parse_qs(query, keep_blank_values=True).get("lead_agent")
         if not values or not is_grange_id(values[-1]):
-            return 400, {"error": f"lead_agent must be a lead agent id: {ID_RULE}"}
+            return 400, {"error": f"lead_agent must be a lead agent id: {ID_RULE}", "refusal_reason": MALFORMED}
         return 200, self.store.gossip_view(group, values[-1]).to_json()
 
     def put_key(self, value) -> tuple:
-        """PUT /v1/key: (status, why it was refused or None). The checks come
-        in the order R5.29 gives them; a body that is not a well-formed entry
-        is a ValidationError before any of them."""
+        """PUT /v1/key: (status, the refusal's body of R5.42 or None). The
+        checks come in the order R5.29 gives them; a body that is not a
+        well-formed entry is a ValidationError before any of them."""
         entry = parse_key_entry(value, "body")
         try:
             changed = self.store.put_key(entry)
         except Refusal as refusal:
-            return refusal.status, refusal.message
+            return refusal.status, refusal.body()
         if changed:
             self.store.log(f"key: an entry for {entry.lead_agent} in {entry.group}, serial {entry.key_serial}, "
                            f"remembered")
         return 204, None
 
     def put_statement(self, value) -> tuple:
-        """PUT /v1/statement: (status, why it was refused or None), with the
-        checks in the order R5.1 gives them."""
+        """PUT /v1/statement: (status, the refusal's body of R5.42 or None),
+        with the checks in the order R5.1 gives them."""
         stmt = parse_statement(value, "body")
         try:
             change = self.store.put_statement(stmt)
         except Refusal as refusal:
-            return refusal.status, refusal.message
+            return refusal.status, refusal.body()
         if change:
             self.store.log(f"statement: {stmt.lead_agent} in {stmt.group}, serial {stmt.statement_serial}, "
                            f"{len(stmt.agents)} agent(s), a change")
@@ -247,12 +249,12 @@ def make_handler(app: LocalApp):
         def _put(self, limit: int, take):
             try:
                 raw = self.read_body(limit)
-                status, why = take(decode_json(raw))
-            except ValidationError as e:
-                return self.send_error_json(e.status, e.message, close=e.status == 413)
-            if why is not None:
-                return self.send_error_json(status, why)
-            self.send_json(204, None)
+                status, refusal = take(decode_json(raw))
+            except ValidationError as e:                 # before any check of what it says (R5.42)
+                reason = BODY_TOO_LARGE if e.status == 413 else MALFORMED
+                return self.send_json(e.status, {"error": e.message, "refusal_reason": reason},
+                                      close=e.status == 413)
+            self.send_json(status, refusal)
 
         def do_POST(self):
             if self.refuse_if_stale():

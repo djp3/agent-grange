@@ -1137,12 +1137,14 @@ class GossipViewTest(unittest.TestCase):
         self.assertIsNotNone(parse_statement(group["lead_agent_statements"][0]))
 
     def test_lead_agent_is_required_and_held_to_the_rule_for_an_id(self):
-        """400, and the refusal does not repeat it."""
+        """400, and the refusal does not repeat it. R5.42: it says why in
+        words and as a code, and nothing else."""
         for query in ("", "lead_agent=", "other=alice-web", "group=default") + tuple(
                 f"lead_agent={name}" for name in ID_BREAKERS):
             status, answer = self.rig.local.gossip(query)
             self.assertEqual(status, 400, query)
-            self.assertEqual(list(answer), ["error"])
+            self.assertEqual(sorted(answer), ["error", "refusal_reason"])
+            self.assertEqual(answer["refusal_reason"], "malformed")
             for word in ("Not", "lice", "\x1b", "aaaa"):
                 self.assertNotIn(word, answer["error"], query)
         self.assertEqual(self.rig.local.gossip("lead_agent=" + "a" * 56)[0], 200)        # the longest id there is

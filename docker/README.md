@@ -109,7 +109,10 @@ A grange that carries several groups needs `?group=<name>` on `/v1/mesh` and
   more than 72 hours ahead, or is no newer than the one held. A lead agent puts
   to any grange of its group, and signs again before its statement expires to
   stay on the boards. When it stops, its agents leave every board at
-  `expires_at`. Grange relays the three fields of an agent and nothing else
+  `expires_at`. A refusal has the words as `error`, a code as
+  `refusal_reason` (`not_newer`, `expired`, `no_key_entry`, and so on), and
+  the numbers it speaks of as fields, such as `statement_serial_taken`
+  (requirements R5.42). Grange relays the three fields of an agent and nothing else
   (R4.4).
 - **agent-frolic** long-polls `GET /v1/agents`, compares cursors for equality
   only, and maps the raw states to what it draws.

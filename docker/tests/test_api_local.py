@@ -5,6 +5,7 @@ and the 503 of a stale image.
 
   PUT /v1/statement   each refusal of R5.1 in its order, and 204 (R5.3)
   PUT /v1/key         each refusal of R5.29 in its order, and 204 (R5.30)
+  both                what a refusal says: the words, a code, and its numbers as fields (R5.42)
   GET /v1/agents      the long-poll parameters (R5.7, R5.8)
   GET /health         R5.14
   GET /v1/mesh        every field of the table in 5.5 (R5.19, R5.20)
@@ -12,9 +13,11 @@ and the 503 of a stale image.
 """
 import http.client
 import json
+import re
 import threading
 import time
 import unittest
+from pathlib import Path
 
 import freshness
 from grange import keys
@@ -42,9 +45,101 @@ NO_REJECTIONS = dict.fromkeys(COUNTERS, 0)
 OWN, ALICE, BOB = "100.64.0.5:7789", "100.64.0.6:7789", "100.64.0.9:7789"
 ALICE_IP, STRANGER_IP = "100.64.0.6", "100.64.0.40"
 HOURS_72_MS = 72 * 3600 * 1000
+REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
+
+# The table of R5.42 as the requirements write it: each code, the status it comes under, and the
+# fields beside it.
+REFUSALS = {
+    "body_too_large": (413, ()),
+    "malformed": (400, ()),
+    "group_not_carried": (409, ("groups",)),
+    "group_without_superuser_key": (409, ()),
+    "no_key_entry": (409, ()),
+    "key_serial_mismatch": (409, ("key_serial_remembered",)),
+    "signature_invalid": (403, ()),
+    "expired": (409, ("expires_at", "grange_clock")),
+    "expires_too_far_ahead": (409, ("expires_at", "grange_clock")),
+    "not_newer": (409, ("key_serial_taken", "statement_serial_taken")),
+    "key_serial_lower": (409, ("key_serial_remembered",)),
+    "too_many_lead_agents": (409, ("lead_agents_remembered",)),
+}
+# The rows the table marks as a statement's alone, and as an entry's alone.
+STATEMENT_ONLY = {"no_key_entry", "key_serial_mismatch", "expired", "expires_too_far_ahead", "not_newer"}
+ENTRY_ONLY = {"key_serial_lower", "too_many_lead_agents"}
+STATEMENT_CODES = set(REFUSALS) - ENTRY_ONLY
+ENTRY_CODES = set(REFUSALS) - STATEMENT_ONLY
+BEFORE_ANY_CHECK = {"body_too_large", "malformed"}      # answered by the route before LocalApp is asked
+
+# The example of R5.42, as it is written there: statement 14 put when the grange has taken 15.
+EXAMPLE_REFUSAL = {
+    "error": "the statement has key serial 1 and statement serial 14; the newest this grange has taken for "
+             "alice-web has 1 and 15",
+    "refusal_reason": "not_newer", "key_serial_taken": 1, "statement_serial_taken": 15}
 
 
-class Local(unittest.TestCase):
+class Refusals:
+    """What a refusal says (R5.42): `error` in words for a person,
+    `refusal_reason` as a code for a program, and each number the refusal
+    speaks of as a field of its own."""
+
+    def assert_words(self, body: dict) -> None:
+        self.assertIsInstance(body.get("error"), str, body)
+        self.assertGreater(len(body["error"].split()), 2, body)
+
+    def assert_in_the_table(self, answer: tuple, codes=REFUSALS) -> str:
+        """`answer`, (status, body), is a row of the table: one of `codes`
+        under the status of its row, the words, and beside them the fields of
+        that row and no others. Returns the code."""
+        status, body = answer
+        self.assertIsInstance(body, dict, answer)
+        code = body.get("refusal_reason")
+        self.assertIn(code, codes, body)
+        want_status, names = REFUSALS[code]
+        self.assertEqual(status, want_status, body)
+        self.assert_words(body)
+        self.assertEqual(sorted(body), sorted(("error", "refusal_reason") + names), body)
+        self.assertEqual(json.loads(encode_json(body)), body)          # a JSON object, as it goes over the wire
+        return code
+
+    def assert_refusal(self, answer: tuple, code: str, **fields) -> dict:
+        """`answer` is the row of the table for `code`, and each field beside
+        it has the type and the value given here. Returns the body."""
+        self.assertEqual(self.assert_in_the_table(answer), code, answer)
+        body = answer[1]
+        self.assertEqual(sorted(fields), sorted(REFUSALS[code][1]), "a value for every field of the row")
+        for name, value in fields.items():
+            if name == "groups":
+                self.assertIsInstance(body[name], list)
+                self.assertTrue(all(isinstance(group, str) for group in body[name]), body)
+                self.assertEqual(sorted(body[name]), sorted(value))
+            else:
+                self.assertIs(type(body[name]), int, name)             # a number: no string, and no true or false
+                self.assertEqual(body[name], value, name)
+        return body
+
+    def assert_view_refusal(self, answer: tuple, status: int, code: str, groups=None) -> dict:
+        """A refusal of one of the two views that take `group=` and
+        `lead_agent=`, which refuse in the same form (R5.42, R5.19, R5.36)."""
+        got, body = answer
+        self.assertIsInstance(body, dict, answer)
+        self.assertEqual((got, body.get("refusal_reason")), (status, code), body)
+        self.assert_words(body)
+        if groups is not None:
+            self.assertEqual(sorted(body), ["error", "groups", "refusal_reason"])
+            self.assertIsInstance(body["groups"], list)
+            self.assertEqual(sorted(body["groups"]), sorted(groups))
+        return body
+
+    def assert_error_alone(self, answer: tuple, status: int) -> None:
+        """Every other refusal of the local API has `error` alone (R5.42)."""
+        got, body = answer
+        self.assertEqual(got, status, answer)
+        self.assertEqual(sorted(body), ["error"], body)
+        self.assertIsInstance(body["error"], str)
+        self.assertTrue(body["error"].strip())
+
+
+class Local(Refusals, unittest.TestCase):
     """The local API of the grange `djp3`, on a clock the test moves."""
     groups = (("default", KEY),)
 
@@ -55,18 +150,29 @@ class Local(unittest.TestCase):
         self.app = LocalApp(self.store, self.stats, BUILD)
 
     def put_statement(self, value) -> tuple:
-        """(status, why) as the route answers it: a body that is not a
-        well-formed statement is the 400 the handler makes of it."""
+        """(status, body) as LocalApp answers a statement put to it: the body
+        is None when it is taken, and otherwise the refusal of R5.42, held to
+        the table here whichever row it is. A body that is not a well-formed
+        statement reaches no check of LocalApp's: it raises, and the route
+        answers the 400 and gives it its code, which the tests over HTTP look
+        at. Here such a body gives its status and its words."""
         try:
-            return self.app.put_statement(value.to_json() if hasattr(value, "to_json") else value)
+            answer = self.app.put_statement(value.to_json() if hasattr(value, "to_json") else value)
         except ValidationError as e:
-            return e.status, e.message
+            return e.status, {"error": e.message}
+        if answer != (204, None):
+            self.assert_in_the_table(answer, STATEMENT_CODES - BEFORE_ANY_CHECK)
+        return answer
 
     def put_key(self, value) -> tuple:
+        """The same for a key entry put."""
         try:
-            return self.app.put_key(value.to_json() if hasattr(value, "to_json") else value)
+            answer = self.app.put_key(value.to_json() if hasattr(value, "to_json") else value)
         except ValidationError as e:
-            return e.status, e.message
+            return e.status, {"error": e.message}
+        if answer != (204, None):
+            self.assert_in_the_table(answer, ENTRY_CODES - BEFORE_ANY_CHECK)
+        return answer
 
     def later(self, seconds: float = 300) -> int:
         """A time `seconds` ahead of this grange's clock, as `expires_at` writes one."""
@@ -76,6 +182,13 @@ class Local(unittest.TestCase):
         """All that a refusal must leave as it was."""
         return (self.store.picture(), [self.store.mesh_view(name) for name in self.store.cfg.group_names],
                 list(self.store.events), self.app.health())
+
+    def kept(self) -> tuple:
+        """The part of that which no clock moves: the board, the lead agents
+        remembered in each group, what was handed on, and the count of statements put."""
+        return (self.store.picture(),
+                [self.store.mesh_view(name)["lead_agents"] for name in self.store.cfg.group_names],
+                list(self.store.events), self.store.statements_put)
 
     def kinds(self) -> list:
         """What the Store has handed on to be pushed, in order (R6.23)."""
@@ -180,19 +293,18 @@ class GroupOfOneTest(Local):
         self.assertEqual(self.app.group_of("lead_agent=alice-web&group=default"), ("default", None))
 
     def test_a_group_it_does_not_carry_is_404(self):
-        """R5.19."""
+        """R5.19, and R5.42: `group_not_carried` with `groups`."""
         name, refusal = self.app.group_of("group=staging")
         self.assertIsNone(name)
-        self.assertEqual(refusal[0], 404)
-        self.assertIsInstance(refusal[1]["error"], str)
+        self.assert_view_refusal(refusal, 404, "group_not_carried", groups=["default"])
 
     def test_a_name_that_breaks_the_rule_is_400(self):
-        """R5.19, with the rule of section 7."""
+        """R5.19 with the rule of section 7, and R5.42: `malformed`."""
         for query in ("group=Default", "group=", "group=-default", "group=default-", "group=de%20fault",
                       "group=default%0A", "group=" + "x" * 57, "group=%1B%5B2J"):
             name, refusal = self.app.group_of(query)
             self.assertIsNone(name, query)
-            self.assertEqual(refusal[0], 400, query)
+            self.assert_view_refusal(refusal, 400, "malformed")
 
 
 class GroupOfSeveralTest(Local):
@@ -200,14 +312,11 @@ class GroupOfSeveralTest(Local):
     groups = (("staging", ""), ("default", KEY), ("scratch", ""))
 
     def test_leaving_it_out_is_400_and_the_refusal_lists_the_groups_carried(self):
-        """R5.19."""
+        """R5.19, and R5.42: `group_required` with `groups`."""
         for query in ("", "lead_agent=alice-web", "groups=default", "Group=default"):
             name, refusal = self.app.group_of(query)
             self.assertIsNone(name)
-            status, body = refusal
-            self.assertEqual(status, 400, query)
-            self.assertIsInstance(body["error"], str)
-            self.assertEqual(sorted(body["groups"]), ["default", "scratch", "staging"])
+            self.assert_view_refusal(refusal, 400, "group_required", groups=["default", "scratch", "staging"])
 
     def test_each_group_carried_can_be_named(self):
         """R5.19."""
@@ -215,19 +324,19 @@ class GroupOfSeveralTest(Local):
             self.assertEqual(self.app.group_of(f"group={group}"), (group, None))
             self.assertEqual(self.app.group_of(f"lead_agent=alice-web&group={group}"), (group, None))
 
-    def test_a_name_that_breaks_the_rule_is_400_and_lists_them_too(self):
-        """R5.19: so is a name that breaks the rule for one."""
+    def test_a_name_that_breaks_the_rule_is_400(self):
+        """R5.19, and R5.42: `malformed`, for a name that breaks the rule."""
         for query in ("group=Default", "group=", "group=default%0A", "group=de%20fault"):
-            name, (status, body) = self.app.group_of(query)
-            self.assertEqual((name, status), (None, 400), query)
-            self.assertEqual(sorted(body["groups"]), ["default", "scratch", "staging"])
+            name, refusal = self.app.group_of(query)
+            self.assertIsNone(name, query)
+            self.assert_view_refusal(refusal, 400, "malformed")
 
     def test_a_group_not_carried_is_404(self):
-        """R5.19."""
+        """R5.19, and R5.42: `group_not_carried` with `groups`."""
         for query in ("group=other", "group=default-2", "group=stagin"):
-            name, (status, body) = self.app.group_of(query)
-            self.assertEqual((name, status), (None, 404), query)
-            self.assertIsInstance(body["error"], str)
+            name, refusal = self.app.group_of(query)
+            self.assertIsNone(name, query)
+            self.assert_view_refusal(refusal, 404, "group_not_carried", groups=["default", "scratch", "staging"])
 
 
 # --------------------------------------------------------------------------- PUT /v1/statement
@@ -276,7 +385,7 @@ class PutStatementTest(Signed):
                        {"github_account": "alice", "agent_name": "acme-web-pr-102 review", "state": "waiting"}]}]})
 
     def test_a_body_that_is_not_a_well_formed_statement_is_400(self):
-        """R4.16."""
+        """R4.16. Over HTTP its code is `malformed` (R5.42)."""
         self.known()
         good = self.statement().to_json()
         before = self.state()
@@ -293,49 +402,62 @@ class PutStatementTest(Signed):
         for name in good["signed"]:
             cases.append({**good, "signed": {k: v for k, v in good["signed"].items() if k != name}})
         for case in cases:
-            status, why = self.put_statement(case)
+            status, body = self.put_statement(case)
             self.assertEqual(status, 400, repr(case)[:80])
-            self.assertTrue(why)
-            self.assertLess(len(why), 200)
+            self.assertTrue(body["error"])
+            self.assertLess(len(body["error"]), 200)
         self.assertEqual(self.state(), before)
 
-    def test_a_group_this_grange_does_not_carry_or_has_no_key_for_is_409(self):
-        """R5.1: it carries the statement's group, with a super user key for it."""
+    def test_a_group_this_grange_does_not_carry_is_409_and_names_the_groups_it_does(self):
+        """R5.1, and R5.42: `group_not_carried`, with `groups`, the names of the groups it carries."""
         self.known()
         before = self.state()
-        for group in ("other", "scratch"):
+        for group in ("other", "default-2"):
             stmt = self.lead.signer.statement("alice-web", 1, self.later(), [], group=group)
-            status, why = self.put_statement(stmt)
-            self.assertEqual(status, 409, group)
-            self.assertIn(group, why)                           # a refusal says which of these failed
+            self.assert_refusal(self.put_statement(stmt), "group_not_carried",
+                                groups=["default", "staging", "scratch"])
+        self.assertEqual(self.state(), before)
+
+    def test_a_group_carried_with_no_super_user_key_is_409(self):
+        """R5.1, and R5.42: `group_without_superuser_key`. It takes nothing for the group."""
+        self.known()
+        before = self.state()
+        stmt = self.lead.signer.statement("alice-web", 1, self.later(), [], group="scratch")
+        self.assert_refusal(self.put_statement(stmt), "group_without_superuser_key")
         self.assertEqual(self.state(), before)
 
     def test_no_entry_remembered_for_the_lead_agent_is_409_and_says_so(self):
-        """R5.1: so that the lead agent knows the entry has to be put first."""
+        """R5.1, and R5.42: `no_key_entry`, so that the lead agent knows the entry has to be put first."""
         before = self.state()
-        status, why = self.put_statement(self.statement())
-        self.assertEqual(status, 409)
-        self.assertRegex(why, r"\b(no|none)\b")
+        self.assert_refusal(self.put_statement(self.statement()), "no_key_entry")
         self.assertEqual(self.state(), before)
 
     def test_an_entry_with_another_key_serial_is_409_and_says_which_it_remembers(self):
-        """R5.1: so that the lead agent knows it has to sign with the newer key."""
+        """R5.1, and R5.42: `key_serial_mismatch` with `key_serial_remembered`,
+        so that the lead agent knows it has to sign with the newer key."""
         lead = Lead(self.boss, "alice-web", key_serial=41)
         self.known(lead)
         before = self.state()
         for named in (40, 42, 1):
             stmt = lead.signer.statement("alice-web", 1, self.later(), [], key_serial=named)
-            status, why = self.put_statement(stmt)
-            self.assertEqual(status, 409, named)
-            self.assertIn("41", why)
+            self.assert_refusal(self.put_statement(stmt), "key_serial_mismatch", key_serial_remembered=41)
         self.assertEqual(self.state(), before)
         self.assertEqual(self.put_statement(lead.statement(self.later(), [])), (204, None))
+
+    def test_after_a_new_key_a_statement_the_first_key_signed_is_told_the_serial_remembered(self):
+        """Step 8 of 4.6, put to the local API: key serial 2 is remembered, and key serial 1 is named."""
+        first = self.lead.signer
+        self.known()
+        self.put_statement(self.statement(serial=15))
+        self.assertEqual(self.put_key(self.lead.new_key()), (204, None))
+        old = first.statement("alice-web", 16, self.later(), [], key_serial=1)
+        self.assert_refusal(self.put_statement(old), "key_serial_mismatch", key_serial_remembered=2)
 
     def test_an_entry_in_another_group_is_no_entry_in_this_one(self):
         """R5.1: it remembers, in that group, an entry for the lead agent."""
         in_staging = self.second.entry("alice-web", group="staging", public_key=self.lead.signer.public)
         self.assertEqual(self.put_key(in_staging), (204, None))
-        self.assertEqual(self.put_statement(self.statement())[0], 409)              # made for `default`
+        self.assert_refusal(self.put_statement(self.statement()), "no_key_entry")     # made for `default`
         made_for_staging = self.lead.signer.statement("alice-web", 1, self.later(), [], group="staging")
         self.assertEqual(self.put_statement(made_for_staging), (204, None))
         self.assertEqual((sorted(board(self.store, "staging")), board(self.store, "default")), (["alice-web"], {}))
@@ -343,7 +465,7 @@ class PutStatementTest(Signed):
     def test_a_statement_that_is_not_verified_is_403(self):
         """R5.1, R4.17, and step 7 of 4.6: signed with a key no super user
         signed, signed with the key of another lead agent, or changed after it
-        was signed."""
+        was signed. R5.42: `signature_invalid`."""
         bob = Lead(self.boss, "bob-docs")
         self.known()
         self.known(bob)
@@ -357,35 +479,36 @@ class PutStatementTest(Signed):
         for forged in (self.outsider.statement("alice-web", 1, self.later(), []),
                        bob.signer.statement("alice-web", 1, self.later(), [agent("acme-web-pr-98")]),
                        changed, renamed, later):
-            status, why = self.put_statement(forged)
-            self.assertEqual(status, 403)
-            self.assertTrue(why)
+            self.assert_refusal(self.put_statement(forged), "signature_invalid")
         self.assertEqual(self.state(), before)
 
     def test_a_statement_that_has_expired_is_409_and_gives_both_times(self):
-        """R5.1, R4.20: already expired by this grange's clock."""
+        """R5.1, R4.20, and R5.42: `expired`, with `expires_at`, the
+        statement's own, and `grange_clock`, this grange's clock when it
+        refused, in the same milliseconds."""
         self.known()
-        before = self.state()
-        now = self.store.now_ms()
-        for expires_at in (now, now - 1, now - 600_000, 1):
-            status, why = self.put_statement(self.lead.statement(expires_at, []))
-            self.assertEqual(status, 409, expires_at)
-            self.assertIn(str(expires_at), why)                 # the statement's time
-            self.assertIn(str(now), why)                        # and this grange's clock
-        self.assertEqual(self.state(), before)
+        before = self.kept()
+        for back in (0, 1, 600_000):
+            self.clock.advance(1.5)                             # the clock is read at each refusal
+            now = self.store.now_ms()
+            self.assert_refusal(self.put_statement(self.lead.statement(now - back, [])), "expired",
+                                expires_at=now - back, grange_clock=now)
+        self.assert_refusal(self.put_statement(self.lead.statement(1, [])), "expired",
+                            expires_at=1, grange_clock=self.store.now_ms())
+        self.assertEqual(self.kept(), before)
 
     def test_a_statement_that_expires_more_than_72_hours_ahead_is_409_and_gives_both_times(self):
-        """R5.1, R4.20: 259,200 seconds."""
+        """R5.1, R4.20: 259,200 seconds. R5.42: `expires_too_far_ahead`, with `expires_at` and `grange_clock`."""
         self.known()
-        before = self.state()
-        now = self.store.now_ms()
+        before = self.kept()
         self.assertEqual(HOURS_72_MS, 259_200 * 1000)
-        for expires_at in (now + HOURS_72_MS + 1, now + HOURS_72_MS + 60_000, now + 365 * 24 * 3600 * 1000):
-            status, why = self.put_statement(self.lead.statement(expires_at, []))
-            self.assertEqual(status, 409, expires_at)
-            self.assertIn(str(expires_at), why)
-            self.assertIn(str(now), why)
-        self.assertEqual(self.state(), before)
+        for beyond in (1, 60_000, 362 * 24 * 3600 * 1000):
+            self.clock.advance(1.5)
+            now = self.store.now_ms()
+            expires_at = now + HOURS_72_MS + beyond
+            self.assert_refusal(self.put_statement(self.lead.statement(expires_at, [])), "expires_too_far_ahead",
+                                expires_at=expires_at, grange_clock=now)
+        self.assertEqual(self.kept(), before)
 
     def test_the_first_and_the_last_moment_a_statement_may_expire_at(self):
         """R4.20: held while the clock reads earlier than `expires_at`, and not more than 72 hours ahead."""
@@ -394,18 +517,20 @@ class PutStatementTest(Signed):
         self.assertEqual(self.put_statement(self.lead.statement(now + 1, [])), (204, None))
         self.assertEqual(self.put_statement(self.lead.statement(now + HOURS_72_MS, [])), (204, None))
 
-    def test_a_statement_that_is_not_newer_is_409_and_gives_the_serials_on_both_sides(self):
-        """R5.1, R4.19, and step 5 of 4.6: statement 14 put again answers 409, because the grange holds 15."""
+    def test_a_statement_that_is_not_newer_is_409_and_gives_the_serials_of_the_newest_taken(self):
+        """R5.1, R4.19, and R5.42: `not_newer`, with `key_serial_taken` and
+        `statement_serial_taken`, those of the newest this grange has taken.
+        The statement's own serials are the lead agent's to know."""
         self.known()
         self.assertEqual(self.put_statement(self.statement(serial=907)), (204, None))
         before = self.state()
         for serial in (907, 903, 1):
-            status, why = self.put_statement(self.statement(serial=serial, agents=[agent("acme-web-pr-102 review")]))
-            self.assertEqual(status, 409, serial)
-            self.assertIn(str(serial), why)
-            self.assertIn("907", why)
+            stmt = self.statement(serial=serial, agents=[agent("acme-web-pr-102 review")])
+            self.assert_refusal(self.put_statement(stmt), "not_newer", key_serial_taken=1, statement_serial_taken=907)
         self.assertEqual(self.state(), before)
         self.assertEqual(self.put_statement(self.statement(serial=908)), (204, None))
+        self.assert_refusal(self.put_statement(self.statement(serial=907)), "not_newer",
+                            key_serial_taken=1, statement_serial_taken=908)
 
     def test_the_serials_are_still_remembered_after_the_statement_has_expired(self):
         """R4.19: a grange keeps the two serials of the newest it has taken."""
@@ -414,50 +539,46 @@ class PutStatementTest(Signed):
         self.clock.advance(6)
         self.store.expire()                                     # the ticker's run
         self.assertEqual(board(self.store), {})
-        self.assertEqual(self.put_statement(self.statement(serial=14))[0], 409)
-        self.assertEqual(self.put_statement(self.statement(serial=15))[0], 409)
+        for serial in (14, 15):
+            self.assert_refusal(self.put_statement(self.statement(serial=serial)), "not_newer",
+                                key_serial_taken=1, statement_serial_taken=15)
         self.assertEqual(self.put_statement(self.statement(serial=16)), (204, None))
 
     def test_the_checks_come_in_their_order(self):
-        """R5.1: well formed, the group, the entry, the signature, the time, newer."""
+        """R5.1, R5.42: well formed, the group, the entry, the signature, the
+        time, newer. A statement that fails several is answered with the code
+        of the first."""
         lead = Lead(self.boss, "alice-web", key_serial=41)
         self.known(lead)
         self.assertEqual(self.put_statement(lead.statement(self.later(), [], serial=907)), (204, None))
         before = self.state()
         now = self.store.now_ms()
-        forged, expired = self.outsider, now - 1
+        forged, expired, far = self.outsider, now - 1, now + HOURS_72_MS + 1
 
-        # not well formed, and for a group not carried: 400
         malformed = forged.statement("carol", 1, expired, [], group="other").to_json()
         malformed["signed"]["statement_serial"] = 0
-        self.assertEqual(self.put_statement(malformed)[0], 400)
-        # a group not carried, no entry, a forged signature, expired: the group
-        status, why = self.put_statement(forged.statement("carol", 1, expired, [], group="other"))
-        self.assertEqual(status, 409)
-        self.assertIn("other", why)
-        # no entry, a forged signature, expired: the entry
-        status, why = self.put_statement(forged.statement("carol", 1, expired, []))
-        self.assertEqual(status, 409)
-        self.assertNotIn(str(now), why)
-        # another key serial than the one remembered, a forged signature, expired, not newer: the entry
-        status, why = self.put_statement(forged.statement("alice-web", 1, expired, [], key_serial=40))
-        self.assertEqual(status, 409)
-        self.assertNotIn(str(now), why)
-        # a forged signature, expired, not newer: the signature
-        self.assertEqual(self.put_statement(forged.statement("alice-web", 1, expired, [], key_serial=41))[0], 403)
-        # expired, and not newer: the time
-        status, why = self.put_statement(lead.statement(expired, [], serial=1))
-        self.assertEqual(status, 409)
-        self.assertIn(str(now), why)
-        # too far ahead, and not newer: the time
-        status, why = self.put_statement(lead.statement(now + HOURS_72_MS + 1, [], serial=1))
-        self.assertEqual(status, 409)
-        self.assertIn(str(now), why)
-        # not newer alone
-        status, why = self.put_statement(lead.statement(self.later(), [], serial=1))
-        self.assertEqual(status, 409)
-        self.assertNotIn(str(now), why)
-        self.assertIn("907", why)
+        self.assertEqual(self.put_statement(malformed)[0], 400)             # not well formed, before the group
+        fails_several = (
+            # the group, before the entry, the signature, and the time
+            (forged.statement("carol", 1, expired, [], group="other"), "group_not_carried"),
+            (forged.statement("carol", 1, expired, [], group="scratch"), "group_without_superuser_key"),
+            # the entry, before the signature, the time, and newer
+            (forged.statement("carol", 1, expired, []), "no_key_entry"),
+            (forged.statement("alice-web", 1, expired, [], key_serial=40), "key_serial_mismatch"),
+            (forged.statement("alice-web", 1, far, [], key_serial=42), "key_serial_mismatch"),
+            # the signature, before the time and newer
+            (forged.statement("alice-web", 1, expired, [], key_serial=41), "signature_invalid"),
+            (forged.statement("alice-web", 1, far, [], key_serial=41), "signature_invalid"),
+            # the time, before newer
+            (lead.statement(expired, [], serial=1), "expired"),
+            (lead.statement(far, [], serial=1), "expires_too_far_ahead"),
+            # and newer alone
+            (lead.statement(self.later(), [], serial=1), "not_newer"),
+        )
+        for stmt, code in fails_several:
+            with self.subTest(code):
+                status, body = self.put_statement(stmt)
+                self.assertEqual((status, body["refusal_reason"]), (REFUSALS[code][0], code))
         self.assertEqual(self.state(), before)
 
     def test_a_statement_of_any_lead_agent_is_taken(self):
@@ -572,7 +693,7 @@ class PutKeyTest(Signed):
         self.assertEqual(self.store.events[0].key_entry, self.lead.entry)
 
     def test_a_body_that_is_not_a_well_formed_entry_is_400(self):
-        """R4.11."""
+        """R4.11. Over HTTP its code is `malformed` (R5.42)."""
         good = self.lead.entry.to_json()
         before = self.state()
         cases = [{}, [], None, "x", {"sig": good["sig"]}, {"signed": good["signed"]},
@@ -587,22 +708,29 @@ class PutKeyTest(Signed):
         cases.append({**good, "signed": {**{k: v for k, v in good["signed"].items() if k != "lead_agent"},
                                          "grange": "alice-web"}})          # the name of release 1.1.0
         for case in cases:
-            status, why = self.put_key(case)
+            status, body = self.put_key(case)
             self.assertEqual(status, 400, repr(case)[:80])
-            self.assertLess(len(why), 200)
+            self.assertTrue(body["error"])
+            self.assertLess(len(body["error"]), 200)
         self.assertEqual(self.state(), before)
 
-    def test_a_group_this_grange_does_not_carry_or_has_no_key_for_is_409(self):
-        """R5.29."""
+    def test_a_group_this_grange_does_not_carry_is_409_and_names_the_groups_it_does(self):
+        """R5.29, and R5.42: `group_not_carried`, with `groups`."""
         before = self.state()
-        for group in ("other", "scratch"):
-            status, why = self.put_key(self.boss.entry("alice-web", group=group))
-            self.assertEqual(status, 409, group)
-            self.assertIn(group, why)
+        for group in ("other", "default-2"):
+            self.assert_refusal(self.put_key(self.boss.entry("alice-web", group=group)), "group_not_carried",
+                                groups=["default", "staging", "scratch"])
+        self.assertEqual(self.state(), before)
+
+    def test_a_group_carried_with_no_super_user_key_is_409(self):
+        """R5.29, and R5.42: `group_without_superuser_key`."""
+        before = self.state()
+        self.assert_refusal(self.put_key(self.boss.entry("alice-web", group="scratch")),
+                            "group_without_superuser_key")
         self.assertEqual(self.state(), before)
 
     def test_an_entry_the_groups_super_user_did_not_sign_is_403(self):
-        """R5.29, R4.12, and step 3 of the example in 5.6: nothing is remembered."""
+        """R5.29, R4.12, and step 3 of the example in 5.6: nothing is remembered. R5.42: `signature_invalid`."""
         before = self.state()
         raised = self.lead.entry.to_json()
         raised["signed"]["key_serial"] = 2
@@ -614,27 +742,24 @@ class PutKeyTest(Signed):
                       self.second.entry("alice-web", group="default"),     # another group's super user
                       self.boss.entry("alice-web", group="staging"),
                       raised, renamed, rekeyed):
-            status, why = self.put_key(entry)
-            self.assertEqual(status, 403)
-            self.assertTrue(why)
+            self.assert_refusal(self.put_key(entry), "signature_invalid")
         self.assertEqual(self.state(), before)
 
     def test_a_serial_lower_than_the_one_remembered_is_409(self):
-        """R5.29, R4.14, and step 6 of the example in 5.6: the first entry put again."""
+        """R5.29, R4.14, and step 6 of the example in 5.6: the first entry put
+        again. R5.42: `key_serial_lower`, with `key_serial_remembered`."""
         first = self.lead.entry
         self.put_key(first)
         second = self.lead.new_key()
         self.assertEqual(self.put_key(second), (204, None))
         before = self.state()
-        status, why = self.put_key(first)
-        self.assertEqual(status, 409)
-        self.assertTrue(why)
+        self.assert_refusal(self.put_key(first), "key_serial_lower", key_serial_remembered=2)
         self.assertEqual(self.state(), before)
         self.assertEqual(self.store.key_entry("default", "alice-web"), second)
         seventh = self.boss.entry("alice-web", key_serial=7)
         self.assertEqual(self.put_key(seventh), (204, None))
         for older in (first, second, self.boss.entry("alice-web", key_serial=6)):
-            self.assertEqual(self.put_key(older)[0], 409)
+            self.assert_refusal(self.put_key(older), "key_serial_lower", key_serial_remembered=7)
         self.assertEqual(self.lead_agents()[0]["key_serial"], 7)
 
     def test_the_same_entry_put_again_changes_nothing_and_is_pushed_again(self):
@@ -686,20 +811,50 @@ class PutKeyTest(Signed):
         self.assertEqual(board(self.store)["alice-web"]["key"], newer.to_json())
 
     def test_the_checks_come_in_their_order(self):
-        """R5.29: well formed, the group, the signature, the serial."""
+        """R5.29, R5.42: well formed, the group, the signature, the serial. An
+        entry that fails several is answered with the code of the first."""
         self.put_key(self.boss.entry("alice-web", key_serial=5))
         before = self.state()
         malformed = self.outsider.entry("alice-web", group="other").to_json()
         malformed["signed"]["key_serial"] = 0
-        self.assertEqual(self.put_key(malformed)[0], 400)                    # before the group
-        status, why = self.put_key(self.outsider.entry("alice-web", group="other", key_serial=1))
-        self.assertEqual(status, 409)                                        # the group, before the signature
-        self.assertIn("other", why)
-        self.assertEqual(self.put_key(self.outsider.entry("alice-web", key_serial=1))[0], 403)   # before the serial
-        self.assertEqual(self.put_key(self.outsider.entry("alice-web", key_serial=9))[0], 403)
-        self.assertEqual(self.put_key(self.boss.entry("alice-web", key_serial=4))[0], 409)
+        self.assertEqual(self.put_key(malformed)[0], 400)                    # not well formed, before the group
+        fails_several = (
+            (self.outsider.entry("alice-web", group="other", key_serial=1), "group_not_carried"),
+            (self.outsider.entry("alice-web", group="scratch", key_serial=1), "group_without_superuser_key"),
+            (self.outsider.entry("alice-web", key_serial=1), "signature_invalid"),       # before the serial
+            (self.outsider.entry("alice-web", key_serial=9), "signature_invalid"),
+            (self.boss.entry("alice-web", key_serial=4), "key_serial_lower"),
+        )
+        for entry, code in fails_several:
+            with self.subTest(code):
+                status, body = self.put_key(entry)
+                self.assertEqual((status, body["refusal_reason"]), (REFUSALS[code][0], code))
         self.assertEqual(self.state(), before)
         self.assertEqual(self.put_key(self.boss.entry("alice-web", key_serial=6)), (204, None))   # 9 raised nothing
+
+    def test_one_lead_agent_more_than_the_cap_is_409(self):
+        """R5.29, R5.17: a grange remembers key entries for at most 1000 lead
+        agents of a group. R5.42: `too_many_lead_agents`, with
+        `lead_agents_remembered`. It is the last check, after the signature;
+        an entry for a lead agent already remembered is still taken."""
+        key = self.lead.signer.public
+        for i in range(1000):
+            self.assertEqual(self.app.put_key(self.boss.entry(f"lead-{i:04d}", public_key=key).to_json()),
+                             (204, None))
+        self.assertEqual(len(self.lead_agents()), 1000)
+        before = self.kept()
+        self.assert_refusal(self.put_key(self.boss.entry("alice-web", public_key=key)), "too_many_lead_agents",
+                            lead_agents_remembered=1000)
+        self.assert_refusal(self.put_key(self.outsider.entry("alice-web", public_key=key)), "signature_invalid")
+        self.assert_refusal(self.put_key(self.boss.entry("alice-web", group="other")), "group_not_carried",
+                            groups=["default", "staging", "scratch"])
+        self.assertEqual(self.kept(), before)
+        self.assertEqual(self.put_key(self.boss.entry("lead-0007", public_key=key, key_serial=2)), (204, None))
+        self.assert_refusal(self.put_key(self.boss.entry("lead-0007", public_key=key, key_serial=1)),
+                            "key_serial_lower", key_serial_remembered=2)
+        in_staging = self.second.entry("alice-web", group="staging", public_key=key)
+        self.assertEqual(self.put_key(in_staging), (204, None))              # the cap is each group's own
+        self.assertEqual(len(self.lead_agents()), 1000)
 
     def test_which_lead_agent_the_entry_is_for_does_not_matter(self):
         """R5.29: a super user puts every entry to one grange."""
@@ -732,8 +887,112 @@ class PutKeyTest(Signed):
         self.assertLess(len(json.dumps(self.lead.entry.to_json(), indent=8)), 8192)
 
 
+class WhatARefusalSaysTest(Signed):
+    """R5.42: the words, the code, and the numbers as fields, with its two examples."""
+
+    def test_the_example_exactly_as_written(self):
+        """Alice's lead agent, started again, signs statement 14 when her
+        grange has taken 15, and is answered 409 with the object R5.42 prints.
+        So it signs 16 without asking anything."""
+        self.known()
+        self.assertEqual(self.put_statement(self.statement(serial=15)), (204, None))
+        answer = self.put_statement(self.statement(serial=14))
+        self.assertEqual(answer, (409, EXAMPLE_REFUSAL))
+        self.assert_refusal(answer, "not_newer", key_serial_taken=1, statement_serial_taken=15)
+        sixteen = answer[1]["statement_serial_taken"] + 1
+        self.assertEqual(self.put_statement(self.statement(serial=sixteen)), (204, None))
+        self.assertEqual(board(self.store)["alice-web"]["statement_serial"], 16)
+
+    def test_a_clock_ten_minutes_slow_is_answered_with_both_times(self):
+        """The second example: a lead agent whose machine's clock is ten
+        minutes slow is answered `expired` with both times, and can say by how
+        much the two clocks differ."""
+        self.known()
+        lead_clock = self.store.now_ms() - 600_000              # the lead agent's clock, read as it signs
+        stmt = self.lead.statement(lead_clock + 300_000, [])    # to expire five minutes on by that clock
+        body = self.assert_refusal(self.put_statement(stmt), "expired",
+                                   expires_at=lead_clock + 300_000, grange_clock=self.store.now_ms())
+        self.assertEqual(body["grange_clock"] - lead_clock, 600_000)
+        self.assertEqual(body["expires_at"], stmt.expires_at)
+
+    def test_the_fields_are_numbers_whatever_their_size(self):
+        """Each number the refusal speaks of is a field of its own, so no
+        program has to read one out of the words: up to the largest serial of R4.11."""
+        top = 9007199254740991
+        lead = Lead(self.boss, "alice-web", key_serial=top - 1)
+        self.known(lead)
+        self.assertEqual(self.put_statement(lead.statement(self.later(), [], serial=top)), (204, None))
+        self.assert_refusal(self.put_statement(lead.statement(self.later(), [], serial=top - 1)), "not_newer",
+                            key_serial_taken=top - 1, statement_serial_taken=top)
+        named = lead.signer.statement("alice-web", 1, self.later(), [], key_serial=top)
+        self.assert_refusal(self.put_statement(named), "key_serial_mismatch", key_serial_remembered=top - 1)
+        self.assert_refusal(self.put_key(self.boss.entry("alice-web", key_serial=top - 2)), "key_serial_lower",
+                            key_serial_remembered=top - 1)
+
+    def test_every_refusal_through_local_app_has_a_code_of_the_table_and_no_other(self):
+        """Each row of the table that comes after the body is read, once for
+        each route it is for. The two rows before that, `body_too_large` and
+        `malformed`, are the route's own and are looked at over HTTP."""
+        now = self.store.now_ms()
+        self.known()
+        self.put_statement(self.statement(serial=5))
+        self.put_key(self.boss.entry("bob-docs", key_serial=3))
+        statements = (self.lead.signer.statement("alice-web", 6, self.later(), [], group="other"),
+                      self.lead.signer.statement("alice-web", 6, self.later(), [], group="scratch"),
+                      Lead(self.boss, "carol").statement(self.later(), []),
+                      self.lead.signer.statement("alice-web", 6, self.later(), [], key_serial=2),
+                      self.outsider.statement("alice-web", 6, self.later(), []),
+                      self.lead.statement(now, [], serial=6),
+                      self.lead.statement(now + HOURS_72_MS + 1, [], serial=6),
+                      self.lead.statement(self.later(), [], serial=5))
+        seen = {self.assert_in_the_table(self.put_statement(stmt)) for stmt in statements}
+        self.assertEqual(seen, STATEMENT_CODES - BEFORE_ANY_CHECK)
+        entries = (self.boss.entry("alice-web", group="other"), self.boss.entry("alice-web", group="scratch"),
+                   self.outsider.entry("alice-web"), self.boss.entry("bob-docs", key_serial=2))
+        seen = {self.assert_in_the_table(self.put_key(entry)) for entry in entries}
+        self.assertEqual(seen, ENTRY_CODES - BEFORE_ANY_CHECK - {"too_many_lead_agents"})    # that one has its own test
+
+    def test_the_table_has_a_row_for_each_route(self):
+        """R5.42: five rows are a statement's alone, two an entry's alone, and five are for both."""
+        self.assertEqual((len(REFUSALS), len(STATEMENT_ONLY), len(ENTRY_ONLY)), (12, 5, 2))
+        self.assertEqual((len(STATEMENT_CODES), len(ENTRY_CODES), len(STATEMENT_CODES & ENTRY_CODES)), (10, 7, 5))
+        self.assertEqual({status for status, _ in REFUSALS.values()}, {400, 403, 409, 413})
+
+
+class TheRequirementsTest(unittest.TestCase):
+    """The table and the example these tests hold the code to are the ones R5.42 prints."""
+
+    @unittest.skipUnless(REQUIREMENTS.is_file(), "the requirements are not in the image")
+    def setUp(self):
+        text = REQUIREMENTS.read_text(encoding="utf-8")
+        start = text.index("- **R5.42**")
+        self.section = text[start:text.index("- **R5.2**", start)]
+
+    def test_the_table(self):
+        rows, statement_only, entry_only = {}, set(), set()
+        for line in self.section.splitlines():
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) == 4 and cells[0].isdigit():
+                code = cells[1].strip("`")
+                rows[code] = (int(cells[0]), tuple(re.findall(r"`([a-z_]+)`", cells[3])))
+                if cells[2].startswith("statement:"):
+                    statement_only.add(code)
+                if cells[2].startswith("entry:"):
+                    entry_only.add(code)
+        self.assertEqual(rows, REFUSALS)
+        self.assertEqual((statement_only, entry_only), (STATEMENT_ONLY, ENTRY_ONLY))
+
+    def test_the_example(self):
+        printed = re.search(r"```json\n(.*?)```", self.section, re.S).group(1)
+        self.assertEqual(json.loads(printed), EXAMPLE_REFUSAL)
+
+    def test_the_codes_of_the_views(self):
+        for code in ("group_required", "group_not_carried", "malformed"):
+            self.assertIn(f"`{code}`", self.section)
+
+
 @needs_openssl
-class TheExampleTest(unittest.TestCase):
+class TheExampleTest(Refusals, unittest.TestCase):
     """The key entry of 4.4 and the statement of 4.5, put to a grange at
     14:00:00 UTC on 2026-12-23, when the statement has five minutes left
     (step 2 of 4.6)."""
@@ -755,13 +1014,15 @@ class TheExampleTest(unittest.TestCase):
             "key": ENTRY, "agents": STATEMENT["signed"]["agents"]}]}])
 
     def test_the_statement_is_refused_before_its_entry_is_put_and_after_its_time(self):
-        """R5.1: 409 each time."""
-        self.assertEqual(self.app.put_statement(STATEMENT)[0], 409)
+        """R5.1, R5.42: `no_key_entry`, and then `expired` with both times."""
+        self.assert_refusal(self.app.put_statement(STATEMENT), "no_key_entry")
         self.app.put_key(ENTRY)
         self.clock.advance(300)                                 # 14:05:00, the time signed into it
-        status, why = self.app.put_statement(STATEMENT)
-        self.assertEqual(status, 409)
-        self.assertIn("1798034700000", why)
+        self.assert_refusal(self.app.put_statement(STATEMENT), "expired",
+                            expires_at=1798034700000, grange_clock=1798034700000)
+        self.clock.advance(600)
+        self.assert_refusal(self.app.put_statement(STATEMENT), "expired",
+                            expires_at=1798034700000, grange_clock=1798035300000)
 
     def test_the_example_statements_with_ten_agents_and_with_none(self):
         """4.5: the two other statements of the example file."""
@@ -772,10 +1033,10 @@ class TheExampleTest(unittest.TestCase):
         self.assertEqual(board(self.store)["alice-web"]["agents"], [])
 
     def test_a_grange_with_no_super_user_key_takes_neither(self):
-        """R4.12."""
+        """R4.12, R5.42: `group_without_superuser_key` for the entry and for the statement."""
         app = LocalApp(make_store("djp3", self.clock), Stats(self.clock), BUILD)
-        self.assertEqual(app.put_key(ENTRY)[0], 409)
-        self.assertEqual(app.put_statement(STATEMENT)[0], 409)
+        self.assert_refusal(app.put_key(ENTRY), "group_without_superuser_key")
+        self.assert_refusal(app.put_statement(STATEMENT), "group_without_superuser_key")
 
 
 # --------------------------------------------------------------------------- GET /v1/mesh/gossip
@@ -785,15 +1046,14 @@ class GossipParametersTest(Local):
     groups = (("default", KEY), ("staging", ""))
 
     def test_a_missing_empty_or_malformed_lead_agent_is_400(self):
-        """And example 8 of 5.5: no `lead_agent`, or `lead_agent=Not%20An%20Id`."""
+        """And example 8 of 5.5: no `lead_agent`, or `lead_agent=Not%20An%20Id`. R5.42: `malformed`."""
         for query in ("group=default", "group=default&lead_agent=", "group=default&lead_agent=Not%20An%20Id",
                       "group=default&lead_agent=Alice-web", "group=default&lead_agent=-alice",
                       "group=default&lead_agent=alice-", "group=default&lead_agent=alice%0A",
                       "group=default&lead_agent=" + "a" * 57, "group=default&lead_agent=%1B%5B2Jbob",
                       "group=default&lead=alice-web"):
-            status, body = self.app.gossip(query)
-            self.assertEqual(status, 400, query)
-            self.assertIsInstance(body["error"], str)
+            body = self.assert_view_refusal(self.app.gossip(query), 400, "malformed")
+            self.assertEqual(sorted(body), ["error", "refusal_reason"], query)
 
     def test_the_refusal_does_not_repeat_the_id(self):
         """R5.36."""
@@ -805,14 +1065,17 @@ class GossipParametersTest(Local):
             self.assertTrue(body["error"].isprintable())
 
     def test_the_group_is_as_r5_19_says(self):
-        """R5.36 with R5.19."""
-        status, body = self.app.gossip("lead_agent=alice-web")                  # several carried, none named
-        self.assertEqual((status, sorted(body["groups"])), (400, ["default", "staging"]))
-        self.assertEqual(self.app.gossip("lead_agent=alice-web&group=Default")[0], 400)
-        self.assertEqual(self.app.gossip("lead_agent=alice-web&group=other")[0], 404)
+        """R5.36 with R5.19, and the three refusals of R5.42 in their form."""
+        self.assert_view_refusal(self.app.gossip("lead_agent=alice-web"), 400, "group_required",
+                                 groups=["default", "staging"])                   # several carried, none named
+        self.assert_view_refusal(self.app.gossip(""), 400, "group_required", groups=["default", "staging"])
+        self.assert_view_refusal(self.app.gossip("lead_agent=alice-web&group=Default"), 400, "malformed")
+        self.assert_view_refusal(self.app.gossip("lead_agent=alice-web&group=other"), 404, "group_not_carried",
+                                 groups=["default", "staging"])
         for group in ("default", "staging"):
             status, body = self.app.gossip(f"lead_agent=alice-web&group={group}")
             self.assertEqual((status, body["group"]["name"]), (200, group))
+            self.assertNotIn("refusal_reason", body)
 
     def test_a_lead_agent_no_entry_is_remembered_for_is_200_with_both_lists_empty(self):
         """And example 8 of 5.5."""
@@ -1532,12 +1795,13 @@ class HealthCountsSignaturesTest(Signed):
 
 # --------------------------------------------------------------------------- over HTTP
 
-class Http(unittest.TestCase):
+class Http(Refusals, unittest.TestCase):
     """The local API on an in-process server, on loopback and a port the system picks."""
     groups = (("default", KEY),)
+    clock_type = SystemClock
 
     def setUp(self):
-        self.clock = SystemClock()
+        self.clock = self.clock_type()
         self.store = make_store("djp3", self.clock, groups=self.groups)
         self.fresh_cfg = freshness.Config.from_env({"GIT_COMMIT": "a" * 40, "GIT_REPO": "o/r",
                                                     "CHECK_TAG": "agent-grange-latest"})
@@ -1556,6 +1820,31 @@ class Http(unittest.TestCase):
         payload = raw if raw is not None else (None if body is None else json.dumps(body).encode())
         try:
             conn.request(method, path, body=payload)
+            resp = conn.getresponse()
+            data = resp.read()
+        finally:
+            conn.close()
+        return resp.status, (json.loads(data) if data else None)
+
+    def put(self, path: str, body=None, raw=None) -> tuple:
+        """A PUT to one of the two routes that take one. Whatever is refused
+        is held to the table of R5.42 here: a code of the table that the route
+        can give, under its status, with its fields and no others."""
+        answer = self.request("PUT", path, body, raw)
+        if answer != (204, None):
+            self.assert_in_the_table(answer, STATEMENT_CODES if path == "/v1/statement" else ENTRY_CODES)
+        return answer
+
+    def put_without_a_length(self, path: str, chunked: bool = False) -> tuple:
+        """A PUT with no Content-Length, or with a chunked body."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.putrequest("PUT", path)
+            if chunked:
+                conn.putheader("Transfer-Encoding", "chunked")
+            conn.endheaders()
+            if chunked:
+                conn.send(b"2\r\n{}\r\n0\r\n\r\n")
             resp = conn.getresponse()
             data = resp.read()
         finally:
@@ -1594,43 +1883,40 @@ class Http(unittest.TestCase):
 
 class HttpRoutesTest(Http):
     def test_a_statement_over_1_mib_is_413_before_it_is_read(self):
-        """R5.1: the first check."""
+        """R5.1: the first check. R5.42: `body_too_large`; it was not read."""
         for length in ((1 << 20) + 1, 1 << 30):
-            status, body = self.declared("/v1/statement", length)
-            self.assertEqual(status, 413)
-            self.assertIsInstance(body["error"], str)
+            self.assert_refusal(self.declared("/v1/statement", length), "body_too_large")
 
     def test_a_statement_of_exactly_1_mib_is_read(self):
-        """R5.1: at most 1 MiB."""
-        status, _ = self.request("PUT", "/v1/statement", raw=b"{}" + b" " * ((1 << 20) - 2))
-        self.assertEqual(status, 400)                           # read, and not a well-formed statement
+        """R5.1: at most 1 MiB. Read, it is not a well-formed statement: `malformed` (R5.42)."""
+        self.assert_refusal(self.put("/v1/statement", raw=b"{}" + b" " * ((1 << 20) - 2)), "malformed")
 
     def test_a_key_entry_over_8_kib_is_413_before_it_is_read(self):
-        """R5.29: the first check."""
+        """R5.29: the first check. R5.42: `body_too_large`, and `malformed` for one that is read."""
         for length in (8193, 1 << 20):
-            status, body = self.declared("/v1/key", length)
-            self.assertEqual(status, 413)
-            self.assertIsInstance(body["error"], str)
-        self.assertEqual(self.request("PUT", "/v1/key", raw=b" " * 8193)[0], 413)
-        self.assertEqual(self.request("PUT", "/v1/key", raw=b"{" * 8193)[0], 413)               # whatever it holds
-        self.assertEqual(self.request("PUT", "/v1/key", raw=b"{}" + b" " * 8190)[0], 400)       # 8 KiB is read
+            self.assert_refusal(self.declared("/v1/key", length), "body_too_large")
+        self.assert_refusal(self.put("/v1/key", raw=b" " * 8193), "body_too_large")
+        self.assert_refusal(self.put("/v1/key", raw=b"{" * 8193), "body_too_large")     # whatever it holds
+        self.assert_refusal(self.put("/v1/key", raw=b"{}" + b" " * 8190), "malformed")  # 8 KiB is read
 
     def test_a_body_that_is_not_json_or_not_what_the_route_takes_is_400(self):
-        """R9.10."""
+        """R9.10, and R5.42: `malformed`, with the words and nothing else beside it."""
         for path in ("/v1/statement", "/v1/key"):
-            for raw in (b"{", b"[]", b"NaN", b"\xff", b'{"signed": 3}', b'{"agents": []}', b"null"):
-                status, body = self.request("PUT", path, raw=raw)
-                self.assertEqual(status, 400, (path, raw))
-                self.assertIsInstance(body["error"], str)
+            for raw in (b"{", b"[]", b"NaN", b"\xff", b'{"signed": 3}', b'{"agents": []}', b"null", b"",
+                        b'{"signed": {}, "sig": ""}'):
+                with self.subTest(path=path, raw=raw):
+                    self.assert_refusal(self.put(path, raw=raw), "malformed")
+        # nested deeper than a reader goes, inside each route's limit
+        self.assert_refusal(self.put("/v1/statement", raw=b"[" * 400_000), "malformed")
+        self.assert_refusal(self.put("/v1/key", raw=b"[" * 8192), "malformed")
         self.assertEqual(self.request("GET", "/health")[0], 200)          # and the server carries on
 
     def test_a_put_with_no_length_is_400(self):
-        """R9.10: no body is read without its length."""
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        conn.putrequest("PUT", "/v1/statement")
-        conn.endheaders()
-        self.assertEqual(conn.getresponse().status, 400)
-        conn.close()
+        """R9.10: no body is read without its length. It is a refusal of the
+        route, so it has a code of the table (R5.42), and 400 has one row: `malformed`."""
+        for path in ("/v1/statement", "/v1/key"):
+            self.assert_refusal(self.put_without_a_length(path), "malformed")
+            self.assert_refusal(self.put_without_a_length(path, chunked=True), "malformed")
 
     def test_put_v1_farm_is_gone(self):
         """5.1, and step 7 of 4.6: there is no such route, and nothing unsigned puts an agent on a board."""
@@ -1688,7 +1974,8 @@ class HttpRoutesTest(Http):
         self.assertEqual(self.request("GET", "/version"), (200, BUILD))
 
     def test_every_route_is_503_while_the_image_is_stale(self):
-        """R5.16, R5.1, R5.19, R5.29."""
+        """R5.16, R5.1, R5.19, R5.29. R5.42: the 503 of a stale image has the
+        body of R5.16, and no code of the table."""
         self.make_stale()
         for method, path, body in (("GET", "/health", None), ("GET", "/version", None), ("GET", "/v1/agents", None),
                                    ("PUT", "/v1/statement", STATEMENT), ("PUT", "/v1/key", ENTRY),
@@ -1699,27 +1986,46 @@ class HttpRoutesTest(Http):
             status, reply = self.request(method, path, body)
             self.assertEqual(status, 503, (method, path))
             self.assertEqual(reply["tag_commit"], "b" * 40)
+            self.assertNotIn("refusal_reason", reply)
+        self.assertEqual(self.declared("/v1/statement", (1 << 20) + 1)[0], 503)
+        self.assertEqual(self.declared("/v1/key", 8193)[0], 503)
+
+    def test_every_other_refusal_of_the_local_api_has_error_alone(self):
+        """R5.42: no route, a method a route does not accept, a bad `after`
+        or `wait`, and what the ping route refuses."""
+        for method, path in (("GET", "/nope"), ("PUT", "/v1/farm"), ("PUT", "/v1/statements"), ("GET", "/v1/keys")):
+            self.assert_error_alone(self.request(method, path, {} if method == "PUT" else None), 404)
+        for method, path in (("GET", "/v1/statement"), ("POST", "/v1/statement"), ("DELETE", "/v1/statement"),
+                             ("GET", "/v1/key"), ("POST", "/v1/key"), ("DELETE", "/v1/key"),
+                             ("PUT", "/v1/agents"), ("PUT", "/v1/mesh"), ("POST", "/v1/mesh/gossip"),
+                             ("PUT", "/health"), ("GET", "/v1/tailnet/ping")):
+            self.assert_error_alone(self.request(method, path, {} if method in ("PUT", "POST") else None), 405)
+        for query in ("after=-1", "after=x", "after=1.5", "wait=-1", "wait=soon", "after=1&wait=nan"):
+            self.assert_error_alone(self.request("GET", f"/v1/agents?{query}"), 400)
+        self.assert_error_alone(self.request("POST", "/v1/tailnet/ping"), 400)
+        self.assert_error_alone(self.request("POST", "/v1/tailnet/ping?peer="), 400)
+        self.assert_error_alone(self.request("POST", "/v1/tailnet/ping?peer=alice"), 404)
 
     def test_the_mesh_routes_answer_and_take_the_group_as_r5_19_says(self):
-        """R5.19, R5.20, R5.36, over HTTP."""
+        """R5.19, R5.20, R5.36, over HTTP, with the refusals in the form of R5.42."""
         status, mesh = self.request("GET", "/v1/mesh")
         self.assertEqual((status, mesh["group"], mesh["groups"]), (200, "default", ["default"]))
         self.assertEqual(self.request("GET", "/v1/mesh?group=default")[1]["group"], "default")
-        self.assertEqual(self.request("GET", "/v1/mesh?group=other")[0], 404)
-        self.assertEqual(self.request("GET", "/v1/mesh?group=Not%20A%20Name")[0], 400)
+        self.assert_view_refusal(self.request("GET", "/v1/mesh?group=other"), 404, "group_not_carried",
+                                 groups=["default"])
+        self.assert_view_refusal(self.request("GET", "/v1/mesh?group=Not%20A%20Name"), 400, "malformed")
         status, message = self.request("GET", "/v1/mesh/gossip?lead_agent=alice-web")
         self.assertEqual((status, sorted(message)), (200, ["group", "proto"]))
-        self.assertEqual(self.request("GET", "/v1/mesh/gossip")[0], 400)
-        self.assertEqual(self.request("GET", "/v1/mesh/gossip?lead_agent=Not%20An%20Id")[0], 400)
-        self.assertEqual(self.request("GET", "/v1/mesh/gossip?lead_agent=alice-web&group=other")[0], 404)
+        self.assert_view_refusal(self.request("GET", "/v1/mesh/gossip"), 400, "malformed")
+        self.assert_view_refusal(self.request("GET", "/v1/mesh/gossip?lead_agent=Not%20An%20Id"), 400, "malformed")
+        self.assert_view_refusal(self.request("GET", "/v1/mesh/gossip?lead_agent=alice-web&group=other"), 404,
+                                 "group_not_carried", groups=["default"])
 
     def test_a_bad_after_or_wait_is_400(self):
-        """R5.7."""
+        """R5.7. It is no refusal of a put, and has `error` alone (R5.42)."""
         for query in ("after=-1", "after=x", "after=1.5", "after=", "wait=-1", "wait=soon", "wait=nan",
                       "after=1&wait=-0.5"):
-            status, body = self.request("GET", f"/v1/agents?{query}")
-            self.assertEqual(status, 400, query)
-            self.assertIsInstance(body["error"], str)
+            self.assert_error_alone(self.request("GET", f"/v1/agents?{query}"), 400)
 
     def test_a_long_poll_with_nothing_happening_answers_at_wait_with_the_current_picture(self):
         """R5.7."""
@@ -1779,21 +2085,21 @@ class HttpPutTest(Http):
         self.assertEqual(self.request("PUT", "/v1/key", raw=raw), (204, None))
 
     def test_each_refusal_has_its_status_and_says_why(self):
-        """R5.1, R5.29: a refusal says which of these failed."""
+        """R5.1, R5.29: a refusal says which of these failed, in words and as a code (R5.42)."""
         forged_entry = self.outsider.entry("bob-docs").to_json()
-        self.assertEqual(self.request("PUT", "/v1/statement", self.statement())[0], 409)        # no entry yet
-        self.assertEqual(self.request("PUT", "/v1/key", forged_entry)[0], 403)
-        self.request("PUT", "/v1/key", self.lead.entry.to_json())
+        self.assert_refusal(self.put("/v1/statement", self.statement()), "no_key_entry")      # no entry yet
+        self.assert_refusal(self.put("/v1/key", forged_entry), "signature_invalid")
+        self.assertEqual(self.put("/v1/key", self.lead.entry.to_json()), (204, None))
         forged = self.outsider.statement("alice-web", 1, self.store.now_ms() + 300_000, []).to_json()
-        self.assertEqual(self.request("PUT", "/v1/statement", forged)[0], 403)
-        self.assertEqual(self.request("PUT", "/v1/statement", self.statement(serial=5)), (204, None))
-        for status, path, body in ((409, "/v1/statement", self.statement(serial=5)),
-                                   (403, "/v1/statement", forged), (403, "/v1/key", forged_entry),
-                                   (400, "/v1/statement", {}), (400, "/v1/key", {})):
-            got, reply = self.request("PUT", path, body)
-            self.assertEqual(got, status)
-            self.assertEqual(sorted(reply), ["error"])
-            self.assertTrue(reply["error"])
+        self.assert_refusal(self.put("/v1/statement", forged), "signature_invalid")
+        self.assertEqual(self.put("/v1/statement", self.statement(serial=5)), (204, None))
+        self.assert_refusal(self.put("/v1/statement", self.statement(serial=5)), "not_newer",
+                            key_serial_taken=1, statement_serial_taken=5)
+        self.assert_refusal(self.put("/v1/statement", {}), "malformed")
+        self.assert_refusal(self.put("/v1/key", {}), "malformed")
+        before, body = self.store.now_ms(), self.put("/v1/statement", self.lead.statement(1, []).to_json())[1]
+        self.assertEqual((body["refusal_reason"], body["expires_at"]), ("expired", 1))
+        self.assertTrue(before <= body["grange_clock"] <= self.store.now_ms())       # this grange's clock, then
 
     def test_a_statement_put_wakes_a_waiting_long_poll(self):
         """R5.6, R5.7: a change answers a held request immediately."""
@@ -1830,6 +2136,138 @@ class HttpPutTest(Http):
         self.assertGreaterEqual(time.monotonic() - started, 0.35)
         self.assertEqual((status, picture["cursor"]), (200, cursor))
         self.assertEqual(picture["groups"][0]["lead_agents"][0]["expires_at"], refresh["signed"]["expires_at"])
+
+
+@needs_openssl
+class HttpRefusalsTest(Http):
+    """R5.42 over HTTP, on a clock the test moves: each row of the table once
+    for each route it is for, as the JSON object that comes over the wire."""
+    clock_type = FakeClock
+
+    @classmethod
+    def setUpClass(cls):
+        cls.boss, cls.second, cls.outsider = Signer(), Signer(), Signer()
+        cls.groups = (("default", cls.boss.public), ("staging", cls.second.public), ("scratch", ""))
+
+    def setUp(self):
+        super().setUp()
+        self.lead = Lead(self.boss, "alice-web")
+
+    def later(self, seconds: float = 300) -> int:
+        return self.store.now_ms() + int(seconds * 1000)
+
+    def test_the_example_exactly_as_written(self):
+        """Statement 14 when the grange has taken 15: 409, with the object R5.42 prints."""
+        self.assertEqual(self.put("/v1/key", self.lead.entry.to_json()), (204, None))
+        self.assertEqual(self.put("/v1/statement", self.lead.statement(self.later(), [], serial=15).to_json()),
+                         (204, None))
+        answer = self.put("/v1/statement", self.lead.statement(self.later(), [], serial=14).to_json())
+        self.assertEqual(answer, (409, EXAMPLE_REFUSAL))
+        self.assertEqual(self.put("/v1/statement", self.lead.statement(self.later(), [], serial=16).to_json()),
+                         (204, None))
+
+    def test_each_row_of_the_table_for_a_statement(self):
+        """Ten rows, each with its status, its code, and its fields, and none of an entry's."""
+        signer, now = self.lead.signer, self.store.now_ms()
+        seen = set()
+
+        def refused(answer, code, **fields):
+            self.assert_refusal(answer, code, **fields)
+            seen.add(code)
+
+        def put(statement):
+            return self.put("/v1/statement", statement.to_json())
+
+        refused(self.declared("/v1/statement", (1 << 20) + 1), "body_too_large")
+        refused(self.put("/v1/statement", raw=b"{"), "malformed")
+        refused(self.put("/v1/statement", {"signed": {}, "sig": ""}), "malformed")
+        refused(put(signer.statement("alice-web", 1, self.later(), [], group="other")), "group_not_carried",
+                groups=["default", "staging", "scratch"])
+        refused(put(signer.statement("alice-web", 1, self.later(), [], group="scratch")),
+                "group_without_superuser_key")
+        refused(put(self.lead.statement(self.later(), [], serial=1)), "no_key_entry")
+        self.assertEqual(self.put("/v1/key", self.boss.entry("alice-web", public_key=signer.public,
+                                                             key_serial=41).to_json()), (204, None))
+        refused(put(self.lead.statement(self.later(), [], serial=1)), "key_serial_mismatch", key_serial_remembered=41)
+        refused(put(self.outsider.statement("alice-web", 1, self.later(), [], key_serial=41)), "signature_invalid")
+        refused(put(signer.statement("alice-web", 1, now - 600_000, [], key_serial=41)), "expired",
+                expires_at=now - 600_000, grange_clock=now)
+        refused(put(signer.statement("alice-web", 1, now + HOURS_72_MS + 1, [], key_serial=41)),
+                "expires_too_far_ahead", expires_at=now + HOURS_72_MS + 1, grange_clock=now)
+        self.assertEqual(put(signer.statement("alice-web", 907, self.later(), [], key_serial=41)), (204, None))
+        refused(put(signer.statement("alice-web", 903, self.later(), [], key_serial=41)), "not_newer",
+                key_serial_taken=41, statement_serial_taken=907)
+        self.assertEqual(seen, STATEMENT_CODES)
+
+    def test_each_row_of_the_table_for_an_entry(self):
+        """Seven rows, and none of a statement's. The cap of R5.17 is reached through LocalApp, to save a
+        thousand requests, and the entry beyond it is put over HTTP."""
+        key = self.lead.signer.public
+        seen = set()
+
+        def refused(answer, code, **fields):
+            self.assert_refusal(answer, code, **fields)
+            seen.add(code)
+
+        def put(entry):
+            return self.put("/v1/key", entry.to_json())
+
+        refused(self.declared("/v1/key", 8193), "body_too_large")
+        refused(self.put("/v1/key", raw=b"{"), "malformed")
+        refused(self.put("/v1/key", {"signed": {}, "sig": ""}), "malformed")
+        refused(put(self.boss.entry("alice-web", group="other", public_key=key)), "group_not_carried",
+                groups=["default", "staging", "scratch"])
+        refused(put(self.boss.entry("alice-web", group="scratch", public_key=key)), "group_without_superuser_key")
+        refused(put(self.outsider.entry("alice-web", public_key=key)), "signature_invalid")
+        self.assertEqual(put(self.boss.entry("alice-web", public_key=key, key_serial=7)), (204, None))
+        refused(put(self.boss.entry("alice-web", public_key=key, key_serial=6)), "key_serial_lower",
+                key_serial_remembered=7)
+        for i in range(999):
+            self.assertEqual(self.app.put_key(self.boss.entry(f"lead-{i:04d}", public_key=key).to_json()),
+                             (204, None))
+        refused(put(self.boss.entry("bob-docs", public_key=key)), "too_many_lead_agents",
+                lead_agents_remembered=1000)
+        self.assertEqual(seen, ENTRY_CODES)
+
+    def test_the_size_is_the_first_check_and_the_shape_the_second(self):
+        """R5.1, R5.29, R5.42: `body_too_large` whatever the body would have
+        held, and `malformed` whatever else is wrong with it."""
+        for path, limit in (("/v1/statement", 1 << 20), ("/v1/key", 8192)):
+            self.assert_refusal(self.declared(path, limit + 1), "body_too_large")
+        other = self.outsider.entry("alice-web", group="other").to_json()
+        other["signed"]["key_serial"] = 0
+        self.assert_refusal(self.put("/v1/key", other), "malformed")
+        stated = self.outsider.statement("alice-web", 1, 1, [], group="other").to_json()
+        stated["signed"]["statement_serial"] = 0
+        self.assert_refusal(self.put("/v1/statement", stated), "malformed")
+
+    def test_the_two_views_refuse_in_the_same_form(self):
+        """R5.42 with R5.19 and R5.36: `group_required` with `groups`, 400;
+        `group_not_carried` with `groups`, 404; and `malformed`, 400, for a
+        name or an id that breaks the rule."""
+        carried = ["default", "staging", "scratch"]
+        for path in ("/v1/mesh", "/v1/mesh/gossip?lead_agent=alice-web"):
+            more = "&" if "?" in path else "?"
+            self.assert_view_refusal(self.request("GET", path), 400, "group_required", groups=carried)
+            self.assert_view_refusal(self.request("GET", f"{path}{more}group=other"), 404, "group_not_carried",
+                                     groups=carried)
+            self.assert_view_refusal(self.request("GET", f"{path}{more}group=Not%20A%20Name"), 400, "malformed")
+            self.assertEqual(self.request("GET", f"{path}{more}group=staging")[0], 200)
+        for query in ("group=default", "group=default&lead_agent=", "group=default&lead_agent=Not%20An%20Id"):
+            body = self.assert_view_refusal(self.request("GET", f"/v1/mesh/gossip?{query}"), 400, "malformed")
+            self.assertEqual(sorted(body), ["error", "refusal_reason"])
+
+    def test_a_refusal_changes_nothing_and_a_taken_put_has_no_body(self):
+        """R5.1, R5.29, R5.3, R5.30: 204 with no body when taken."""
+        self.assertEqual(self.put("/v1/key", self.lead.entry.to_json()), (204, None))
+        self.assertEqual(self.put("/v1/statement", self.lead.statement(self.later(), [], serial=15).to_json()),
+                         (204, None))
+        before = (self.request("GET", "/v1/agents"), self.request("GET", "/v1/mesh?group=default"))
+        self.put("/v1/statement", self.lead.statement(self.later(), [], serial=14).to_json())
+        self.put("/v1/statement", self.outsider.statement("alice-web", 16, self.later(), []).to_json())
+        self.put("/v1/key", self.outsider.entry("alice-web", key_serial=2).to_json())
+        self.put("/v1/key", raw=b"{")
+        self.assertEqual((self.request("GET", "/v1/agents"), self.request("GET", "/v1/mesh?group=default")), before)
 
 
 if __name__ == "__main__":
