@@ -1,18 +1,19 @@
 """The local API, on loopback and the container's bridge address (5.1, 5.2, 5.4).
 
-  PUT /v1/farm      farm's complete list of sessions; 204 (R5.1 to R5.3)
-  PUT /v1/key       a key entry for any grange, signed by the super user; 204 (R5.29 to R5.31)
-  GET /v1/agents    the whole merged picture, long-polled (R5.5 to R5.9)
-  GET /health       freshness plus the mesh summary (R5.14)
-  GET /version      the baked git metadata (R5.15)
+  PUT /v1/statement  a lead agent's signed list of its agents; 204 (R5.1 to R5.4)
+  PUT /v1/key        a key entry for a lead agent, signed by its group's super user; 204 (R5.29 to R5.31)
+  GET /v1/agents     the whole merged picture, long-polled (R5.5 to R5.9)
+  GET /health        freshness plus the mesh summary (R5.14)
+  GET /version       the baked git metadata (R5.15)
 
 For grange-viz (5.5):
 
-  GET /v1/mesh            what this grange knows itself, from memory (R5.20 to R5.25)
-  GET /v1/mesh/gossip     what it holds for one grange, as gossip carries it (R5.36)
+  GET /v1/mesh            what this grange knows itself of one group, from memory (R5.20 to R5.25)
+  GET /v1/mesh/gossip     what it holds of one lead agent, as gossip carries it (R5.36)
   GET /v1/tailnet         what the sidecar reports, relayed (R5.26)
   POST /v1/tailnet/ping   one ping, on demand (R5.27)
 
+The two mesh routes are each about one group, named by `group=` (R5.19).
 Every route answers 503 while the image is stale (R5.16, R5.19).
 """
 from __future__ import annotations
@@ -21,19 +22,20 @@ import math
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from .config import (MAX_FARM_BODY_BYTES, MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, PROTO, WAIT_MAX_SECONDS,
+from .config import (MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, MAX_STATEMENT_BODY_BYTES, PROTO, WAIT_MAX_SECONDS,
                      is_grange_id)
 from .httpbase import JsonHandler
-from .model import HASH_FIELD, ValidationError, decode_json, parse_farm_push, parse_key_entry
-from .state import OlderKey
+from .model import HASH_FIELD, ValidationError, decode_json, parse_key_entry, parse_statement
+from .state import BODY_TOO_LARGE, GROUP_NOT_CARRIED, GROUP_REQUIRED, MALFORMED, Refusal
 from .tailnet import NoSidecar
 
-ROUTES = {"/v1/farm": ("PUT",), "/v1/key": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",), "/version": ("GET",),
-          "/v1/mesh": ("GET",), "/v1/mesh/gossip": ("GET",), "/v1/tailnet": ("GET",),
+ROUTES = {"/v1/statement": ("PUT",), "/v1/key": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",),
+          "/version": ("GET",), "/v1/mesh": ("GET",), "/v1/mesh/gossip": ("GET",), "/v1/tailnet": ("GET",),
           "/v1/tailnet/ping": ("POST",)}
 MAX_PING_BODY_BYTES = 1 << 16          # the ping takes no body; one this small is read and dropped
 NO_CORE = {"address": "", "sent": {"push": 0, "repair": 0, "probe": 0}, "outstanding": 0, "neighbours": [],
-           "discovered": 0, "live": 0, "discovery_age_s": None, "peers": []}
+           "discovered": 0, "live": 0, "last_ok_age_s": None, "discovery_age_s": None, "peers": []}
+ID_RULE = "1 to 56 lowercase letters, digits, or hyphens, not starting or ending with a hyphen"
 
 
 class LocalApp:
@@ -46,36 +48,58 @@ class LocalApp:
         self.build = build
         self.fresh_cfg = fresh_cfg
         self.fresh_state = fresh_state
-        self.core = core                  # gossip.Core: topology and the ledger
+        self.core = core                  # gossip.Core: topology and the ledgers
         self.gossip_app = gossip_app      # api_gossip.GossipApp: the refusal list
         self.ticker = ticker              # ticker.Ticker: resumes noticed
         self.sidecar = sidecar if sidecar is not None else NoSidecar()
 
-    def mesh(self) -> dict:
+    def group_of(self, query: str) -> tuple:
+        """R5.19: (the group a mesh route is asked about, None), or (None,
+        (status, body)) when the request does not name one this grange
+        carries. One group carried is the one meant when none is named."""
+        names = list(self.store.cfg.group_names)
+        values = parse_qs(query, keep_blank_values=True).get("group")
+        if not values:
+            if len(names) == 1:
+                return names[0], None
+            return None, (400, {"error": "this grange carries several groups; name one with group=<name>",
+                                "refusal_reason": GROUP_REQUIRED, "groups": names})
+        name = values[-1]
+        if not is_grange_id(name):
+            return None, (400, {"error": f"group must be a group's name: {ID_RULE}",
+                                "refusal_reason": MALFORMED, "groups": names})
+        if name not in names:
+            return None, (404, {"error": f"this grange does not carry the group {name!r}",
+                                "refusal_reason": GROUP_NOT_CARRIED, "groups": names})
+        return name, None
+
+    def mesh(self, group: str) -> dict:
         """GET /v1/mesh (R5.20): from memory only. The Store and the core are
         read one after the other, never one inside the other."""
-        store = self.store.mesh_view()
-        core = self.core.mesh_view() if self.core is not None else dict(NO_CORE)
-        stats = self.stats.snapshot(store_overflow=store["overflow_ids"])
+        cfg = self.store.cfg
+        store = self.store.mesh_view(group)
+        core = self.core.mesh_view(group) if self.core is not None else dict(NO_CORE)
+        stats = self.stats.snapshot(store_overflow=self.store.overflow())
         _, fresh = self.fresh_state.snapshot() if self.fresh_state else (None, {})
         if self.fresh_state is not None and self.fresh_cfg is not None:
             image = self.fresh_state.image(self.fresh_cfg)
         else:
             image = {"commit": self.build.get("commit", "unknown"), "tag": "", "tag_commit": None,
                      "verdict": "unknown"}
-        records = store["records"]
-        peers = [dict(p, record=records.get(p["id"]) if p["id"] is not None else None) for p in core["peers"]]
+        entries = store["entries"]
+        peers = [dict(p, entry=entries.get(p["id"]) if p["id"] is not None else None) for p in core["peers"]]
         return {
-            "grange": self.store.grange_id, "address": core["address"], "group": self.store.cfg.group,
-            "proto": PROTO,
-            "incarnation": store["incarnation"], "rev": store["rev"], "counter": store["counter"],
-            "key": store["key"], "key_entries": store["key_entries"], HASH_FIELD: self.store.cfg.superuser_hash,
+            "grange": self.store.grange_id, "address": core["address"], "proto": PROTO,
+            "group": group, "groups": list(cfg.group_names), HASH_FIELD: cfg.superuser_hash(group),
+            "incarnation": store["incarnation"], "counter": store["counter"],
             "cursor": store["cursor"], "uptime_s": store["uptime_s"],
-            "image": image, "freshness": fresh, "farm": store["farm"],
-            "local_api": {"long_polls": store["long_polls"]},
+            "image": image, "freshness": fresh,
+            "local_api": {"long_polls": store["long_polls"], "statements_put": store["statements_put"],
+                          "last_put_age_s": store["last_put_age_s"]},
+            "lead_agents": store["lead_agents"],
             "gossip": {"sent": core["sent"], "outstanding": core["outstanding"],
                        "neighbours": core["neighbours"], "discovered": core["discovered"],
-                       "live": core["live"], "last_ok_age_s": stats["last_gossip_age_s"],
+                       "live": core["live"], "last_ok_age_s": core["last_ok_age_s"],
                        "discovery_age_s": core["discovery_age_s"],
                        "resumes": self.ticker.resumes if self.ticker is not None else 0,
                        "corrections": store["corrections"]},
@@ -85,35 +109,41 @@ class LocalApp:
         }
 
     def gossip(self, query: str) -> tuple:
-        """GET /v1/mesh/gossip?grange=<id> (R5.36): (status, body). The id is
-        held to the rule for GRANGE_ID, and a refusal does not repeat it."""
-        values = parse_qs(query, keep_blank_values=True).get("grange")
+        """GET /v1/mesh/gossip?lead_agent=<id> (R5.36): (status, body). The id
+        is held to the rule for one, and a refusal does not repeat it."""
+        group, refusal = self.group_of(query)
+        if refusal is not None:
+            return refusal
+        values = parse_qs(query, keep_blank_values=True).get("lead_agent")
         if not values or not is_grange_id(values[-1]):
-            return 400, {"error": "grange must be a grange id: 1 to 56 lowercase letters, digits, or hyphens, "
-                                  "not starting or ending with a hyphen"}
-        return 200, self.store.gossip_view(values[-1]).to_json()
+            return 400, {"error": f"lead_agent must be a lead agent id: {ID_RULE}", "refusal_reason": MALFORMED}
+        return 200, self.store.gossip_view(group, values[-1]).to_json()
 
     def put_key(self, value) -> tuple:
-        """PUT /v1/key: (status, why it was refused or None). The checks come
-        in the order R5.29 gives them; a body that is not a well-formed entry
-        is a ValidationError before any of them."""
+        """PUT /v1/key: (status, the refusal's body of R5.42 or None). The
+        checks come in the order R5.29 gives them; a body that is not a
+        well-formed entry is a ValidationError before any of them."""
         entry = parse_key_entry(value, "body")
-        cfg = self.store.cfg
-        if not cfg.superuser_key:
-            return 409, "this grange has no GRANGE_SUPERUSER_PUBLIC_KEY, so it takes no key entry"
-        if entry.group != cfg.group:
-            return 409, f"the entry is for another group; this grange is in {cfg.group!r}"
-        if not entry.verified_by(cfg.superuser_key):
-            return 403, "the entry is not signed by this grange's super user"
         try:
-            changed = self.store.set_key(entry)
-        except OlderKey as e:                             # R4.14, the last check of R5.29
-            return 409, (f"the entry has serial {e.serial}, and this grange remembers serial {e.taken} "
-                         f"for {e.grange}")
-        if changed and entry.grange == cfg.grange_id:
-            self.store.log(f"key: a new key entry, serial {entry.key_serial}, content change, rev {self.store.rev}")
-        elif changed:
-            self.store.log(f"key: an entry for {entry.grange}, serial {entry.key_serial}, remembered")
+            changed = self.store.put_key(entry)
+        except Refusal as refusal:
+            return refusal.status, refusal.body()
+        if changed:
+            self.store.log(f"key: an entry for {entry.lead_agent} in {entry.group}, serial {entry.key_serial}, "
+                           f"remembered")
+        return 204, None
+
+    def put_statement(self, value) -> tuple:
+        """PUT /v1/statement: (status, the refusal's body of R5.42 or None),
+        with the checks in the order R5.1 gives them."""
+        stmt = parse_statement(value, "body")
+        try:
+            change = self.store.put_statement(stmt)
+        except Refusal as refusal:
+            return refusal.status, refusal.body()
+        if change:
+            self.store.log(f"statement: {stmt.lead_agent} in {stmt.group}, serial {stmt.statement_serial}, "
+                           f"{len(stmt.agents)} agent(s), a change")
         return 204, None
 
     def ping(self, query: str) -> tuple:
@@ -121,7 +151,8 @@ class LocalApp:
         values = parse_qs(query, keep_blank_values=True).get("peer")
         peer = values[-1].strip() if values else ""
         if not peer or len(peer) > MAX_PEER_PARAM:
-            return 400, {"error": f"peer must be a grange id or a discovered address, at most {MAX_PEER_PARAM} characters"}
+            return 400, {"error": "peer must be a grange id or a discovered address, "
+                                  f"at most {MAX_PEER_PARAM} characters"}
         address = self.core.find_address(peer) if self.core is not None else None
         if address is None:
             return 404, {"error": f"no discovered address matches {peer!r}"}
@@ -181,14 +212,16 @@ def make_handler(app: LocalApp):
             if self.refuse_if_stale():
                 return
             path = self._route("GET")
+            query = urlsplit(self.path).query
             if path == "/health":
                 self.send_json(200, app.health())
             elif path == "/version":
                 self.send_json(200, app.build)
             elif path == "/v1/mesh":
-                self.send_json(200, app.mesh())
+                group, refusal = app.group_of(query)
+                self.send_json(*(refusal if refusal is not None else (200, app.mesh(group))))
             elif path == "/v1/mesh/gossip":
-                self.send_json(*app.gossip(urlsplit(self.path).query))
+                self.send_json(*app.gossip(query))
             elif path == "/v1/tailnet":
                 answer = app.sidecar.tailnet()        # may wait up to 2 s on a read of the daemon
                 if self.refuse_if_stale():
@@ -196,7 +229,7 @@ def make_handler(app: LocalApp):
                 self.send_json(200, answer)
             elif path == "/v1/agents":
                 try:
-                    after, wait = parse_long_poll(urlsplit(self.path).query)
+                    after, wait = parse_long_poll(query)
                 except ValidationError as e:
                     return self.send_error_json(e.status, e.message)
                 picture = app.store.wait_for(after, wait)
@@ -209,27 +242,19 @@ def make_handler(app: LocalApp):
                 return
             path = self._route("PUT")
             if path == "/v1/key":
-                return self._put_key()
-            if path != "/v1/farm":
-                return
-            try:
-                raw = self.read_body(MAX_FARM_BODY_BYTES)
-                agents = parse_farm_push(decode_json(raw))
-            except ValidationError as e:
-                return self.send_error_json(e.status, e.message, close=e.status == 413)
-            if app.store.set_agents(agents):
-                self.log(f"farm: {len(agents)} agent(s), content change, rev {app.store.rev}")
-            self.send_json(204, None)
+                return self._put(MAX_KEY_BODY_BYTES, app.put_key)
+            if path == "/v1/statement":
+                return self._put(MAX_STATEMENT_BODY_BYTES, app.put_statement)
 
-        def _put_key(self):
+        def _put(self, limit: int, take):
             try:
-                raw = self.read_body(MAX_KEY_BODY_BYTES)
-                status, why = app.put_key(decode_json(raw))
-            except ValidationError as e:
-                return self.send_error_json(e.status, e.message, close=e.status == 413)
-            if why is not None:
-                return self.send_error_json(status, why)
-            self.send_json(204, None)
+                raw = self.read_body(limit)
+                status, refusal = take(decode_json(raw))
+            except ValidationError as e:                 # before any check of what it says (R5.42)
+                reason = BODY_TOO_LARGE if e.status == 413 else MALFORMED
+                return self.send_json(e.status, {"error": e.message, "refusal_reason": reason},
+                                      close=e.status == 413)
+            self.send_json(status, refusal)
 
         def do_POST(self):
             if self.refuse_if_stale():
@@ -250,6 +275,6 @@ def make_handler(app: LocalApp):
                 return
             self._route(self.command)
 
-        do_DELETE = do_PATCH = _no_such_method
+        do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = _no_such_method
 
     return LocalHandler

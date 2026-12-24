@@ -630,6 +630,42 @@ reaches `develop` by fast-forward, on Don's word, once its checks pass.
 6. Any setting that fails on either runtime is removed and recorded
    (R8.14).
 
+## Phase 11: release 1.2.0, lead agents and signed statements
+
+On the branch `agent-teams`, started on 2026-12-23 from release 1.1.0. It
+builds the revision of the requirements made that day: a grange checks
+signatures and signs nothing (R3.11), a key names a lead agent, which puts
+signed statements to any grange of its group (R3.12, 4.5), and a grange
+carries one group or several, each a mesh of its own (R5.39). `proto` is 3.
+There is no change-over: every grange and every program beside one moves
+together, on Don's word (decision 79). Phases 0 to 10 above are the record of
+how the releases before were built, and are left as written: the farm push,
+the records, and `farm_stale` they speak of are what this phase replaces.
+
+1. The requirement text, sections 1 to 13 written again as one document, and
+   the example of 4.4 and 4.5 with real signatures in
+   `tests/statement_example.json`.
+2. The core: `config.py` (`GRANGE_GROUPS`), `keys.py` (the signed text of a
+   statement), `model.py` (agents, key entries, statements, the list of
+   granges, the gossip message with one group object), `state.py` (the Store,
+   one set of granges, key entries, and statements a group), `gossip.py` (a
+   live set, neighbours, and a ledger a group; who carries which group),
+   `api_gossip.py`, `api_local.py` (`PUT /v1/statement` in place of
+   `PUT /v1/farm`), `runtime.py`.
+3. The unit tests of R10.1 and R10.6 written again to the requirements, by
+   readers who had the requirements and not the reasoning behind the code,
+   with the replays of 4.3, 4.6, 5.5, 5.6, and 6.4; and the simulation of
+   R10.5 with a lead agent beside every grange, signing with a real key.
+4. The tools: `grange_key.py` for lead agents and groups, with the serial kept
+   for a key that has not changed (R8.16), and `grange_statement.py` (R8.17).
+5. The drivers of R10.2 and R10.3, with keys made for each run and lead agents
+   played by the program of R8.17, both run inside the image (R8.8).
+6. The compose files, `.env.example`, and the READMEs.
+7. Rollout, with Don present: the tag moves, every teammate runs
+   `make update` and sets the group's super user key, the super user makes
+   each lead agent's key and hands it over, and farm, frolic, and grange-viz
+   move to the new routes together.
+
 ## External dependencies
 
 | who | needs to do | by phase |
@@ -641,6 +677,10 @@ reaches `develop` by fast-forward, on Don's word, once its checks pass.
 | agent-farm | push to `PUT /v1/farm` on change and every 30 s; grange port setting | 8 |
 | agent-frolic | long-poll `GET /v1/agents`, map states, draw `farm_stale` and ages | 8 |
 | agent-grange-viz | read the three routes of section 5.5; stop using Docker | 9 |
+| agent-farm | sign statements as a lead agent and put them to `PUT /v1/statement`, in place of `PUT /v1/farm` | 11 |
+| agent-frolic | read `groups` and `lead_agents` from `GET /v1/agents`, and `github_account` and `agent_name` of an agent | 11 |
+| agent-grange-viz | read the `/v1/mesh` and `/v1/mesh/gossip` of 1.2.0: `group=`, `lead_agent=`, `entry`, `carries`, `lead_agents` | 11 |
+| each group's super user | make each lead agent's key pair, put its entry, and hand the private key to its user | 11 |
 
 ## Where each requirement is built and checked
 
@@ -651,7 +691,7 @@ reaches `develop` by fast-forward, on Don's word, once its checks pass.
 | R3.3, R8.3: fixed localhost port, Makefile targets | 0 | phase 0 done criterion |
 | R3.4, R5.12: gossip only on the tailnet | 3, 5.2 | spike, phase 6 bind check |
 | R3.5, R9.0 to R9.6: control server | 5 | spike, runbook |
-| R3.6, R5.1 to R5.4: farm push | 2 | phase 2 tests, fake farm in phase 4 |
+| R3.6, R5.1 to R5.4: what a lead agent puts | 2; 11 for signed statements | `test_api_local.py`, `test_state.py`, the plain driver |
 | R3.7, R5.5 to R5.9: frolic long-poll | 1, 2 | phase 1 and 2 tests |
 | R3.8, R5.10, R5.11, R5.17, R5.18, R6.11 to R6.13: gossip | 3 | phase 3 tests, phase 4 scenarios |
 | R3.9: names | 0 | the `git grep` criterion |
@@ -678,14 +718,20 @@ reaches `develop` by fast-forward, on Don's word, once its checks pass.
 | R8.10 to R8.14, R10.7: hardening | 10 | compose checks, the headscale test, a hand check on the Mac |
 | R8.15: Python files compiled at build | after 10 | `test_layout.py` inside the image |
 | R5.28, R9.16: ids from other granges | after 10 | `test_model.py`, `test_gossip.py` |
-| R4.10 to R4.13, R8.2: key entries and the check of a signature | after 10 | `test_keys.py`, inside the image for its OpenSSL |
-| R5.29 to R5.31, R5.33: `PUT /v1/key` and where an entry shows | after 10 | `test_key_route.py`, the plain driver |
-| R5.32, R5.34: one super user key for a mesh, and entries from other granges | after 10 | `test_key_gossip.py`, the plain driver |
-| R4.14, R5.35: the serial of a key entry, and an older entry refused | after 10 | `test_key_serial.py`, `test_key_route.py`, the plain driver |
-| R5.37, R5.38, R6.23, and R4.14, R5.29 to R5.31 as changed: an entry put to any grange, remembered, and carried to its grange | after 10 | unit tests, the plain driver |
+| R4.10 to R4.12, R8.2: key entries and the check of a signature | after 10; 11 for the lead agent they name | `test_keys.py`, `test_model.py`, inside the image for its OpenSSL |
+| R5.29 to R5.31, R5.33: `PUT /v1/key` and where an entry shows | after 10; 11 | `test_api_local.py`, `test_state.py`, the plain driver |
+| R5.34: one super user key for a group | after 10; 11 for a key a group | `test_api_gossip.py`, the plain driver |
+| R4.14: the serial of a key entry, and an older entry refused | after 10; 11 | `test_state.py`, `test_api_local.py`, the plain driver |
+| R6.23, and R4.14, R5.29 to R5.31 as changed: an entry put to any grange, remembered, and carried to every grange of its group | after 10; 11 | unit tests, the plain driver |
 | R8.16, R10.8: the super user's tool | after 10 | `test_grange_key.py` on a host with `openssl` 3.5 |
-| R5.36: what gossip carries about one grange, `GET /v1/mesh/gossip` | after 10 | unit tests, replay of 5.5, field check, the plain driver |
+| R5.36: what gossip carries about one lead agent, `GET /v1/mesh/gossip` | after 10; 11 | unit tests, replay of 5.5, field check, the plain driver |
 | R10.1 to R10.6 | 1 to 9 | they are the checks above |
+| R3.11, R3.12, R4.15 to R4.22, R5.1 to R5.3 as changed: statements, signed by a lead agent and checked by a grange | 11 | `test_model.py`, `test_keys.py`, `test_state.py`, `test_api_local.py`, replay of 4.6, the plain driver |
+| R4.5 to R4.9 as changed: the list of granges, one entry a grange | 11 | `test_state.py`, replay of 4.3 |
+| R4.10 to R4.14, R5.29 to R5.31 as changed: a key entry names a lead agent | 11 | `test_state.py`, `test_api_local.py`, replay of 5.6, the plain driver |
+| R5.39 to R5.41, R5.11 as changed: groups, one a message; the digest of lead agents; the order of merging | 11 | `test_config.py`, `test_api_gossip.py`, `test_gossip.py`, the second-group scenario of the plain driver |
+| R6.23, R10.5 as changed: what is pushed on and what repair carries | 11 | `test_gossip.py`, `test_mesh.py`, `make test-sim` |
+| R8.16 as changed, R8.17, R10.8: the two tools | 11 | `test_grange_key.py`, `test_grange_statement.py` on a host with `openssl` 3.5; the plain driver, inside the image |
 
 ## Risks and how the plan handles them
 

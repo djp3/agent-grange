@@ -9,7 +9,8 @@ class Stats:
     def __init__(self, clock):
         self.clock = clock
         self._lock = threading.Lock()
-        self.rejected = {"proto": 0, "group": 0, "superuser": 0, "identity": 0, "key": 0, "overflow": 0}
+        self.rejected = {"proto": 0, "group": 0, "superuser": 0, "identity": 0, "key": 0, "statement": 0,
+                         "overflow": 0}
         self.peers_discovered = 0
         self.peers_live = 0
         self._last_gossip_at: Optional[float] = None

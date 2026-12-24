@@ -1,11 +1,13 @@
 # agent-grange v1 requirements
 
-Status: approved by Don Patterson on 2026-12-03.
+Status: approved by Don Patterson on 2026-12-03. Revised on 2026-12-23 for
+release 1.2.0, in which lead agents sign what a board shows; Don gave the
+go-ahead to build that revision the same day.
 
 ## 1. Purpose
 
-agent-grange ("grange") is the communication plane. Initially it serves
-three existing programs:
+agent-grange ("grange") is the communication plane. Initially it serves three
+existing programs:
 
 - **agent-farm** ("farm") runs on each developer's machine and watches that
   machine's Claude Code sessions.
@@ -18,16 +20,25 @@ It is evolving to support:
 
 - **agent-hq** ("HQ"), a game-style, team visualization.
 
-Grange carries each machine's agent status to every teammate's board. It holds
-no history, makes no decisions about pull requests, and stores nothing on disk.
+Grange carries what each lead agent says of its agents to every teammate's
+board. A lead agent signs what it says, and a grange holds and hands on only
+what is signed with a key that the group's super user has signed (section 9.2).
+What a program such as farm sees of a machine's sessions reaches grange that
+way, as a lead agent's statement (4.5); grange does not know what program holds
+a lead agent's key. Grange holds no history, makes no decisions about pull
+requests, and stores nothing on disk.
 
 ### Non-goals for v1
 
 - Matching agents to pull requests. Frolic does that from the agent name.
-- Normalizing states. Grange passes farm's vocabulary through unchanged.
-- Persistence. State is disposable and rebuilt within one heartbeat.
-- More than one team on the same mesh. The protocol reserves a group name;
-  v1 ships one group.
+- Normalizing states. Grange passes a lead agent's vocabulary through
+  unchanged.
+- Persistence. State is disposable and rebuilt from the mesh within a few
+  repair exchanges.
+- Keeping one group's status from the granges of another by anything but the
+  group's name. A group that others must not see needs its own tag (R9.13).
+- Holding or using a private key. Grange checks signatures and makes none
+  (R3.11), and how a lead agent comes by its key is outside this repo (R9.21).
 - Carrying repo, branch, or folder per agent. Planned for v2.
 - Standing up the team's control server. That is outside this repo (R9.0).
 
@@ -37,19 +48,21 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 |---|---|
 | grange | one instance of this service; one per user, on that user's machine |
 | grange id | a short name set in that machine's `.env`; stable across restarts |
-| owner | the human a session belongs to, as reported by farm |
-| agent | one Claude Code session as farm sees it |
-| record | everything one grange publishes about itself; the body plus its versions |
+| group | a mesh by name: the granges that carry it, its super user, and the lead agents whose key entries name it (R5.39). A grange may carry several |
+| lead agent | the agent that speaks for a set of agents: it holds a private key and signs the list of them. Grange cannot tell what kind of program holds the key, and does not need to |
+| lead agent id | the name of a lead agent, under the rule for `GRANGE_ID` (section 7) |
+| agent | one Claude Code session as its lead agent reports it |
+| statement | a lead agent's list of its agents, with its signature over it (4.5) |
+| statement serial | the number in a statement that says which of a lead agent's statements is the later (R4.19) |
 | incarnation | a number chosen once per grange start; separates restarts |
-| rev | the content version of a record; moves only when its content changes |
-| counter | the liveness version of a record; moves on every heartbeat and every content change |
-| digest | one line per grange: its id and the versions the sender holds for it |
-| super user | the person whose key signs each grange's key; one for a mesh |
-| key entry | a grange's public key together with the super user's signature over it (4.4) |
-| serial | the number in a key entry that says which of a grange's entries is the later (R4.14) |
+| counter | the liveness version of a grange; moves on every heartbeat |
+| entry in `granges` | all a grange says of itself: its incarnation, its counter, and whether it is leaving (4.2) |
+| super user | the person whose key signs each lead agent's key; one for a group |
+| key entry | a lead agent's public key together with the signature of its group's super user over it (4.4) |
+| key serial | the number in a key entry that says which of a lead agent's key entries is the later (R4.14) |
 | discovered peer | a device carrying the grange tag in the sidecar's peer list |
-| live peer | a discovered peer in the live set of R6.10: unexpired record, or online hint and no failed mark |
-| mesh | all granges that gossip with each other |
+| live peer | a discovered peer in a group's live set (R6.10): an unexpired entry, or an online hint, and no failed mark |
+| mesh | all granges that gossip one group with each other |
 | sidecar | the Tailscale client container that gives a grange its tailnet address |
 | control server | the headscale server the sidecars register with |
 | tag | the tailnet tag that marks a device as a grange, `tag:grange` |
@@ -59,7 +72,7 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 ```
   laptop A                                           laptop B
  ┌───────────────────────────────────────┐         ┌────────────────────────────┐
- │ agent-farm ──push──▶ 127.0.0.1:7788   │         │                            │
+ │ lead agent ──put───▶ 127.0.0.1:7788   │         │                            │
  │ agent-frolic ◀─long-poll─┐            │         │                            │
  │ agent-grange-viz ◀─reads─┤            │         │                            │
  │                          │            │         │                            │
@@ -75,24 +88,27 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
 ```
 
 - **R3.1** One grange per user, running on that user's machine. The design size
-  is 100 granges. Typical load is up to about 10 agents per grange.
+  is 100 granges carrying 100 lead agents in one group. Typical load is up to
+  about 10 agents per lead agent.
 - **R3.2** A grange is one docker compose project with two containers: a
   Tailscale client sidecar and the grange itself. The grange container shares
   the sidecar's network namespace. A one-shot configuration check runs before
   either starts (R8.1).
-- **R3.3** Farm, frolic, and grange-viz reach grange only on localhost, on a
-  fixed port that compose publishes to `127.0.0.1` and that is set in `.env`.
+- **R3.3** A lead agent, frolic, and grange-viz reach grange only on localhost,
+  on a fixed port that compose publishes to `127.0.0.1` and that is set in
+  `.env`.
 - **R3.4** Granges reach each other only over the tailnet, through the sidecar.
   The gossip port is never published to the host and never reachable from the
   LAN.
 - **R3.5** The control server is headscale, operated outside this repo. This
   repo documents what it must provide (section 9) and ships a headscale
   container for local testing only.
-- **R3.6** Farm pushes to its local grange. Grange never polls farm.
+- **R3.6** A lead agent puts its statements to a grange (5.1). Grange never
+  asks a lead agent for anything.
 - **R3.7** Frolic long-polls its local grange and always receives the whole
   merged picture, never a difference.
-- **R3.8** Granges gossip with peers to spread the full status. There is no
-  central hub.
+- **R3.8** Granges gossip with peers to spread the full status of each group
+  they carry. There is no central hub.
 - **R3.9** Names. The kill-switch tag is `agent-grange-latest`, the compose
   project is `agent-grange`, the container label is
   `agent-grange.service=grange`. The current `agentic-grange` names are renamed
@@ -101,418 +117,692 @@ no history, makes no decisions about pull requests, and stores nothing on disk.
   appears anywhere in the repo, the documents, or the implementation.
 - **R3.10** Grange-viz reads its local grange: the views of section 5.5. It
   reaches the sidecar through grange only, never by itself (R9.14).
+- **R3.11** A grange checks signatures and makes none (Don, 2026-12-23). It
+  holds no private key, the super user's, a lead agent's, or one of its own. So
+  a grange that is broken into can hold a statement back, and cannot make one.
+- **R3.12** A key names a lead agent, and not a grange (Don, 2026-12-23). A
+  lead agent signs what it has to say about its agents and puts it to any
+  grange that carries its group. Every grange of the group takes it and hands
+  it on, on the signature alone. Which grange it came through decides nothing,
+  and a lead agent has no grange of its own.
 
 ## 4. Data model
 
 ### 4.1 Agent
 
-The v1 unit of status is a triple reported by farm:
+The unit of status is a triple that a lead agent reports for each of its
+agents:
 
 | field | type | meaning |
 |---|---|---|
-| `owner` | string | GitHub login of the human who operates the session |
-| `name` | string | the session name as farm sees it |
-| `state` | string | farm's raw state, passed through unchanged |
+| `github_account` | string | GitHub login of the human who operates the session |
+| `agent_name` | string | the session name as its lead agent gives it |
+| `state` | string | the session's raw state, passed through unchanged |
 
-- **R4.1** Grange treats `state` as an opaque string. Farm's vocabulary today
-  is `busy`, `waiting`, `idle`, `shell`, `dead`, `unknown`; grange must not
-  reject a value it has not seen. Mapping to what frolic draws (working,
-  at-prompt, waiting) is frolic's job.
-- **R4.2** Agents are a list, not a map. Two sessions with the same name are two
-  entries. Grange does not deduplicate. `owner` stays on every agent entry, as
-  farm reports it; it is not lifted to the record.
-- **R4.3** Every string field is limited to 256 bytes; a record carries at most
-  200 agents. Pushes that exceed either limit are rejected with 413. The two
-  long strings of a key entry are not under this cap: each has one length it
-  must be (R4.11).
+- **R4.1** Grange treats all three as opaque strings. The names are Don's
+  (2026-12-23): `github_account` was `owner` and `agent_name` was `name`. The
+  vocabulary of `state` today is `busy`, `waiting`, `idle`, `shell`, `dead`,
+  `unknown`; grange must not reject a value it has not seen. Mapping to what
+  frolic draws (working, at-prompt, waiting) is frolic's job. Grange does not
+  check `github_account` against anything (Don, 2026-12-23): a lead agent may
+  write any account, and what stands behind it is that lead agent's signature
+  and no more (R9.20).
+- **R4.2** Agents are a list, not a map. Two sessions with the same name are
+  two entries. Grange does not deduplicate. `github_account` stays on every
+  agent, as its lead agent writes it. An agent does not name its lead agent:
+  that is the statement's own `lead_agent`, which the signature covers, and it
+  holds for every agent in the list.
+- **R4.3** Every string of an agent is limited to 256 bytes, and a statement
+  carries at most 200 agents. A statement that exceeds either limit is not well
+  formed (R4.16). The long strings of a key entry and of a statement's
+  signature are not under this cap: each has one length it must be (R4.11,
+  R4.16).
 - **R4.4** No other field about a session leaves the machine: no transcripts,
-  prompts, tokens, paths, hostnames, or timestamps from farm. If farm sends
-  any other field on an agent entry, grange drops it, does not reject the
-  push, and never relays it.
+  prompts, tokens, paths, hostnames, or timestamps. If an agent in a statement
+  has any other field, grange drops it, does not refuse the statement, and
+  never relays it. Such a field is not in the signed text (R4.15), so the
+  signature does not miss it.
 
-### 4.2 Grange record
+### 4.2 A grange in `granges`
 
-Everything one grange publishes about itself. One record per grange, keyed by
-grange id. Only the owning grange ever writes it.
+All a grange says of itself is one entry in `granges`, the list of granges in a
+gossip message (5.3): its id, and `[incarnation, counter, leaving]`. It holds
+no agents and no key.
 
 ```json
-{
-  "proto": 2,
-  "group": "default",
-  "grange": "djp3",
-  "incarnation": 1763323200123,
-  "counter": 418,
-  "rev": 12,
-  "farm_age_s": 7.2,
-  "farm_stale": false,
-  "leaving": false,
-  "key": { "...": "a key entry as in 4.4, or null" },
-  "agents": [
-    {"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"},
-    {"owner": "djp3", "name": "acme-web-pr-102 review",   "state": "waiting"}
-  ]
+"granges": {
+  "alice": [1763323200123, 418, false],
+  "djp3":  [1763300000000,  77, false]
 }
 ```
 
-| field | set by | meaning |
+| part | set by | meaning |
 |---|---|---|
-| `proto` | grange | protocol version; exchanges with a different value are rejected |
-| `group` | grange, from `.env` | mesh name; v1 ships `default` |
-| `grange` | grange, from `.env` | the grange id |
+| the id | grange, from `.env` | the grange id |
 | `incarnation` | grange | chosen at start from the local clock in milliseconds, corrected per R4.8 |
-| `counter` | grange | liveness version: increases on every heartbeat and every content change |
-| `rev` | grange | content version: increases only when `agents`, `farm_stale`, `leaving`, or `key` change |
-| `farm_age_s` | grange | seconds since farm last pushed; `null` until the first push |
-| `farm_stale` | grange | true when farm has been silent too long (R6.3); owned by the origin |
-| `leaving` | grange | true on the final record sent during clean shutdown |
-| `key` | whoever holds the entry, through `PUT /v1/key`; relayed by grange | this grange's key entry (4.4), or `null` |
-| `agents` | farm, relayed by grange | the sessions farm reports, full list, replaces the previous list |
+| `counter` | grange | liveness version: increases on every heartbeat (R6.2), and once more when the grange sets `leaving` |
+| `leaving` | grange | true in the last entry a grange sends, during clean shutdown (R6.16) |
 
-The content fields are `agents`, `farm_stale`, `leaving`, and `key`; `rev`
-versions them. `counter` and `farm_age_s` are liveness fields: every sender
-writes its own stored liveness for that grange into a body it sends, `counter`
-as last refreshed (R4.5) and `farm_age_s` aged by the time the sender has held
-it. A digest entry carries the same two values. So a relayed body may carry a
-later `counter` than the origin put in it, and a body is never older, in
-liveness, than its sender's knowledge.
+An entry is 33 bytes for `alice`, and the list is about 3.9 KB for 100 granges.
+Up to release 1.1.0 a grange had a record, which held its agents and its key,
+and a digest entry beside it. R4.5 says what became of the two.
 
-- **R4.5** Merge rule, two parts.
-  *Content:* a body replaces the stored body for the same grange id when its
-  `(incarnation, rev)` is greater. When its incarnation is greater than the
-  stored one, or no body is stored, the stored liveness is taken from the body
-  as well.
-  *Liveness:* the stored `counter` and `farm_age_s` are refreshed, and that
-  peer's seen age resets to zero, from any body or digest entry whose
-  `incarnation` equals the stored body's and whose `counter` is greater. A
-  digest entry with any other incarnation refreshes nothing (R5.18).
-  Invariant: the stored liveness and the stored body always share one
-  incarnation. Anything else is ignored. No clocks are compared across
-  machines.
-- **R4.6** Because a body is a full replacement, an agent disappears when farm
-  stops listing it. There are no per-agent tombstones.
-- **R4.7** `incarnation`, `counter`, and `rev` are compared only against the
-  same grange's earlier values. Wall-clock values in a record are never used
-  for ordering.
-- **R4.8** Incarnation correction. If a grange receives, for its own id, a
-  version whose `(incarnation, counter)` is strictly greater than its own, in a
-  body or a digest entry, it adopts `incarnation = max(now_ms, seen_incarnation
-  + 1)`, restarts `counter` and `rev` at 1, and pushes its record. A version
-  equal to its own is its own echo in a response digest and a lower one is lag;
-  neither triggers. This heals a restart after a backward clock step within
-  one repair exchange, as long as some peer still holds the old record. Once
-  every peer has expired that record nothing lists it in a digest, the forget
-  map refuses the new record silently (R6.6), and the grange is absent from
-  other boards until `FORGET_SECONDS` have passed since the expiry; its own
-  board keeps working. Damping: a second trigger within `FORGET_SECONDS` of a
-  correction means two granges share an id. The grange then logs the address
-  the version arrived from, which may be a relay and not the duplicate itself,
-  sets `duplicate_id: true` in `/health`, does not correct again while the
-  flag is set, and keeps serving its local API. The flag clears after
-  `FORGET_SECONDS` with no further foreign greater version. Two granges
-  sharing an id therefore correct a bounded number of times, two in the common
-  case, and settle with the one holding the greater incarnation visible to the
-  mesh and the other flagged.
-- **R4.9** Within one incarnation `counter` and `rev` start at 1 and never
-  decrease. Equal `(incarnation, rev)` implies identical content fields, so a
-  body's content need never be sent twice to the same peer; only its liveness
-  fields can differ between copies (4.2).
+- **R4.5** One list of granges, and one rule for what is newer (Don,
+  2026-12-23). `granges` takes the place of the digest and the records
+  together: an entry is all a grange says of itself, so nothing is left for a
+  digest to be a digest of. Of two entries for one grange the newer is the one
+  with the greater `(incarnation, counter)`, and a newer entry takes the place
+  of the one held. Anything else is ignored. So an entry can make a grange
+  known, replace it after a restart, keep it alive, and say it is leaving. The
+  shape is the compact one the digest had (Don, 2026-12-23): written as objects
+  with named fields the list would be about 8.2 KB for 100 granges, and it goes
+  out in every repair. An entry carries no `proto` and no group (Don,
+  2026-12-23): `proto` is at the top of every gossip message, and the group is
+  the object the list sits in (R5.39). It carries no `rev` either (Don,
+  2026-12-23): that was the version of a record's content, and no content is
+  left but `leaving`. No clocks are compared across machines, with the one
+  exception of R4.21.
+- **R4.7** `incarnation` and `counter` are compared only against the same
+  grange's earlier values. Wall-clock values in an entry are never used for
+  ordering.
+- **R4.8** Incarnation correction. If a grange receives, for its own id, an
+  entry whose `(incarnation, counter)` is strictly greater than its own, it
+  adopts `incarnation = max(now_ms, seen_incarnation + 1)`, restarts `counter`
+  at 1, and pushes its entry (R6.11). An entry equal to its own is its own echo
+  in an answer and a lower one is lag; neither triggers. This heals a restart
+  after a backward clock step within one repair exchange, as long as some peer
+  still holds the old entry. Once every peer has expired that entry nothing
+  lists it, the forget map passes the new entry over silently (R6.6), and the
+  grange is absent from the other granges' lists until `FORGET_SECONDS` have
+  passed since the expiry; its own local API keeps working. A grange's
+  incarnation and counter are its own in every group it carries (R5.39), so a
+  correction that one group sets off is pushed in all of them. Damping: a
+  second trigger within `FORGET_SECONDS` of a correction means two granges
+  share an id. The grange then logs the address the entry arrived from, which
+  may be a relay and not the duplicate itself, sets `duplicate_id: true` in
+  `/health`, does not correct again while the flag is set, and keeps serving
+  its local API. The flag clears after `FORGET_SECONDS` with no further foreign
+  greater entry. Two granges sharing an id therefore correct a bounded number
+  of times, two in the common case, and settle with the one holding the greater
+  incarnation listed by the mesh and the other flagged. One entry cannot be
+  outranked: an entry for its own id whose incarnation is the greatest a
+  message may carry, since one more is a number every grange refuses (R9.10).
+  A grange that receives it keeps its own incarnation and says so in its log,
+  at most once in `FORGET_SECONDS`. Its messages stay well formed, so it goes
+  on exchanging statements, and it is back in the other granges' lists when
+  that entry has expired there and been forgotten (R6.4, R6.6). Adopting the
+  number would have every message it sends refused, by every grange, until it
+  was started again.
+- **R4.9** Within one incarnation `counter` starts at 1 and never decreases.
+  Two entries for one grange with equal `(incarnation, counter)` are the same
+  entry.
+- **R4.22** An entry is not signed, because a grange signs nothing (R3.11). A
+  device with the tag can therefore send a false one, as it could send a false
+  record before. A false entry cannot add, change, or remove an agent on any
+  board, since no entry holds an agent (R9.19). What it can do to how fast
+  statements spread is not yet measured, and is an open item (section 12).
 
-### 4.3 Worked example
+### 4.3 Worked example: granges
 
-Three teammates, Don (`djp3`), Alice, and Bob, each run one grange. Don's is
-the origin throughout; the others hold copies. Times are Don's clock, used only
-for narration: nothing below compares clocks across machines.
+Three teammates, Don (`djp3`), Alice, and Bob, each run one grange, and all
+three carry the one group `default`. Don's grange is the one followed
+throughout; the others hold copies of its entry. Times are Don's clock, used
+only for narration: nothing below compares clocks across machines.
 
 1. **Start.** At 09:00:00 Don's grange starts and reads its clock in
    milliseconds, 1763974800000, written I1 below. That is its incarnation for
-   as long as this process lives. `counter` and `rev` are 1, the agent list is
-   empty, `farm_age_s` is `null`. Its startup repairs with Alice and Bob come
-   back with digests that do not list `djp3`, so each repair's follow-up push
-   hands over his record. Alice and Bob now hold "djp3: I1, counter 1, rev
-   1".
+   as long as this process lives, and `counter` is 1. The list it sends in its
+   startup repairs with Alice and Bob has its own entry in it, so both now hold
+   "djp3: I1, counter 1", and each pushes that on once, because it makes a
+   grange known (R6.12).
 
-2. **First farm push.** At 09:00:05 farm sends two sessions. The list changed,
-   so this is a content change: `rev` becomes 2 and `counter` becomes 2. The
-   body is pushed to Don's neighbours within a second and forwarded once. On
-   Alice's board the two agents appear and frolic's cursor moves.
+2. **Heartbeats.** Every 10 seconds `counter` goes up by one and nothing is
+   pushed. The new value rides in the lists of the repair exchanges that run
+   every 3 seconds, so Alice's counter for Don climbs, 2, 3, 4, and each time
+   her "seen age" for Don resets to zero. By 09:01:00 the counter is 7.
 
-3. **Heartbeats.** Every 10 seconds `counter` goes up by one and nothing is
-   sent. The new value rides in the digests of the repair exchanges that run
-   every 3 seconds, so Alice's stored counter for Don climbs, 3, 4, 5, and
-   each time her "seen age" for Don resets to zero. `rev` stays at 2, the body
-   is never resent, and the cursor does not move. By 09:01:00 the counter is 8.
+3. **Agents do not move it.** At 09:00:05 Don's lead agent put its first
+   statement to his grange, and at 09:01:12 another, with one agent's state
+   changed. Both crossed the mesh as statements (4.6). Neither touched his
+   grange's entry: a grange's counter counts its own heartbeats and nothing
+   else.
 
-4. **A state change.** At 09:01:12 one agent goes from `busy` to `waiting`.
-   The 09:01:10 heartbeat had just made the counter 9, so farm's push of the
-   new list gives `rev` 3, `counter` 10, body pushed at once. Every board
-   shows the change within a few seconds. At 09:01:30 farm's heartbeat
-   repeats the same list: grange answers 204 and resets `farm_age_s`, but
-   neither `rev` nor `counter` moves and nothing is sent.
+4. **A copy that is behind.** Bob was briefly unreachable and still holds
+   counter 9 for Don. At 09:02:00 he repairs with Alice. His list says "djp3:
+   I1, counter 9"; Alice holds counter 13, so she takes nothing from that line,
+   and her answer carries her whole list, with "djp3: I1, counter 13" in it.
+   Bob takes that, because 13 beats 9. Later a slow neighbour offers Alice
+   counter 7. It is behind what she holds, so it is ignored.
 
-5. **A copy that is behind.** Bob was briefly unreachable and still holds
-   rev 2 with counter 9. At 09:02:00 he repairs with Alice. His digest says
-   "djp3: I1, counter 9, rev 2"; Alice holds counter 14, rev 3, so she
-   refreshes nothing from it, and her response carries the rev 3 body stamped
-   with her own stored counter, 14. Bob takes the content because rev 3 beats
-   rev 2, and the liveness because 14 beats 9. Later a slow neighbour offers
-   Alice a copy of rev 2 with counter 7. Both parts are behind what she
-   holds, so it is ignored entirely.
+5. **Update and restart.** At 09:10:03 Don runs `make update`. On SIGTERM the
+   grange sets `leaving`, which raises the counter to 62: the starting 1, sixty
+   heartbeats, and this. It pushes "I1, counter 62, leaving" to its neighbours,
+   and they push it on. Peers remove Don at once and remember "I1, counter 62"
+   for ten minutes. The new container starts at 09:10:20 with a fresh
+   incarnation I2, which is larger because the clock moved on, and `counter`
+   back at 1. His startup repair hands Alice "I2, counter 1". Although counter
+   1 is far below the 62 she remembers, I2 is greater than I1, so this is a new
+   life of the same grange, and the entry is taken. If Bob, lagging, later
+   sends the old I1 entry, it is ignored, because I1 is below the I2 that
+   everyone now holds. None of this touched a board. The statement of Don's
+   lead agent stood throughout on every grange that held it, since a statement
+   depends on no one grange (R3.12); the lead agent only had to wait those 17
+   seconds before it could put another to Don's.
 
-6. **Farm goes quiet.** At 09:05:00 Don's farm crashes. The grange keeps
-   heartbeating, so Don stays live everywhere. At 09:06:00, sixty seconds
-   after the last push, `farm_stale` flips to true. That is a content change:
-   `rev` 4, counter up, body pushed. Boards keep showing Don's two agents, now
-   flagged stale. At 09:08:00 farm restarts and sends the same two sessions.
-   The list is identical, but the push clears `farm_stale`, so that too is a
-   content change: `rev` 5, pushed.
+6. **Laptop sleeps.** At 12:30 Don closes the lid with the counter at 1199. The
+   process is frozen, so no heartbeat moves and no repair answers. By 12:31
+   every peer's seen age for Don passes 60 seconds; they remove him from their
+   lists, and each remembers "I2, counter 1199" for ten minutes, until about
+   12:41. At 13:15 the lid opens. By then no peer holds his entry or remembers
+   his version, so the first copy of his entry to reach a peer is taken as new,
+   whatever its counter. How soon that happens depends on whether the stopwatch
+   the grange measures time with, the monotonic clock, kept running while the
+   machine slept. The phase 5 spike measures which it is on each kind of
+   laptop.
 
-7. **Update and restart.** At 09:10:03 Don runs `make update`. On SIGTERM the
-   grange sends a final body with `leaving` true, `rev` 6 and `counter` 66:
-   the starting 1, sixty heartbeats, and five content changes, which were the
-   first push, the state change, the stale flag set and cleared, and this
-   one. Peers remove Don at once and remember "I1, counter 66" for ten
-   minutes. The new container starts at 09:10:20 with a fresh incarnation I2,
-   which is larger because the clock moved on, and `counter` and `rev` back
-   at 1. Alice no longer lists `djp3` in her digest, so the follow-up push of
-   his startup repair hands her "I2, counter 1, rev 1" with an empty agent
-   list. Although counter 1 is far below the 66 she remembers, I2 is greater
-   than I1, so this is a new life of the same grange: the body is accepted,
-   and its liveness is taken whole. Farm's first push then makes `rev` 2 and
-   `counter` 2, and that body puts his agents back on her board.
-   If Bob, lagging, later re-sends the old I1 body, it is refused because I1
-   is below the I2 record everyone now holds. If a digest entry "I2, counter
-   3" reaches someone who still holds an I1 body, it refreshes nothing: that
-   peer waits for the I2 body, which the next repair response delivers.
-
-8. **Laptop sleeps.** At 12:30 Don closes the lid with the counter at 1300.
-   The process is frozen, so no heartbeat moves and no repair answers. By
-   12:31 every peer's seen age for Don passes 60 seconds; they drop him from
-   their boards, the cursor moves, and each remembers "I2, counter 1300" for
-   ten minutes, until about 12:41. At 13:15 the lid opens. By then no peer
-   holds his record or remembers his version, so the first copy of his body
-   to reach a peer is accepted as new, whatever its counter. How soon that
-   happens depends on whether the stopwatch the grange measures time with,
-   the monotonic clock, kept running while the machine slept. The phase 5
-   spike measures which it is on each kind of laptop.
-
-   *The stopwatch ran on*, as it does under `docker pause`. The ticker sees
-   a 45-minute gap between two of its runs, bumps the counter, and runs a
-   repair immediately (R6.22). That repair's follow-up push carries Don's
-   body; the peer accepts it and forwards it, and Don is back on every board
-   within a few seconds.
-   On his own board every teammate's seen age is now 45 minutes, so the wake
-   first expires everyone and the repair response then refills the picture.
-   Farm looks 45 minutes silent as well, so `farm_stale` flips to true until
-   farm's first push after the wake clears it. Both flips are content
-   changes that every board sees.
+   *The stopwatch ran on*, as it does under `docker pause`. The ticker sees a
+   45-minute gap between two of its runs, bumps the counter, and runs a repair
+   immediately (R6.22). The list that repair sends has Don's entry in it; the
+   peer takes it and pushes it on, and Don is back in every list within a few
+   seconds. In his own list every teammate's seen age is now 45 minutes, so the
+   wake first expires everyone and the repair's answer then refills the list.
 
    *The stopwatch stood still*, which is likely on a real laptop. No gap is
-   seen and nothing special happens. The next repair, at most 3 seconds
-   away, offers Don's body with counter 1300; the peer accepts it and
-   forwards it, and Don is back on every board within a few seconds of his
-   network returning. His own board keeps the picture from before the
-   sleep: the first repair corrects the teammates who are still running, and
-   teammates who left while he slept drop off within 60 seconds. Farm does
-   not look silent, so `farm_stale` does not flip.
+   seen and nothing special happens. The next repair, at most 3 seconds away,
+   offers Don's entry with counter 1199; the peer takes it and pushes it on,
+   and Don is back in every list within a few seconds of his network returning.
+   His own list keeps the picture from before the sleep: the first repair
+   corrects the teammates who are still running, and teammates who left while
+   he slept drop off within 60 seconds. Until they do, his repairs offer their
+   old entries. A peer that still remembers such a grange's last version
+   ignores the entry. One that has forgotten it, because it removed that grange
+   from its list more than ten minutes ago, takes the entry as new and pushes
+   it on, so a grange that is gone is listed again across the mesh for about a
+   minute and then expires everywhere. No board is touched by it: a list of granges carries no
+   agents.
 
-   *A sleep shorter than ten minutes* differs in one way: peers still
-   remember "I2, counter 1300" when Don wakes, say at 12:35. If the
-   stopwatch ran on, the bump of R6.22 lifts his counter above the
-   remembered 1300, so the immediate repair readmits him. If it stood still,
-   the first repair offers counter 1300, which does not beat the remembered
-   1300 and is refused. The next heartbeat, at most 10 seconds away, makes
-   it 1301, and the next repair delivers that, so Don is back on every board
-   within about 13 seconds of his network returning.
+   *A sleep shorter than ten minutes* differs in one way: peers still remember
+   "I2, counter 1199" when Don wakes, say at 12:35. If the stopwatch ran on,
+   the bump of R6.22 lifts his counter above the remembered 1199, so the
+   immediate repair readmits him. If it stood still, the first repair offers
+   counter 1199, which does not beat the remembered 1199 and is ignored. The
+   next heartbeat, at most 10 seconds away, makes it 1200, and the next repair
+   delivers that, so Don is back in every list within about 13 seconds of his
+   network returning.
 
-9. **Clock was wrong.** Suppose Don's clock was an hour ahead when a grange
+   *Statements* go by the other clock. Each has the time it expires at signed
+   into it, and a grange holds that against its wall clock (R4.20), which is
+   right again once the machine is awake. So on waking Don's grange drops the
+   statements that expired while it slept, whichever way its stopwatch went,
+   and its first repair brings the ones that replaced them.
+
+7. **Clock was wrong.** Suppose Don's clock was an hour ahead when a grange
    started, giving it an incarnation I3 that is too large, and NTP then fixes
    the clock. Thirty seconds later the container crashes, with no chance to
-   send a `leaving` body, and Don starts it again. The new process picks I4
+   send a `leaving` entry, and Don starts it again. The new process picks I4
    from the corrected clock, so I4 is less than I3. Peers still hold "I3,
-   counter 5", because a crash leaves the old record in place until it
-   expires. Don's startup repair comes back with a digest listing his own id
-   as "I3, counter 5", which is greater than his own "I4, counter 1". Had a
-   copy of the I4 body reached a peer first, it would have been ignored as an
-   older incarnation. He adopts I3 plus 1, resets `counter` and `rev` to 1,
-   and pushes; everyone accepts. Healed in one exchange. This works only
-   while some peer still holds the I3 record. Had the restart come after
-   every peer had expired it, or been a clean `make update`, whose `leaving`
-   body makes peers drop the record at once, nothing would list I3 in a
-   digest: Don's new record would be refused silently until ten minutes had
-   passed since the removal, then accepted as a fresh start.
+   counter 4", because a crash leaves the old entry in place until it expires.
+   The answer to Don's startup repair lists his own id as "I3, counter 4",
+   which is greater than his own "I4, counter 1". Had a copy of the I4 entry
+   reached a peer first, it would have been ignored as an older incarnation. He
+   adopts I3 plus 1, resets `counter` to 1, and pushes; everyone takes it.
+   Healed in one exchange. This works only while some peer still holds the I3
+   entry. Had the restart come after every peer had expired it, or been a clean
+   `make update`, whose `leaving` entry makes peers drop it at once, nothing
+   would list I3: Don's new entry would be passed over silently until ten
+   minutes had passed since the removal, then taken as a fresh start.
 
-10. **Two granges with one id.** Bob copies Don's `.env` by mistake and starts
-    a second `djp3` with incarnation I5, greater than Don's current one. Don
-    sees I5 in a digest and corrects: with both clocks roughly right, his
-    current clock reading is already later than I5, so that becomes his new
-    incarnation. Bob sees that and corrects in turn, to his own current
-    reading, later still. Don sees that too, his second trigger within ten
-    minutes: he logs the address the version came from, which may be a
-    relaying peer and not Bob's machine, sets `duplicate_id` in `/health`,
-    and stops correcting. Bob never sees a greater version again, so his flag
-    never sets. The mesh shows Bob's agents under `djp3`; Don's own board
-    still works, and his health page says why the team cannot see him. When
-    Bob fixes his `.env` and restarts, peers remember Bob's last version for
-    ten minutes, after which Don's record is accepted again.
+8. **Two granges with one id.** Bob copies Don's `.env` by mistake and starts a
+   second `djp3` with incarnation I5, greater than Don's current one. Don sees
+   I5 in a list and corrects: with both clocks roughly right, his current clock
+   reading is already later than I5, so that becomes his new incarnation. Bob
+   sees that and corrects in turn, to his own current reading, later still. Don
+   sees that too, his second trigger within ten minutes: he logs the address
+   the entry came from, which may be a relaying peer and not Bob's machine,
+   sets `duplicate_id` in `/health`, and stops correcting. Bob never sees a
+   greater entry again, so his flag never sets. The mesh lists Bob's grange
+   under `djp3`; Don's own local API still works, and his health page says why
+   the others do not list him. When Bob fixes his `.env` and restarts, peers
+   remember Bob's last version for ten minutes, after which Don's entry is
+   taken again. No board is wrong in the meantime: what a board shows comes
+   from lead agents' statements, and either grange carries those.
 
-What frolic notices in all of this, on Alice's machine: her cursor moves at
-step 1, when Don's grange first appears, and at steps 2, 4, 6, 7, 8, 9, and
-10, each time Don's content changes or he enters or leaves her picture. It
-never moves for the heartbeats in step 3. In step 5 it is Bob's cursor that
-moves, when he catches up to rev 3; Alice's does not, since she learns
-nothing new. In step 8 Don's own cursor moves as well. If the stopwatch ran
-on, it moves when everyone on his board expires and again when the repair
-refills it. If the stopwatch stood still, it moves only for what really
-changed while he slept.
+What frolic notices in all of this, on Alice's machine: the two statements of
+step 3, at 09:00:05 and 09:01:12, and nothing else. A board lists lead agents
+and their agents (5.2), and nothing a grange does to its own entry changes a
+statement, so no other step moves her cursor. Grange-viz sees every step, in
+`/v1/mesh` (5.5).
 
 ### 4.4 Key entry
 
-A grange may carry a public key that the mesh's super user has signed. The
-super user is a person. The signing is done somewhere else, and grange never
-holds a private key, the super user's or its own. What grange carries is the
-result, a key entry. The super user puts an entry to any grange, and gossip
-takes it to the grange it is for (5.6). Keys and signatures are ML-DSA-44, the
-post-quantum signature scheme of FIPS 204 (R9.18), and they are long, so the
-two long strings are cut short here:
+A lead agent has a public key that its group's super user has signed. The super
+user is a person. The signing is done somewhere else, and grange never holds a
+private key, the super user's, a lead agent's, or one of its own (R3.11). What
+grange carries is the result, a key entry. The super user puts an entry to any
+grange that carries the group, and every grange of the group comes to remember
+it (5.6). Keys and signatures are ML-DSA-44, the post-quantum signature scheme
+of FIPS 204 (R9.18), and they are long, so the two long strings are cut short
+here:
 
 ```json
 {
   "signed": {
     "format_version": 1,
     "group": "default",
-    "grange": "djp3",
+    "lead_agent": "alice-web",
     "key_serial": 1,
-    "public_key": "ml-dsa-44:5FeAFZCdFf+oiEs1e5bBY3sQ…"
+    "public_key": "ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…"
   },
-  "sig": "dSXKVc76Inj5S/ULwYe6AkmL…"
+  "sig": "HtJgo3GUZEn8yUuE6oiYiJRu…"
 }
 ```
 
 The whole entry, with the super user key it verifies against, is in
-`docker/tests/key_example.json`. As compact JSON it is 5095 bytes.
+`docker/tests/statement_example.json`. As compact JSON it is 5104 bytes.
 
 | field | meaning |
 |---|---|
 | `signed` | everything the signature covers, and nothing else |
 | `signed.format_version` | which form of signed text this is; 1 |
-| `signed.group` | the mesh the key is for |
-| `signed.grange` | the grange the key is for |
-| `signed.key_serial` | the entry's serial: which of this grange's entries this is, a later one having a higher number (R4.14) |
-| `signed.public_key` | the grange's public key: `ml-dsa-44:` and the key's 1312 bytes in base64 |
+| `signed.group` | the group the key is for |
+| `signed.lead_agent` | the lead agent the key is for (Don, 2026-12-23; `grange` up to release 1.1.0, when a key named a grange) |
+| `signed.key_serial` | the entry's serial: which of this lead agent's entries this is, a later one having a higher number (R4.14) |
+| `signed.public_key` | the lead agent's public key: `ml-dsa-44:` and the key's 1312 bytes in base64 |
 | `sig` | the super user's ML-DSA-44 signature over the signed text (R4.10): 2420 bytes in base64 |
 
 - **R4.10** The signed text. The signature is over five lines of UTF-8, each
-  ended by a line feed: `agent-grange key v1`, then the group, the grange id,
-  the serial, and the key exactly as `signed.public_key` writes it. The serial
-  is written in decimal digits, with no sign and no leading zero. Grange builds
-  this text from the fields. It does not take it from the JSON as it arrived,
-  so the order of the fields and the spacing of the JSON do not matter. The
-  group and the id are in the text so that an entry cannot be moved to another
-  grange or to another mesh, and the serial so that an older entry cannot be
-  given a higher one. The signature is ML-DSA-44 as FIPS 204 gives it, over the
-  text itself and not over a hash of it (the standard's pure form), with an
-  empty context string. That is what OpenSSL does when it is asked for nothing
-  else. For the example entry the text is 1798 bytes, its last line cut short
-  here as above:
+  ended by a line feed: `agent-grange key v1`, then the group, the lead agent
+  id, the serial, and the key exactly as `signed.public_key` writes it. The
+  serial is written in decimal digits, with no sign and no leading zero. Grange
+  builds this text from the fields. It does not take it from the JSON as it
+  arrived, so the order of the fields and the spacing of the JSON do not
+  matter. The group and the id are in the text so that an entry cannot be moved
+  to another lead agent or to another group, and the serial so that an older
+  entry cannot be given a higher one. The signature is ML-DSA-44 as FIPS 204
+  gives it, over the text itself and not over a hash of it (the standard's pure
+  form), with an empty context string. That is what OpenSSL does when it is
+  asked for nothing else. The text is the one release 1.1.0 signed, with a lead
+  agent id on the line that held a grange id, so an entry signed then is, as it
+  stands, the entry of the lead agent of that name. For the example entry the
+  text is 1803 bytes, its last line cut short here as above:
 
   ```
   agent-grange key v1
   default
-  djp3
+  alice-web
   1
-  ml-dsa-44:5FeAFZCdFf+oiEs1e5bBY3sQ…
+  ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…
   ```
 
 - **R4.11** A well-formed entry. `signed` and `sig` are present.
-  `format_version` is the integer 1. `group` is a string within the cap of
-  R4.3. `grange` follows the rule for `GRANGE_ID` (section 7). `key_serial` is
-  an integer from 1 to 9007199254740991, the largest that every JSON reader
-  keeps exact. `public_key` is `ml-dsa-44:` followed by the 1752 characters of
-  base64 that 1312 bytes make. `sig` is the 3228 characters of base64 that 2420
-  bytes make. Base64 here uses the standard alphabet with padding, in the one
-  spelling that decoding and encoding again gives back. Any other field is
-  dropped (R9.10). Being well formed says nothing about who signed the entry.
+  `format_version` is the integer 1. `group` follows the rule for a group's
+  name (R5.39). `lead_agent` follows the rule for a lead agent id, which is the
+  rule for `GRANGE_ID` (section 7). `key_serial` is an integer from 1 to
+  9007199254740991, the largest that every JSON reader keeps exact.
+  `public_key` is `ml-dsa-44:` followed by the 1752 characters of base64 that
+  1312 bytes make. `sig` is the 3228 characters of base64 that 2420 bytes make.
+  Base64 here uses the standard alphabet with padding, in the one spelling that
+  decoding and encoding again gives back. Any other field is dropped (R9.10).
+  Being well formed says nothing about who signed the entry.
 - **R4.12** A verified entry. An entry is verified when it is well formed and
-  its signature checks against `GRANGE_SUPERUSER_PUBLIC_KEY` (section 7) over
-  the text of R4.10. Every grange in a mesh has the same key (R5.34), so every
-  grange reaches the same answer. A grange with no super user key verifies
-  nothing. Example: the entry in `docker/tests/key_example.json` verifies
-  against the super user key in that file, which begins
-  `ml-dsa-44:cMOt/or1PBK2cqrAaTAb+nJQ…`. Change `djp3` to `bob` in the entry,
-  its serial to 2, or one character of its key, and it no longer does.
-- **R4.13** The entry in a record. A record's `key` is the origin's key entry,
-  or `null`. The entry is for that record: its `signed.grange` equals the
-  record's `grange` and its `signed.group` the record's `group`. It is a
-  content field, so a new entry is a new `rev`, and every grange holds the same
-  entry for one `(incarnation, rev)` (R4.9). A grange never holds or relays an
-  entry that is not verified (R5.29, R5.32, R5.37). An entry adds about 5 KB to
-  a body: a record with ten agents, named as the two in 4.2 are, is 830 bytes
-  without one and 5921 with one. A body travels when its content changes and
-  when a peer lacks it, so the idle traffic of R6.15, which is digests, does
-  not grow. At the design size a repair response that carries every body is
-  about 596 KB, inside the 1 MiB of R5.17; 176 such bodies fit, and beyond that
-  the sender trims as R5.17 says.
-- **R4.14** The serial, and the entry a grange remembers. The super user gives
-  each new key for a grange a higher serial than the one before. For each
-  grange id, its own included, a grange remembers the newest entry it has
-  taken. It takes an entry in three ways: put to it through `PUT /v1/key`
-  (R5.29), in a record (R4.13), or beside the records of a gossip message
-  (R5.37). The newest is the one with the highest serial, and among entries
-  with one serial the one taken last. A grange does not take an entry with a
-  lower serial than the one it remembers, when the entry is put to it or comes
-  beside the records. A record is held to something else: its entry may not
-  have a lower serial than the highest that grange's own record has shown here
-  (R5.35). The two differ while a new entry is on its way. An entry that has
-  only been offered, put to this grange or carried beside the records, does not
-  count against its grange's record, which rightly goes on carrying the older
-  one until that grange has taken the new one; and such a record does not
-  replace the newer entry remembered. So where a grange's record has shown a
-  newer entry, the older one cannot be put back. An equal serial is not lower.
-  The same entry arriving again changes nothing, and two different entries with
-  one serial are equally current, which the super user avoids by never using a
-  serial twice for one grange. Only a verified entry is remembered, so only the
-  super user can raise the serial. An entry is remembered while the grange
-  runs, also after the record it came in is gone, and not across a restart
-  (R6.17). At the design size that is 100 entries of about 5 KB each, half a
-  megabyte. A grange that has just started remembers nothing and takes
-  whichever entry reaches it first (R9.17); for its own id that is, as a rule,
-  the newest, because the granges it talks to send it (R5.38). Example: Don
-  signs a second key for `alice` with serial 2 and puts it to his own grange.
-  Alice's grange takes it from gossip. From then on every grange that has taken
-  the second answers 409 to her first entry, serial 1, and, once her record has
-  shown the second, refuses a record that carries the first (R5.35).
+  its signature checks, over the text of R4.10, against the public key this
+  grange has for the super user of the entry's group (`GRANGE_GROUPS`, section
+  7). Every grange that carries a group has the same key for it (R5.34), so
+  every one of them reaches the same answer. A grange with no super user key
+  for a group verifies nothing in it. Example: the entry in
+  `docker/tests/statement_example.json` verifies against the super user key in
+  that file. Change `alice-web` to `bob-docs` in the entry, its serial to 2, or
+  one character of its key, and it no longer does.
+- **R4.14** The entry a grange remembers. For each lead agent of each group it
+  carries, a grange remembers the newest entry it has taken, the one with the
+  highest `key_serial`, while it runs (R6.17). It takes an entry that is put to
+  it when the serial is not lower than the one remembered, and one that comes
+  by gossip when the serial is higher, or when none is remembered. When it
+  takes an entry with a higher serial it does two things at once. It pushes the
+  entry to all neighbours except the one it came from (R6.23). And it drops the
+  statement it holds of that lead agent, which the older key signed: the cursor
+  moves, and the lead agent is off this board until it signs with the new key.
+  No entry is for a grange, so none has to be delivered to one. Every grange
+  comes to remember every lead agent's entry, by that push and by repair
+  (R5.40). An entry with the serial and the public key of the one remembered is
+  the same entry, whatever the bytes of its signature, and changes nothing. Two
+  entries with one serial and different keys are equally current, which the
+  super user avoids by never giving a second key a serial that a first has had
+  (R8.16). A grange that is put such an entry takes it in place of the one it
+  remembers, drops the statement it holds as it does for a higher serial,
+  since the key it now remembers did not sign it, and forgets the serials of
+  the statements it had taken under the first key. The other granges keep the
+  first key, since gossip carries an entry on only for a higher serial, and
+  refuse what the second signs (R5.41); an entry with a higher serial is the
+  way out. Only a verified entry is remembered, so only the group's super user
+  can raise the serial. At the design size that is 100 entries of about 5 KB
+  each, half a megabyte. A grange that has just started remembers nothing and
+  takes whichever entry reaches it first (R9.17); repair then brings it the
+  newest (R5.40). Example: Don signs a second key for `alice-web` with serial 2
+  and puts it to his own grange. Within the 5 seconds of R6.14 every grange has
+  taken it, and from then on each answers 409 to her first entry, serial 1,
+  when it is put, and passes it over when it comes by gossip.
+
+### 4.5 Statement
+
+```json
+{
+  "signed": {
+    "format_version": 1,
+    "group": "default",
+    "lead_agent": "alice-web",
+    "key_serial": 1,
+    "statement_serial": 12,
+    "expires_at": 1798034700000,
+    "agents": [
+      {
+        "github_account": "alice",
+        "agent_name": "acme-web-pr-98 fix tests",
+        "state": "busy"
+      },
+      {
+        "github_account": "alice",
+        "agent_name": "acme-web-pr-102 review",
+        "state": "waiting"
+      }
+    ]
+  },
+  "sig": "tt0WaE8o2vlSRtfqDbCAM5rA…"
+}
+```
+
+As compact JSON this statement is 3551 bytes, of which the signature is 3228.
+With ten agents named as these are it is 4214, and with none 3387.
+
+| field | meaning |
+|---|---|
+| `signed` | everything the signature covers, and nothing else |
+| `signed.format_version` | which form of signed text this is; 1 |
+| `signed.group` | the group the statement is for (R4.18) |
+| `signed.lead_agent` | the lead agent that speaks |
+| `signed.key_serial` | the serial of the key entry whose key signed it (4.4) |
+| `signed.statement_serial` | which of the lead agent's statements this is, a later one having a higher number (R4.19) |
+| `signed.expires_at` | when the statement stops standing: milliseconds since the start of 1970, UTC, by the lead agent's clock (R4.20). The one above is 14:05:00 UTC on 2026-12-23 |
+| `signed.agents` | the lead agent's agents, the full list, each with `github_account`, `agent_name`, and `state` (R4.1) |
+| `sig` | the lead agent's ML-DSA-44 signature over the signed text (R4.15): 2420 bytes in base64 |
+- **R4.15** The signed text. The signature is over lines of UTF-8, each ended
+  by a line feed. The first six are `agent-grange statement v1`, the group, the
+  lead agent id, `key_serial`, `statement_serial`, and `expires_at`. The
+  numbers are written in decimal digits, with no sign and no leading zero. One
+  line for each agent follows, in the order of the list: its `github_account`,
+  `agent_name`, and `state`, each written in base64 as R4.11 writes it, with
+  one space between them. Base64 is used because the three may hold any
+  character (R4.1, R9.16), a line feed included, and one agent must not be able
+  to pass for two. Grange builds the text from the fields, as it does for an
+  entry (R4.10). A field that is not in the text is not signed, and grange
+  drops it (R4.4, R9.10). The signature is ML-DSA-44 in its pure form with an
+  empty context string, as R4.10 says, made with the private key of the lead
+  agent's entry. For the statement above the text is 169 bytes:
+
+  ```
+  agent-grange statement v1
+  default
+  alice-web
+  1
+  12
+  1798034700000
+  YWxpY2U= YWNtZS13ZWItcHItOTggZml4IHRlc3Rz YnVzeQ==
+  YWxpY2U= YWNtZS13ZWItcHItMTAyIHJldmlldw== d2FpdGluZw==
+  ```
+- **R4.16** A well-formed statement. `signed` and `sig` are present.
+  `format_version` is the integer 1. `group` follows the rule for a group's
+  name (R5.39). `lead_agent` follows the rule for a lead agent id.
+  `key_serial`, `statement_serial`, and `expires_at` are integers from 1 to
+  9007199254740991 (R4.11). `agents` is a list of at most 200 agents, each with
+  `github_account`, `agent_name`, and `state` as strings within the cap of R4.3
+  (R4.1). `sig` is the 3228 characters of base64 that 2420 bytes make. Any
+  other field is dropped (R9.10). Being well formed says nothing about who
+  signed the statement.
+- **R4.17** A verified statement. A statement is verified when it is well
+  formed, the grange remembers, in the statement's group, an entry for its
+  `lead_agent` whose `key_serial` equals the statement's, and the signature
+  checks against that entry's `public_key` over the text of R4.15. `key_serial`
+  is in the statement so that a grange can tell a statement it cannot check
+  yet, because the entry has not reached it, from one that fails. Example: the
+  statement above verifies against the entry of 4.4. Change `busy` to `idle`,
+  `alice` to `bob`, `alice-web` to `bob-docs`, `default` to `staging`, or 12 to
+  13, or leave out the second agent, and it no longer does.
+- **R4.18** The group in a statement (Don, 2026-12-23). A statement names its
+  group, in the signed text, as a key entry does. It is there so that a
+  statement cannot be carried from one group into another. Each group has its
+  own super user (R5.39), and a public key is no secret, so a second group's
+  super user could sign a lead agent's key into that group without asking. A
+  statement that named no group, which for a while this draft had, would then
+  be good there too, and any grange that carries both groups could carry it
+  across: true, but put where its lead agent never put it. With the group in
+  the text, a statement made for `default` checks in `default` and nowhere
+  else, whoever has signed what. A lead agent has to know the name of the group
+  it speaks in, which is the group its key was signed for.
+- **R4.19** The newer statement, and the one a grange holds. Of two statements
+  of one lead agent the newer is the one with the higher `key_serial`, and of
+  two with one `key_serial` the one with the higher `statement_serial`. The
+  lead agent gives each statement a higher `statement_serial` than the one
+  before. One more than the last is enough, and a lead agent that has lost
+  count reads the serial a grange holds from its board (R5.5) or from the
+  refusal of R5.1. A grange holds at most one statement of a lead agent. While
+  it runs it also keeps the two serials of the newest statement of that lead
+  agent it has taken, after that statement has expired as well. It takes a
+  statement when the statement is verified, has not expired and does not expire
+  too far ahead (R4.20), and is newer than the newest it has taken. The
+  statement taken replaces the one held, whole: an agent disappears when its
+  lead agent stops listing it, and there are no per-agent tombstones. The same
+  statement arriving again changes nothing. Only a verified statement is taken,
+  so only the lead agent can raise the serial. A grange that has just started
+  has taken nothing, and takes whichever verified statement reaches it first,
+  if that has not expired; repair then brings it the newest (R5.40).
+- **R4.20** When a statement expires (Don, 2026-12-23). `expires_at` is the
+  moment a statement stops standing, set by the lead agent and covered by its
+  signature: milliseconds since the start of 1970, UTC. A lead agent has no
+  heartbeat that a grange could keep for it, since only the lead agent can
+  sign, so this is how one that has stopped is noticed. It stays on the boards
+  by signing again before its statement expires, with the same agents if
+  nothing has changed. A grange holds a statement while its own clock reads
+  earlier than `expires_at`. When its clock reaches that time it drops the
+  statement, moves the cursor, and does not send it again. No view shows a
+  statement from that time on; the drop itself, and with it the cursor, comes
+  with the grange's next tick or the next thing it takes, within a second. A statement that has
+  already expired by this grange's clock is not taken. Neither is one whose
+  `expires_at` is more than 72 hours ahead of it, which is 259,200 seconds
+  (Don, 2026-12-23): that is the longest a lead agent that stops can have left
+  a statement standing. Nothing unsigned travels with a statement, so no device
+  without the key can make one last longer or end it sooner. A lead agent that
+  signs again when a third of the time has passed leaves room for the new
+  statement to cross the mesh by repair (R5.40). A short time takes a stopped
+  lead agent off the boards sooner and means signing more often, and each
+  signing is traffic for every grange (R6.15). A lead agent that is stopping
+  signs an empty list, and it shows with no agents until that expires.
+- **R4.21** Clocks. `expires_at` is the one place where a grange holds a time
+  from another machine against its own clock; everywhere else the rule stands
+  that no clocks are compared across machines (R4.5, R4.7, and the opening of
+  section 5). Lead agents and granges are taken to keep their clocks within a
+  few seconds of the true time, as a machine that sets its clock from the
+  network does. A clock that is off moves an expiry by as much, on that machine
+  alone. A grange whose clock is slow shows a statement for that much longer,
+  and one whose clock is fast drops it that much sooner. A lead agent whose
+  clock is slow by more than the time it gives its statements signs ones that
+  have already expired everywhere else. If the grange it puts to runs on the
+  same slow clock, that grange takes them and no other does: the lead agent is
+  on its own machine's board and on no one else's, and nothing is refused. If
+  that grange's clock is right, the put is refused, and the refusal gives both
+  times (R5.1).
+
+### 4.6 Worked example: statements
+
+Don is the super user of `default`, and every `.env` has his public key for it.
+Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
+`bob`, and Carol's, `carol`, starts during step 9. Alice's lead agent is
+`alice-web`, and it holds its own private key. Every clock is right until step
+10. The times are UTC on 2026-12-23.
+
+1. **A key for the lead agent.** Don signs the lead agent's public key for
+   `alice-web` in `default` with key serial 1, and puts the entry to his own
+   grange. It answers 204 and pushes the entry, and within the 5 seconds of
+   R6.14 every grange remembers it. No board changes: a lead agent with a key
+   and no statement is on no board.
+2. **The first statement.** At 14:00:00 the lead agent signs statement 12, with
+   two agents, to expire five minutes on, at 14:05:00, which is 1798034700000.
+   It puts it to `alice`. 204. It is a change, so it is pushed, and within 5
+   seconds every board lists `alice-web` with its two agents. The statement is
+   3551 bytes, and the push that carries it 3779.
+3. **A refresh.** At 14:01:40 nothing has changed, and a third of the five
+   minutes has passed. The lead agent signs statement 13 with the same two
+   agents, to expire at 14:06:40, and puts it to `alice`. 204. It is a refresh:
+   nothing is pushed and no cursor moves. Within a few repair ticks every
+   grange holds 13 in place of 12, and `expires_at` on every board moves from
+   14:05:00 to 14:06:40.
+4. **A change.** At 14:02:10 one agent finishes. The lead agent signs statement
+   14 with the one agent left. It is a change, and every board shows it within
+   5 seconds.
+5. **Through another grange.** Alice goes to her desk. At 14:03:00 the lead
+   agent, now running on that machine, puts statement 15 to `alice-desk`, with
+   one agent's state changed. 204, and every board shows it as before: a lead
+   agent has no grange of its own. Statement 14 put again to `alice` answers
+   409, because `alice` holds 15. Had statement 15 listed the same agents as
+   14, it would have been a refresh, which is not pushed (R5.3): the other
+   granges would have had it from their next repairs, a few seconds later.
+6. **A forgery.** A device with the tag and no key sends Bob's grange a
+   statement for `alice-web` with key serial 1 and statement serial 16, listing
+   an agent of its own and signed with a key of its own. Bob's grange remembers
+   the entry of `alice-web` with key serial 1, and the signature does not check
+   against it. The message is refused with 403, `rejected.statement` goes up by
+   one, and no board changes. The device then sends the true statement 13
+   again. It is passed over: 15 is newer.
+7. **From the same machine.** A process on Bob's machine, with no key, puts a
+   list of agents to `PUT /v1/farm`. There is no such route. It puts a
+   statement for `alice-web` that it signed with the key of Bob's own lead
+   agent. 403.
+8. **A new key.** At 14:04:00 Alice learns that the lead agent's private key
+   may have been copied. Don signs a new public key for `alice-web` with key
+   serial 2 and puts the entry to his own grange. Within 5 seconds every grange
+   has taken it and dropped statement 15, which the first key signed.
+   `alice-web` is off every board, and from then on a statement with key serial
+   1 is passed over. At 14:05:00 the lead agent signs with the new private key,
+   key serial 2 and statement serial 1, to expire at 14:10:00, and puts the
+   statement to `alice-desk`. That is newer than anything the first key signed,
+   whatever its statement serial, and the boards show `alice-web` again.
+9. **Gone quiet.** Alice closes both machines at 14:05:30, and the lead agent
+   signs nothing more. Its last statement expires at 14:10:00, and at that
+   moment by its own clock each grange drops it and `alice-web` leaves its
+   board. At 14:11:00 the device of step 6 sends that statement again. Every
+   grange passes it over, Carol's too, which started at 14:10:30 and never held
+   it: the time is signed, and it has passed.
+10. **A clock that is wrong.** Had Bob's machine been 20 seconds slow in step
+    9, his board would have shown `alice-web` for 20 seconds longer than the
+    others, and that is all. The next morning Alice's desk machine starts with
+    its clock 10 minutes slow. The lead agent signs a statement to expire five
+    minutes on by that clock, which is five minutes ago by every other. It puts
+    it to `alice-desk`, which runs on the same clock and takes it: 204, and
+    Alice's own board shows her agents. Every other grange passes the statement
+    over, so `alice-web` is on no board but her own until the clock is set
+    right.
+
+11. **A second group.** Alice wants a place to try things beside the mesh
+    everyone uses. She makes a super user key of her own and names a group
+    `staging`. She and Don write `GRANGE_GROUPS` in their `.env` with two
+    groups in it, `default` with Don's public key and `staging` with hers, and
+    Bob's `.env` stays as it is. Alice signs a second key for `alice-web`, this
+    one in `staging`, and puts the entry to her own grange. The lead agent
+    signs a statement for `staging` with that key and puts it to `alice`, which
+    takes it into `staging`. A statement it signed for `default` would not
+    check there, whichever key it used. Don's board lists `alice-web` under
+    `staging` as well as under `default`. Bob's grange carries `default` alone.
+    It sends and takes that group's messages only, and would answer 409 to one
+    about `staging`, so nothing of `staging` reaches him. Don's key signs
+    nothing there.
 
 ## 5. Interfaces
 
 All bodies are JSON. All timing fields are relative ages in seconds computed by
 the grange that serves the response, never absolute timestamps from another
-machine.
+machine. The one exception is `expires_at`, the time a lead agent signs into a
+statement (R4.20, R4.21).
 
-### 5.1 Farm to grange, localhost
+### 5.1 Lead agent to grange, localhost
 
-`PUT /v1/farm`
+`PUT /v1/statement`
 
-```json
-{"agents": [{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}]}
-```
+The body is one statement (4.5), of any lead agent, for a group this grange
+carries. It takes the place of `PUT /v1/farm`, which is gone: nothing unsigned
+puts an agent on a board.
 
-- **R5.1** The body is the complete list of sessions farm chooses to report.
-  Grange replaces its agent list with it. An empty list is valid and means
-  farm has nothing to report. The body is at most 1 MiB; a longer one is
-  refused with 413 before it is read, and a malformed one with 400 (R9.10).
-- **R5.2** Farm sends on every change and at least every 30 seconds as a
-  heartbeat, even when nothing changed.
-- **R5.3** Grange answers 204 and records the push time. If the list differs
-  from the previous one, or `farm_stale` was true, that is a content change:
-  `rev` and `counter` increase and the record is pushed at once (R6.11). Two
-  lists are the same when they hold the same entries the same number of
-  times, in any order, so a push that only reorders the list changes nothing
-  and the stored order is kept. A push that clears `farm_stale` is a content
-  change even when the list is identical (R6.3). Otherwise nothing else
-  happens; liveness is the heartbeat's job (R6.2).
-- **R5.4** Grange applies no filter of its own. Which sessions farm reports,
-  and by what rule, is farm's concern and lives in farm's configuration; grange
-  never needs to know the rule, now or when farm's filtering changes.
+- **R5.1** What is taken. Grange takes the statement only when all of these
+  hold, and checks them in this order. The body is at most 1 MiB, or it is
+  refused with 413 before it is read. It is a well-formed statement (R4.16), or
+  400. This grange carries the statement's group, with a super user key for it,
+  or 409. It remembers, in that group, an entry for the lead agent with the
+  statement's `key_serial`, or 409: the refusal says which serial it remembers,
+  or that it remembers none, so that the lead agent knows whether the entry has
+  to be put first or it has to sign with the newer key. The statement is
+  verified (R4.17), or 403. It has not expired, and does not expire more than
+  72 hours ahead (R4.20), or 409, and the refusal gives the statement's time
+  and this grange's clock. It is newer than the newest this grange has taken
+  (R4.19), or 409, and the refusal gives the serials on both sides. Which
+  grange the statement is put to does not matter. A refusal says which of these
+  failed, in words and as a code (R5.42), and changes nothing. The route is on the local API, with no
+  authentication (R9.9), and answers 503 while the image is stale (R5.16).
+- **R5.42** What a refusal says (Don, 2026-12-23, for the names as well). A refusal of `PUT
+  /v1/statement` or of `PUT /v1/key` is a JSON object. `error` says in words
+  what failed, for a person. `refusal_reason` says it as a code, for a program,
+  and each number the refusal speaks of is a field of its own, so no program
+  has to read one out of the words. The words may change from one release to
+  the next. The codes and the fields do not, short of a new `proto`. A program
+  that meets a code it does not know shows the words.
+
+  | status | `refusal_reason` | what failed | fields beside it |
+  |---|---|---|---|
+  | 413 | `body_too_large` | the body is over the limit for the route; it was not read | |
+  | 400 | `malformed` | the body is not JSON, comes with no length, or is not a well-formed statement or entry | |
+  | 409 | `group_not_carried` | this grange does not carry the group | `groups`: the names of the groups it carries |
+  | 409 | `group_without_superuser_key` | it carries the group with no super user key, so it takes nothing for it | |
+  | 409 | `no_key_entry` | statement: it remembers no key entry for the lead agent | |
+  | 409 | `key_serial_mismatch` | statement: it remembers an entry with another serial | `key_serial_remembered` |
+  | 403 | `signature_invalid` | the signature does not check: a statement's against the lead agent's key, an entry's against the group's super user key | |
+  | 409 | `expired` | statement: its time has passed by this grange's clock | `expires_at`, the statement's own; `grange_clock`, this grange's clock when it refused, in the same milliseconds |
+  | 409 | `expires_too_far_ahead` | statement: it expires more than 72 hours ahead of this grange's clock | `expires_at`, `grange_clock` |
+  | 409 | `not_newer` | statement: this grange has taken one as new or newer | `key_serial_taken`, `statement_serial_taken`: those of the newest it has taken |
+  | 409 | `key_serial_lower` | entry: its serial is lower than the one remembered | `key_serial_remembered` |
+  | 409 | `too_many_lead_agents` | entry: it would be one lead agent more than the cap of R5.17 | `lead_agents_remembered` |
+
+  The checks come in the order of R5.1 and R5.29, so a refusal names the first
+  that failed. The two views that take `group=` and `lead_agent=` (R5.19,
+  R5.36) refuse in the same form: `group_required` with `groups`, 400, when a
+  grange that carries several groups is not told which; `group_not_carried`
+  with `groups`, 404; and `malformed`, 400, for a name or an id that breaks the
+  rule, with `groups` when it is the group's name that does. Every other refusal of the local API has `error` alone, and the 503 of
+  a stale image has the body of R5.16. Example: Alice's lead agent, started
+  again, signs statement 14 when her grange has taken 15, and is answered 409
+  with
+
+  ```json
+  {"error": "the statement has key serial 1 and statement serial 14; the newest this grange has taken for alice-web has 1 and 15",
+   "refusal_reason": "not_newer", "key_serial_taken": 1, "statement_serial_taken": 15}
+  ```
+
+  so it signs 16 without asking anything. A lead agent whose machine's clock is
+  ten minutes slow is answered `expired` with both times, and can say by how
+  much the two clocks differ.
+- **R5.2** When a lead agent puts. A lead agent puts a statement at every
+  change in its agents, and again before the one that stands expires, with the
+  same agents if nothing has changed (R4.20). How often that is, is the lead
+  agent's affair. Grange asks for nothing and keeps no timer for it.
+- **R5.3** Taking it. Grange answers 204 and holds the statement, in place of
+  the one it held. If its `agents` differ from those of the statement it
+  replaces, or it is the first this grange holds of the lead agent, that is a
+  change: the cursor moves, and the statement is pushed at once to all
+  neighbours (R6.23). If the agents are the same it is a refresh: the cursor
+  does not move and nothing is pushed, and the statement spreads by repair
+  (R5.40). A statement taken from gossip is a change or a refresh by the same
+  test. Two lists of agents are the same when they hold the same agents the
+  same number of times, in any order, so a statement that only reorders its
+  list is a refresh.
+- **R5.4** Grange applies no filter of its own. Which sessions a lead agent
+  lists, and by what rule, is the lead agent's concern; grange never needs to
+  know the rule, now or when it changes.
 
 ### 5.2 Frolic from grange, localhost
 
@@ -523,45 +813,56 @@ machine.
   "cursor": 9124,
   "grange": "djp3",
   "incarnation": 1763323200123,
-  "granges": [
+  "groups": [
     {
-      "grange": "djp3",
-      "seen_age_s": 0.0,
-      "farm_age_s": 7.2,
-      "farm_stale": false,
-      "key": { "...": "the key entry of 4.4" },
-      "agents": [{"owner": "djp3", "name": "acme-web-pr-98 fix tests", "state": "busy"}]
-    },
-    {
-      "grange": "alice",
-      "seen_age_s": 2.4,
-      "farm_age_s": 95.0,
-      "farm_stale": true,
-      "key": null,
-      "agents": [{"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"}]
+      "name": "default",
+      "lead_agents": [
+        {
+          "lead_agent": "alice-web",
+          "key_serial": 1,
+          "statement_serial": 12,
+          "expires_at": 1798034700000,
+          "key": { "...": "the key entry of 4.4" },
+          "agents": [
+            {
+              "github_account": "alice",
+              "agent_name": "acme-web-pr-98 fix tests",
+              "state": "busy"
+            },
+            {
+              "github_account": "alice",
+              "agent_name": "acme-web-pr-102 review",
+              "state": "waiting"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
 ```
 
-- **R5.5** The response is always the whole merged picture: every grange not yet
-  expired (section 6.3), including the local one. The local grange is listed
-  first and the others follow in order of grange id.
+- **R5.5** The response is always the whole merged picture: every group this
+  grange carries, in order of name, and in each every lead agent this grange
+  holds a statement of, in order of id. A group with no statement is listed
+  with an empty `lead_agents`. Granges are not on the board, which listed them
+  up to release 1.1.0; `/v1/mesh` lists them (5.5).
 - **R5.6** `cursor` is a local integer that increases, by at least one,
-  whenever one or more of these events occur: the local agent list changes;
-  the local `farm_stale` flips; the local key entry changes (R5.30); a peer
-  body is accepted with a new
-  `(incarnation, rev)`, including the first body from a peer; a peer expires,
-  leaves, or is readmitted. Several events at once may move it by one or by
-  more, so clients compare cursors for equality only. Heartbeats, digest
-  liveness refreshes, and the ticking of age fields do not move it.
+  whenever one or more of these events occur: a statement is taken that is a
+  change (R5.3), put to this grange or come by gossip, the first held of a lead
+  agent included; a statement expires (R4.20); a statement is dropped because a
+  newer key entry was taken (R4.14). Several events at once may move it by one
+  or by more, so clients compare cursors for equality only. A refresh does not
+  move it, and neither does anything a grange says of itself or learns of
+  another grange (4.2). A reader sees a refreshed `expires_at` with its next
+  answer, which is at most `wait` seconds away (R5.7).
 - **R5.7** With `after`, grange answers immediately if the cursor differs from
   it, otherwise holds the request up to `wait` seconds and then answers with
   the current picture either way. `wait` defaults to 30, which is also its
   maximum: a larger value is treated as 30, and `wait=0` answers immediately.
   Without `after`, or with `after=0`, it answers immediately. An `after` that
-  is not a non-negative integer, or a `wait` that is not a non-negative
-  number, is refused with 400.
+  is not a non-negative integer, or a `wait` that is not a non-negative number,
+  is refused with 400.
 - **R5.8** After a grange restart the cursor starts again from 1. `after` less
   than the cursor means something changed; `after` greater than the cursor
   means the grange restarted; both are answered immediately. Only `after` equal
@@ -569,167 +870,356 @@ machine.
   with one caution: an incarnation correction (R4.8) also changes
   `incarnation`, with no restart and no cursor reset, so a changed
   `incarnation` alone does not prove a restart.
-- **R5.9** `seen_age_s` is how long since this grange last refreshed that
-  peer's liveness (R4.5), by body or digest. `farm_age_s` is the last relayed
-  value plus the time since it was received. `farm_stale` is the origin's flag
-  (R6.3), relayed unchanged. `key` is that grange's key entry, or `null`
-  (R5.33).
+- **R5.9** The top `grange` and `incarnation` are this grange's own. For each
+  lead agent the board gives `lead_agent`; the `key_serial` and
+  `statement_serial` of the statement held; `expires_at` as it was signed;
+  `key`, the key entry the statement was checked against; and `agents`. Every
+  entry a grange holds is verified (R4.14), so a key read from a board is one
+  the group's super user signed. The board gives the one time, `expires_at`,
+  and no count of the seconds left (Don, 2026-12-23). There is no `farm_stale`,
+  which up to release 1.1.0 flagged a farm that had gone quiet: a reader that
+  wants to show a lead agent going quiet holds `expires_at` against the clock
+  of the machine it shares with the grange.
 
 ### 5.3 Grange to grange, tailnet
 
-`POST /v1/gossip`. One endpoint, one body schema, two uses.
+`POST /v1/gossip`. One endpoint, one body schema, two uses. All that a message
+says of its group is in one object, `group`. A repair request for the group
+`default`:
 
 ```json
 {
-  "proto": 2,
-  "group": "default",
-  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
-  "from": "djp3",
-  "digest": {
-    "djp3":  [1763323200123, 418, 12, 7.2],
-    "alice": [1763300000000,  77,  3, 20.5]
-  },
-  "records": [ { "...": "full grange records as in 4.2" } ],
-  "key_entries": [ { "...": "key entries as in 4.4" } ]
+  "proto": 3,
+  "group": {
+    "name": "default",
+    "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
+    "sending_grange": "alice",
+    "granges": {
+      "alice": [1763323200123, 418, false],
+      "djp3":  [1763300000000,  77, false]
+    },
+    "lead_agent_digest": {
+      "alice-web": [1, 12],
+      "bob-docs":  [2, 40]
+    },
+    "key_entries": [],
+    "lead_agent_statements": []
+  }
 }
 ```
 
-A digest entry is `[incarnation, counter, rev, farm_age_s]` for one grange id,
-as the sender holds it at that moment. `key_entries` holds key entries that
-travel beside the records (R5.37); it is most often empty.
+A push of one statement has no digest and no grange to tell of. The statement
+travels exactly as it was signed, with nothing added:
 
+```json
+{
+  "proto": 3,
+  "group": {
+    "name": "default",
+    "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
+    "sending_grange": "alice",
+    "granges": {},
+    "key_entries": [],
+    "lead_agent_statements": [
+      {
+        "signed": { "...": "as in 4.5" },
+        "sig": "tt0WaE8o2vlSRtfqDbCAM5rA…"
+      }
+    ]
+  }
+}
+```
+
+With the statement of 4.5 in it this push is 3779 bytes. `sending_grange` is
+the id of the grange that sends this one message, and it is what `from` was,
+under a name that says so (Don, 2026-12-23). It changes at every hop, while the
+statement inside stays as it was signed. It need have nothing to do with the
+lead agent, and nothing in a message says which grange a statement first came
+in through. It is not signed and proves nothing: it serves to bind an address
+to a grange id (R6.19). It sits in the group object, because each group sends
+its own messages (R5.39).
+
+- **R5.39** Groups (Don, 2026-12-23). A gossip message holds `group`, a group
+  object, where up to release 1.1.0 it had a name under that word at its top. A
+  group object has the group's `name`, its `group_superuser_public_key_hash`,
+  the `sending_grange`, and what that group's gossip is made of: `granges`,
+  `lead_agent_digest` in a repair, `key_entries`, and `lead_agent_statements`.
+  All that is left at the top is `proto`.
+  - Each group sends its own messages, and no group's gossip bears on
+    another's. A message a grange sends only ever has one group in it (Don,
+    2026-12-23), whether it is a push, a repair request, or the answer to one.
+    So a gossip message holds a single group object, `group`, and not a list of
+    them, and one without it is refused with 400, as any malformed body is
+    (R9.10). The board is where a grange shows every group it carries, and
+    there `groups` is a list of one object for each (R5.5).
+  - A group is a mesh of its own. All that sections 4 to 6 say of a mesh holds
+    for each group by itself: its granges' entries and their liveness, the live
+    set and the neighbours, the ticks of repair, push, key entries, and
+    statements. A grange's id, `incarnation`, and `counter` are the grange's
+    own, and the same in every group it carries.
+  - Which groups a grange carries, and the public key of each group's super
+    user, are set in its `.env` as `GRANGE_GROUPS` (Don, 2026-12-23). Its value
+    is one JSON object: each name in it is a group, and each value is that
+    group's super user's public key, `ml-dsa-44:` and its 1312 bytes in base64,
+    or `null` for a group with no super user key.
+
+    ```
+    GRANGE_GROUPS='{"default": "ml-dsa-44:0X…", "staging": "ml-dsa-44:Jq…"}'
+    ```
+
+    The value is written in single quotes, or in none. A `.env` holds one
+    string to a name and nothing with parts, so the object is one line, about
+    3,600 characters with two groups. A grange carries at most 16 groups. A
+    value that is not such an object stops the grange at start with a one-line
+    reason, as a bad `GRANGE_ID` does (R8.1): text that is not JSON, a name
+    that breaks the rule for one, a name given twice, a value that is neither a
+    key nor `null`, no group at all, or more than 16. When `GRANGE_GROUPS` is
+    empty or absent the grange reads `GRANGE_GROUP` and
+    `GRANGE_SUPERUSER_PUBLIC_KEY` as it did up to release 1.1.0 and carries
+    that one group, so a `.env` written for 1.1.0 goes on working.
+  - A group's name follows the rule for `GRANGE_ID` (section 7; Don,
+    2026-12-23), so that it needs no care where it is shown (R9.16).
+  - A grange that gets a message about a group it does not carry answers 409
+    and names the groups it does carry (R5.11; Don, 2026-12-23). The sender
+    then knows, for each of its own groups, whether that address carries it. It
+    sends the address nothing more about a group it does not carry: the address
+    is outside that group's live set, and is not probed for it (R6.10). So two
+    granges that carry different groups refuse each other once, and not at
+    every refresh. A grange forgets what it knows of an address when the
+    address is bound to another id (R6.19) and when it sees a later incarnation
+    of that grange in any group, either of which can mean a grange started
+    again with other groups; and it takes an address to carry a group once a
+    message about that group has come from it. Until it has heard from a
+    discovered address at all, it takes the address to carry each of its
+    groups.
+  - Each group has its own super user (Don, 2026-12-23).
+    `group_superuser_public_key_hash` is what `superuser_public_key_hash` was
+    at the top of a message, moved into the group object and named for it
+    (R5.34): which super user key the sender has for that group, or `null`. Two
+    granges that carry a group under different keys are shut out of each
+    other's gossip for that group, and go on exchanging any other group they
+    share.
+  - A key entry and a statement each sit in the object of the group they name:
+    one whose `signed.group` is not that object's `name` has the whole message
+    refused with 400 (R5.41).
+  - A build that is being tried beside the mesh still keeps apart by a group of
+    its own (R6.21): no other grange carries that group, so nothing passes
+    between them.
 - **R5.10** Two uses.
-  *Push:* `records` carries one or more bodies, or `key_entries` one or more
-  entries, or both, and `digest` is omitted. The receiver merges the bodies
-  under R4.5, takes the entries under R5.37, and answers 204 with no body.
-  Used by R6.11, R6.12, and R6.23.
-  *Repair:* `records` is empty and `digest` is the sender's full digest. The
-  receiver merges the digest for liveness under R4.5 and answers 200 with the
-  same schema: its own full digest, plus the bodies of every grange whose
-  `(incarnation, rev)` it holds greater than the requester's entry or that the
-  requester's digest lacks. The requester merges the response and then pushes
-  to that peer the bodies it holds that are greater than, or missing from, the
-  response digest. A repair is one round trip plus at most one push. Bodies
-  in either direction carry the sender's stored liveness (4.2) and are trimmed
-  to the caps (R5.17). The request and the response may each carry key entries
-  (R5.38). Used by R6.13 and by startup.
-- **R5.11** `proto` or `group` mismatch is rejected with 409, logged once per
-  peer, and counted in `/health`.
+  *Push:* the group object carries what has changed, any or all of entries in
+  `granges`, key entries, and statements, and no `lead_agent_digest`. The
+  receiver merges the entries (R4.5), takes the key entries and the statements
+  (R5.41), and answers 204 with no body. Used by R6.11, R6.12, and R6.23.
+  *Repair:* the group object carries the sender's whole `granges`, its own
+  entry included, and its `lead_agent_digest`, and no key entries or
+  statements. The receiver merges the list and answers 200 with the same
+  schema: its own whole `granges`, its own `lead_agent_digest`, and the key
+  entries and statements the requester lacks (R5.40). The requester merges the
+  answer, and then pushes to that peer the key entries and statements that the
+  answer's digest shows the peer to lack. A repair is one round trip plus at
+  most one push. What goes in either direction is trimmed to the caps (R5.17).
+  Used by R6.13 and by startup.
+- **R5.40** Repair of key entries and statements. In its group object (R5.39) a
+  repair request carries, beside the whole of `granges` (R4.5), a
+  `lead_agent_digest`: for each lead agent the sender remembers an entry for,
+  `[key_serial, statement_serial]`. `key_serial` is that of the entry it
+  remembers. `statement_serial` is that of the newest statement under that key
+  that it has taken (R4.19), whether or not it still holds it, and 0 when there
+  is none. The answer carries the answerer's own `lead_agent_digest`, and in
+  `key_entries` and `lead_agent_statements` what the requester lacks. That is
+  each entry whose serial is higher than the requester's digest gives for the
+  lead agent, or whose lead agent the digest does not list; and each statement
+  the answerer holds that is newer than the requester's digest gives, or whose
+  lead agent it does not list. It sends none that has expired by its own clock.
+  The requester takes them, and then pushes to that peer what it holds that the
+  answer's `lead_agent_digest` shows the peer to lack. Key entries and
+  statements are compared by digest because they are too large to send whole
+  each time; the list of granges is small, and goes whole (R4.5). It is how an
+  entry and a statement reach a grange that has just started, and how a refresh
+  crosses the mesh.
+- **R5.41** Refused, and passed over. In a gossip message `granges` is merged
+  first, then the key entries are taken, then the statements, each in its
+  order, so a statement may come in the same message as the entry that checks
+  it. An entry or a statement that is not well formed, or is for another group
+  than the object it sits in names (R5.39), has the whole message refused with
+  400. An entry that is not verified (R4.12), or a statement whose signature
+  does not check against the entry this grange remembers with that
+  `key_serial`, has the whole message refused with 403: nothing in it is
+  merged, and it is counted in `/health` as `rejected.key` or
+  `rejected.statement`. A repair answer with any of these faults is not used,
+  and the exchange counts as failed (R6.20). No working grange is refused by
+  this, since a grange holds and sends only what it has verified, against the
+  same super user key as every other grange of that group (R5.39). There is
+  one way to break that, and it is a super user's mistake: two keys of one
+  lead agent signed with one serial (R4.14). The granges that remember the one
+  key then refuse every message that carries a statement the other signed,
+  repair answers included, until the super user signs an entry with a higher
+  serial, which every grange takes. The tool of R8.16 never makes such a pair.
+  The rest is
+  passed over, with no refusal and no count, because in a working mesh it has
+  only come late: an entry or a statement that is not newer; a statement with a
+  lower `key_serial` than the entry remembered, which a replaced key signed; a
+  statement whose `key_serial` this grange remembers no entry for yet; and a
+  statement that has expired, or expires too far ahead, by this grange's clock
+  (R4.20). Whatever is passed over, an entry or a statement, is passed over
+  before its signature is checked, so sending old ones costs a grange nothing,
+  and a signature is checked only for what would change what a grange holds.
+- **R5.11** A message with another `proto` is refused with 409, logged once per
+  peer, and counted in `/health` as `rejected.proto`. So is a message about a
+  group this grange does not carry, counted as `rejected.group`. That refusal
+  names the groups this grange does carry, as `groups`, a list of their names
+  beside its `error` text (Don, 2026-12-23), so that the sender need not ask
+  again (R5.39). It names them to a grange only: in tag mode a device that does
+  not carry the grange tag is refused with 403 under R5.13 whatever group it
+  asks about, and is told nothing of the groups. A message with no `proto` at
+  all is one with another `proto`. The refusal says which `proto` the message
+  had only when that is a whole number under a million. A sender may put
+  anything there, of any length, and a grange repeats none of it: not in its
+  answer, not in its log, and not in the refusal list (R5.25), where the words
+  of a refusal are kept for each source.
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
-  answers only connections whose source is a tailnet address. Any other
-  source is refused with 403.
-- **R5.13** Before merging, grange asks the sidecar's local API who the source
-  address is. The exchange is accepted only if that device carries the grange
-  tag; otherwise it is refused with 403. Failure to answer is treated as
-  rejection, logged once per peer, and counted in `/health`. The headscale ACL
-  is the mandatory floor; this check is the belt on top.
-- **R5.17** Caps. A request or response body is at most 1 MiB; a message
-  carries at most 200 bodies, at most 1000 digest entries, and at most 16 key
-  entries beside the records; a grange holds at
-  most 1000 records, its own included, so its digest always fits, and ignores
-  further ids, counting them in `/health`. Senders trim to the caps: as many
-  bodies as fit go in this exchange and the rest follow in later ones.
-  Over-limit messages, which only a violator sends, are rejected with 413 and
-  logged once per peer.
-- **R5.18** Bodies are accepted only under R4.5. A digest entry refreshes
-  liveness only for an id whose body is already stored, and only when the
-  entry's incarnation equals the stored body's. An entry for an unknown id, or
-  with a different incarnation, refreshes nothing; the body arrives by the
-  repair response or the follow-up push. Digest entries never readmit an
-  expired peer (R6.6).
-- **R5.28** Ids from other granges. Every grange id in a gossip message must
-  follow the rule for `GRANGE_ID` (section 7): the sender's in `from`, the key
-  of each digest entry, and `grange` in each record. A message with one that
-  does not is refused whole with 400, like any malformed body (R9.10), and
-  nothing in it is merged. A repair response with one is not used, and the
-  exchange counts as failed. No working grange is refused by this: each holds
-  its own id to the same rule at startup, and so never holds another's that
-  breaks it. Example: a device with the grange tag sends a record whose
-  `grange` is `bob` followed by an escape sequence. Without this rule every
-  board would list it, and a program that shows the board in a terminal could
-  pass the sequence on to it. With it the sender gets 400 and no board changes.
-- **R5.34** One super user for a mesh. `superuser_public_key_hash` in the top
-  section of every gossip message says which super user key its sender has:
-  `sha256:` and the SHA-256 of the key's 1312 bytes in 64 hexadecimal digits,
-  or `null` when the sender has none. A grange whose own value differs refuses
-  the message with 409 and merges nothing, as for another `group` (R5.11): it
-  is logged once per peer and counted in `/health` as `rejected.superuser`. A
-  repair response that differs is not used, and the exchange counts as failed.
-  The two granges are then shut out of each other's gossip. Each refuses what
-  the other sends, each marks the other's address failed (R6.20) and tries it
-  again only as R6.10 and R6.20 allow, and each drops the other's record from
-  its board within about `EXPIRE_SECONDS`. No list of refused granges is kept:
-  when the `.env` is corrected and the grange starts again, its next message is
-  taken. `null` equals `null`, so a mesh in which no grange has a super user
-  key runs as it did. The hash is for comparing and not for trust: a grange
-  verifies entries only against the key in its own `.env` (R4.12). Example: the
-  key of R4.12 gives
-  `sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345`.
-  Bob mistypes one character of the key in his `.env`. His grange starts, and
-  every exchange with the others is refused in both directions: he never
-  appears on their boards and they never appear on his. `/health` on each side
-  shows `rejected.superuser` climbing, and `/v1/mesh` lists the refusals
-  (R5.25). He corrects the line and starts again, and within the 5 seconds of
-  R6.14 he is on every board.
+  answers only connections whose source is a tailnet address. Any other source
+  is refused with 403.
+- **R5.13** (Don, 2026-12-23, for the order.) Before it looks at anything a
+  request says, beyond its size, grange asks the sidecar's local API who the
+  source address is. The exchange is accepted only if that device carries the
+  grange tag; otherwise it is refused with 403, whatever it sent, so a device
+  without the tag learns nothing from the answer: not the `proto`, not a group,
+  not whether a key matches, and not whether a path or a method is one the
+  port has. Two answers come before this check, and say nothing a request
+  could change: the 503 of a stale image (R5.16), and the 413 for a body whose
+  declared length is over the cap (R5.17). A body within the cap is read
+  before the check and thrown away on a refusal, since an answer sent with the
+  request still unread can reach the sender as a dropped connection. Failure
+  of the sidecar to answer is treated as rejection, logged once per peer, and
+  counted in `/health`. The headscale ACL is the mandatory floor; this check
+  is the belt on top.
+- **R5.17** Caps. A request or response body is at most 1 MiB. A message
+  carries one group object (R5.39), and in it at most 1000 entries in
+  `granges`, at most 1000 `lead_agent_digest` entries, at most 200 key entries,
+  and at most 200 statements. In each group a grange holds entries for at most
+  1000 granges, its own included, so its list always fits, and remembers key
+  entries for at most 1000 lead agents; further ids it ignores, and counts them
+  in `/health`. Only a group's super user can sign an entry into it, so only
+  that super user can reach the cap on lead agents. Senders trim to the caps:
+  as many key entries and statements as fit go in this exchange and the rest
+  follow in later ones. Over-limit messages, which only a violator sends, are
+  rejected with 413 and logged once per peer. At the design size, taken as 100
+  lead agents with 10 agents each, a statement is 4214 bytes and a key entry
+  about 5.1 KB, so the answer to a grange that has just started is about
+  932,000 bytes, inside the 1 MiB.
+- **R5.28** Ids from other granges. Every id in a gossip message must follow
+  the rule for `GRANGE_ID` (section 7): the group's `name`, the sender's id in
+  `sending_grange`, the id of each entry in `granges`, the id of each entry in
+  `lead_agent_digest`, and `group` and `lead_agent` in each key entry and each
+  statement. A message with one that does not is refused whole with 400, like
+  any malformed body (R9.10), and nothing in it is merged. A repair answer with
+  one is not used, and the exchange counts as failed. No working grange is
+  refused by this: each holds its own id and its groups' names to the same rule
+  at startup, and takes a key entry or a statement only when it is well formed
+  (R4.11, R4.16), so it never holds an id that breaks the rule. Example: a
+  device with the grange tag sends an entry in `granges` whose id is `bob`
+  followed by an escape sequence. Without this rule every grange would list it,
+  and a program that shows the list in a terminal could pass the sequence on to
+  it. With it the sender gets 400 and nothing changes.
+- **R5.34** One super user for a group. `group_superuser_public_key_hash` in
+  the group object of every gossip message says which super user key its sender
+  has for that group: `sha256:` and the SHA-256 of the key's 1312 bytes in 64
+  hexadecimal digits, or `null` when the sender has none. A grange whose own
+  value for the group differs refuses the message with 409 and merges nothing,
+  as for another `proto` (R5.11): it is logged once per peer and counted in
+  `/health` as `rejected.superuser`. A repair answer that differs is not used,
+  and the exchange counts as failed. The two granges are then shut out of each
+  other's gossip for that group, and go on exchanging any other group they
+  share. Each refuses what the other sends of it, each marks the other's
+  address failed for it (R6.20) and tries it again only as R6.10 and R6.20
+  allow, and each drops the other's entry from its list of the group's granges
+  within about `EXPIRE_SECONDS`. No list of refused granges is kept: when the
+  `.env` is corrected and the grange starts again, its next message is taken.
+  `null` equals `null`, so a group in which no grange has a super user key
+  still gossips its granges; it has no key entries and no statements, since a
+  grange with no key for a group verifies nothing in it (R4.12). The hash is
+  for comparing and not for trust: a grange verifies entries only against the
+  key in its own `.env`. Example: Don's key for `default` gives
+  `sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478`.
+  Bob mistypes one character of that key in his `GRANGE_GROUPS`. His grange
+  starts, and every exchange with the others about `default` is refused in both
+  directions: his grange is in none of their lists and none of them is in his,
+  and his board for `default` stays empty. `/health` on each side shows
+  `rejected.superuser` climbing, and `/v1/mesh` lists the refusals (R5.25). He
+  corrects the line and starts again, and within the 5 seconds of R6.14 his
+  board has every lead agent.
 
 ### 5.4 Health and version
 
 - **R5.14** `GET /health` returns 200 while the image is current with: the
   freshness block as today; `cursor`; `incarnation`; `peers_discovered`,
   `peers_live`; `last_gossip_age_s`; `rejected` counts for `proto`, `group`,
-  `superuser`, `identity`, `key`, and `overflow`; `duplicate_id`.
-  `last_gossip_age_s` is the time since the last successful gossip exchange in
-  either direction, and `null` until the first. `rejected.proto` and
-  `rejected.group` count incoming messages refused under R5.11, and
-  `rejected.superuser` those refused under R5.34; `rejected.identity` counts
-  those refused under R5.12 or R5.13; `rejected.key` counts those refused for a
-  key entry that is not verified (R5.32) or that is older than one already
-  taken (R5.35); `rejected.overflow` counts messages refused with 413 and ids
-  ignored beyond the record cap (R5.17). It returns 503 while the image is
-  stale, as the existing freshness design specifies.
+  `superuser`, `identity`, `key`, `statement`, and `overflow`; `duplicate_id`.
+  `peers_live` counts the discovered addresses that are live in at least one
+  group this grange carries (R6.10). `last_gossip_age_s` is the time since the
+  last successful gossip exchange in either direction, for any group, and
+  `null` until the first. `rejected.proto` and `rejected.group` count incoming
+  messages refused under R5.11, and `rejected.superuser` those refused under
+  R5.34; `rejected.identity` counts those refused under R5.12 or R5.13;
+  `rejected.key` counts those refused for a key entry that is not verified, and
+  `rejected.statement` those refused for a statement whose signature does not
+  check (R5.41; Don, 2026-12-23, for the name); `rejected.overflow` counts
+  messages refused with 413 and ids ignored beyond the caps (R5.17). The counts
+  are over all the groups this grange carries. It returns 503 while the image
+  is stale, as the existing freshness design specifies.
 - **R5.15** `GET /version` returns the baked git metadata.
-- **R5.16** While stale, every route including `/v1/gossip` returns 503 and
-  the scheduler stops sending, so a stale grange drops out of the mesh and its
-  record ages out at peers.
+- **R5.16** While stale, every route including `/v1/gossip` returns 503 and the
+  scheduler stops sending, so a stale grange drops out of every mesh it was in
+  and its entry ages out at peers.
 
 ### 5.5 Views of the mesh and the tailnet, localhost
 
-Grange-viz, on the same machine, shows how the communication plane itself
-is doing: which granges this one talks to, how each exchange went, and what
-the Tailscale sidecar reports. It reads four routes. Farm and frolic need
+Grange-viz, on the same machine, shows how the communication plane itself is
+doing: which granges this one talks to, how each exchange went, and what the
+Tailscale sidecar reports. It reads four routes. A lead agent and frolic need
 none of them.
 
-- **R5.19** Rules for all four routes. They are served on the local API
-  only, with no authentication (R3.3, R9.9). While the image is stale they
-  answer 503 like every other route; none of them is an exception to R5.16.
-  They change nothing about gossip: no new field crosses the tailnet, `proto`
-  stays as it is, and no timer in section 6 runs differently because of them.
-  Nothing they serve leaves the machine. Every field ending in `_age_s`,
-  `_for_s`, or `_left_s` is in seconds as of the moment the response is
-  built. A method a route does not accept is refused with 405. A grange whose
-  four routes are never called does nothing it would not do without them,
-  apart from keeping a few counts in memory (R5.22 to R5.25): it reads its
-  sidecar no more often, and it sends no pings.
+- **R5.19** Rules for all four routes. They are served on the local API only,
+  with no authentication (R3.3, R9.9). While the image is stale they answer 503
+  like every other route; none of them is an exception to R5.16. They change
+  nothing about gossip: no new field crosses the tailnet, `proto` is what it
+  would be without them, and no timer in section 6 runs differently because of
+  them. Nothing they serve leaves the machine. Every field ending in `_age_s`,
+  `_for_s`, or `_left_s` is in seconds as of the moment the response is built.
+  A method a route does not accept is refused with 405. `/v1/mesh` and
+  `/v1/mesh/gossip` are each about one group, since a group is a mesh of its
+  own (R5.39), and take its name as `group=<name>`. A grange that carries one
+  group takes that one when the parameter is left out. Leaving it out when the
+  grange carries several is refused with 400, and the refusal lists the groups
+  carried; so is a name that breaks the rule for one. A group this grange does
+  not carry is answered 404. Each of these refusals has a code (R5.42). A grange whose four routes are never called does
+  nothing it would not do without them, apart from keeping a few counts in
+  memory (R5.22 to R5.25): it reads its sidecar no more often, and it sends no
+  pings.
 
-`GET /v1/mesh`: what this grange knows itself. One of the eleven `peers` is
-shown; commit ids are shortened here.
+`GET /v1/mesh`: what this grange knows itself, of one group. One of the eleven
+`peers` is shown; commit ids are shortened here.
 
 ```json
 {
-  "grange": "djp3", "address": "100.64.0.5:7789", "group": "default", "proto": 2,
-  "incarnation": 1763323200123, "rev": 12, "counter": 418, "cursor": 381,
-  "key": true,
-  "key_entries": [{"grange": "alice", "key_serial": 2, "in_record": false},
-                  {"grange": "djp3", "key_serial": 1, "in_record": true}],
-  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
+  "grange": "djp3", "address": "100.64.0.5:7789", "proto": 3,
+  "group": "default", "groups": ["default"],
+  "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
+  "incarnation": 1763323200123, "counter": 418, "cursor": 381,
   "uptime_s": 4063.5,
   "image": {"commit": "4f1c9a2", "tag": "agent-grange-latest",
             "tag_commit": "4f1c9a2", "verdict": "fresh"},
   "freshness": {"last_polled": "2026-12-03T22:19:41+00:00",
                 "last_summary": "tag 'agent-grange-latest' points at 4f1c9a2, same as this image",
                 "recheck_seconds": 30.0, "polls": 135, "consecutive_unchanged_polls": 134},
-  "farm": {"last_push_age_s": 7.2, "pushes": 147, "stale": false, "agents": 2},
-  "local_api": {"long_polls": 1},
+  "local_api": {"long_polls": 1, "statements_put": 147, "last_put_age_s": 7.2},
+  "lead_agents": [
+    {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12,
+     "expires_at": 1798034700000, "agents": 2},
+    {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 40,
+     "expires_at": null, "agents": null}
+  ],
   "gossip": {
     "sent": {"push": 1630, "repair": 1359, "probe": 2}, "outstanding": 0,
     "neighbours": ["100.64.0.6:7789", "100.64.0.2:7789", "100.64.0.8:7789",
@@ -741,21 +1231,21 @@ shown; commit ids are shortened here.
   "peers": [
     {
       "address": "100.64.0.6:7789", "id": "alice", "hostname": "grange-alice",
-      "hint": true, "failed": false, "role": "successor",
+      "hint": true, "failed": false, "carries": true, "role": "successor",
       "last_ok_age_s": 0.8, "last_status": 204,
       "fails": 0, "last_fail_age_s": null, "last_fail_status": null, "last_error": "",
-      "sent": {"push": 96, "repair": 1, "probe": 0}, "recv": {"push": 88, "repair": 204},
+      "sent": {"push": 96, "repair": 124, "probe": 0}, "recv": {"push": 88, "repair": 121},
       "bytes_out": 181460, "bytes_in": 183020, "lag": 0,
-      "record": {"incarnation": 1763322000047, "rev": 9, "counter": 535,
-                 "seen_age_s": 0.8, "farm_age_s": 12.0, "farm_stale": false, "agents": 5,
-                 "held_for_s": 4061.9, "admitted": "first", "key": false}
+      "entry": {"incarnation": 1763322000047, "counter": 535, "seen_age_s": 0.8,
+                "held_for_s": 4061.9, "admitted": "first"}
     }
   ],
   "forgotten": [
     {"id": "frank", "why": "expired", "removed_age_s": 30.2, "forget_left_s": 569.8,
      "incarnation": 1763322960091, "counter": 423}
   ],
-  "rejected": {"proto": 0, "group": 0, "superuser": 0, "identity": 1, "key": 0, "overflow": 0},
+  "rejected": {"proto": 0, "group": 0, "superuser": 0, "identity": 1, "key": 0,
+               "statement": 0, "overflow": 0},
   "refusals": [
     {"source": "100.64.0.40", "address": null, "kind": "identity", "status": 403,
      "count": 1, "last_age_s": 815.0, "note": "source device does not carry the grange tag"}
@@ -765,41 +1255,44 @@ shown; commit ids are shortened here.
 
 | field | meaning |
 |---|---|
-| `grange`, `address`, `group`, `proto` | this grange's id, its own address for topology (R6.19), its `GRANGE_GROUP`, the protocol version |
-| `incarnation`, `rev`, `counter` | of this grange's own record (4.2) |
-| `key`, `superuser_public_key_hash` | whether this grange's own record carries a key entry, and what this grange sends under that name (R5.33, R5.34) |
-| `key_entries` | the entries this grange remembers (R4.14), one for each grange id, in order of id: `grange`, the id; `key_serial`, the entry's serial; `in_record`, true when the record this grange holds for that id, or its own record for its own id, carries that entry |
+| `grange`, `address`, `proto` | this grange's id, its own address for topology (R6.19), the protocol version |
+| `group`, `groups` | the group this answer is about (R5.19), and every group this grange carries, in the order `GRANGE_GROUPS` gives them |
+| `incarnation`, `counter` | of this grange's own entry (4.2), the same in every group |
+| `group_superuser_public_key_hash` | what this grange sends under that name for this group (R5.34) |
+| `lead_agents` | one for each lead agent of this group whose key entry this grange remembers (R4.14), in order of id: `lead_agent`, the id; `key_serial`, the entry's serial; `statement_serial`, that of the newest statement this grange has taken under that key, and 0 when there is none (R4.19); `expires_at` and `agents`, when the statement it holds expires and how many agents that lists, both null when it holds none |
 | `cursor` | the board's cursor (R5.6) |
 | `uptime_s` | since this grange started |
 | `image` | `commit`: what the image was built from. `tag`: the kill-switch tag. `tag_commit`: the commit the tag last resolved to, null before the first poll. `verdict`: what the most recent poll found, `fresh`, `ahead`, or `unverifiable` (it could not tell, and the earlier state stands), and `unknown` before the first poll or with the check skipped |
 | `freshness` | the same block as `/health` |
-| `farm` | `last_push_age_s`: since farm's last push, null until the first. `pushes`: pushes received since start. `stale`: the flag of R6.3. `agents`: how many agents farm reports |
-| `local_api` | `long_polls`: requests held open on `/v1/agents` at this moment |
-| `gossip` | `sent`: requests this grange has sent since start, by kind (`push`, `repair`, `probe`). `outstanding`: requests in flight. `neighbours`: their addresses, the successor first (R6.10). `discovered`, `live`: as `peers_discovered` and `peers_live` in `/health`. `last_ok_age_s`: as `last_gossip_age_s` in `/health`. `discovery_age_s`: since the last discovery refresh that was answered, null until the first. `resumes`: resumes noticed (R6.22). `corrections`: incarnation corrections (R4.8) |
+| `local_api` | `long_polls`: requests held open on `/v1/agents` at this moment. `statements_put`: statements taken through `PUT /v1/statement` since start, for any group. `last_put_age_s`: since the last of them, null until the first |
+| `gossip` | `sent`: requests this grange has sent for this group since start, by kind (`push`, `repair`, `probe`). `outstanding`: requests in flight. `neighbours`: their addresses in this group, the successor first (R6.10). `discovered`, `live`: the discovered addresses, and those of them live in this group. `last_ok_age_s`: since the last successful exchange about this group. `discovery_age_s`: since the last discovery refresh that was answered, null until the first. `resumes`: resumes noticed (R6.22). `corrections`: incarnation corrections (R4.8) |
 | `duplicate_id`, `duplicate_source` | the flag of R4.8, and the address the second greater version came from while the flag is set, otherwise null |
 | `peers` | R5.21 to R5.23 |
 | `forgotten` | R5.24 |
-| `rejected` | the same counters as `/health` |
+| `rejected` | the same counters as `/health`, over every group |
 | `refusals` | R5.25 |
 
-- **R5.20** `GET /v1/mesh` answers at once with what this grange knows from
-  its own state, in the fields above. It is built from memory: answering it
-  never contacts the sidecar, a peer, or GitHub. Agents appear as a count
-  only, for this grange and in every record. `owner`, `name`, and `state` are
-  served by `/v1/agents` and by `/v1/mesh/gossip` (R5.36), and by no other
-  route.
-- **R5.21** `peers` holds one entry for every discovered address (R6.8,
-  R6.9) except this grange's own, in byte order of the address, the order
-  R6.10 walks. `id` is the grange id bound to the address under R6.19, and
-  null until an exchange has bound one. `hostname` is the sidecar hostname
-  the daemon lists for the address, empty in plain mode. `hint` is the
-  online hint of the last discovery refresh and `failed` the mark of R6.20.
-  `role` is the address's place under R6.10 at this moment: `successor`, the
-  first neighbour; `neighbour`, one of the other `FANOUT` minus 1; `pool`,
-  live but not a neighbour, so a candidate for the periodic repair;
-  `outside`, not in the live set, so only the probe tries it. `record` is
-  the record held for `id` (R5.23), and null when `id` is null or no
-  unexpired record is held for it.
+- **R5.20** `GET /v1/mesh` answers at once with what this grange knows from its
+  own state, in the fields above. It is built from memory: answering it never
+  contacts the sidecar, a peer, or GitHub. Agents appear as a count only.
+  `github_account`, `agent_name`, and `state` are served by `/v1/agents` and by
+  `/v1/mesh/gossip` (R5.36), and by no other route.
+- **R5.21** `peers` holds one entry for every discovered address (R6.8, R6.9)
+  except this grange's own, in byte order of the address, the order R6.10
+  walks. `id` is the grange id bound to the address under R6.19, and null until
+  an exchange has bound one. `hostname` is the sidecar hostname the daemon
+  lists for the address, empty in plain mode. `hint` is the online hint of the
+  last discovery refresh and `failed` the mark of R6.20. `carries` says whether
+  the address carries this group: true once an exchange about the group with it
+  has succeeded, false when it has said it does not (R5.39), and null until
+  either. `role` is the address's place in this group under R6.10 at this
+  moment: `successor`, the first neighbour; `neighbour`, one of the other
+  `FANOUT` minus 1; `pool`, live but not a neighbour, so it gets this grange's
+  repairs and none of its pushes; `outside`, not in the live set, so only the
+  probe tries it,
+  and not even the probe when `carries` is false. `entry` is what this grange
+  holds for `id` in this group's `granges` (R5.23), and null when `id` is null
+  or no unexpired entry is held for it.
 - **R5.22** The exchange ledger. For each discovered address grange keeps,
   in memory only:
   - `last_ok_age_s`: since the last successful exchange with it in either
@@ -823,105 +1316,102 @@ shown; commit ids are shortened here.
   - `bytes_out`, `bytes_in`: bytes of gossip bodies sent to it and received
     from it, requests and responses both, headers not counted. A request
     this grange refused counts too: the body it read, and the refusal it
-    answered.
-  - `lag`: at the most recent repair with it, in either direction, how many
-    records it lacked or held older than this grange did. That is the number
-    of bodies in the follow-up push when this grange asked (R5.10), or in
-    the response when it answered. Null before any repair.
+    answered. One refused before grange read which group it was about (a
+    device without the tag, a body over the cap, with no length, or not JSON,
+    another `proto`)
+    is entered for its address in the ledger of every group; one about a group
+    this grange does not carry is in none.
+  - `lag`: at the most recent repair with it, in either direction, how many key
+    entries and statements it lacked. That is the number of them in the
+    follow-up push when this grange asked (R5.10), or in the answer when it
+    answered. Null before any repair.
 
   The ledger for an address starts when a discovery refresh first lists the
   address and is discarded when a refresh no longer lists it. Its counts
   therefore run from when the address was last discovered, not from the
   grange's start. An accepted request from a source that is no discovered
-  address is counted in no ledger.
-- **R5.23** A record in `peers` carries `incarnation`, `rev`, the stored
-  `counter` (R4.5), `seen_age_s` and `farm_age_s` as in R5.9, `farm_stale`,
-  `agents` as a count, and two fields about how it came to be held.
-  `admitted` is `first` when this grange remembered nothing for the id as the
-  body arrived: no record, and no forget-map entry still in force. It is
-  `restart` when a greater incarnation replaced a held record, or exceeded
-  the incarnation the forget map remembered (R6.7). It is `readmit` when the
-  remembered incarnation itself returned with a greater counter (R6.6).
-  `held_for_s` counts from that moment. An id that returns after its
-  forget-map entry has lapsed is therefore `first` again.
-- **R5.24** `forgotten` lists the forget map (R6.6): for each entry the
-  `id`; `why`, which is `expired` (R6.4) or `left` (R6.5); `removed_age_s`;
+  address is counted in no ledger. A ledger is kept for each group by itself,
+  since each group sends its own messages (R5.39).
+- **R5.23** An `entry` in `peers` carries `incarnation`, the `counter` held
+  (R4.5), `seen_age_s`, which is how long since a newer entry for that grange
+  was last taken, and two fields about how it came to be held. `admitted` is
+  `first` when this grange remembered nothing for the id as the entry arrived:
+  none held, and nothing in the forget map still in force. It is `restart` when
+  a greater incarnation replaced a held entry, or exceeded the incarnation the
+  forget map remembered (R6.7). It is `readmit` when the remembered incarnation
+  itself returned with a greater counter (R6.6). `held_for_s` counts from that
+  moment. An id that returns after its forget-map entry has lapsed is therefore
+  `first` again.
+- **R5.24** `forgotten` lists the forget map (R6.6): for each entry the `id`;
+  `why`, which is `expired` (R6.4) or `left` (R6.5); `removed_age_s`;
   `forget_left_s`, which is `FORGET_SECONDS` minus `removed_age_s`; and the
-  `incarnation` and `counter` remembered. A body is readmitted only with a
+  `incarnation` and `counter` remembered. An entry is taken again only with a
   version greater than that pair, compared as R6.6 compares them: a greater
   incarnation, whatever its counter, or the same incarnation with a greater
   counter.
-- **R5.25** `refusals` lists the incoming gossip requests refused and
-  counted under `rejected` (R5.14), by reason and source. Each entry has the
-  `source` IP; `address`, the discovered address that source is, or null
-  when it is none; `kind`, the `rejected` counter it was counted under;
-  the `status` answered; `count`; `last_age_s`; and `note`, the error text
-  of the last one. The newest comes first. At most 256 pairs of reason and
-  source are kept; when a new pair would make more, the pair refused longest
-  ago is dropped. Ids ignored beyond the record cap count in
-  `rejected.overflow` but are not requests, so they are not listed.
+- **R5.25** `refusals` lists the incoming gossip requests refused and counted
+  under `rejected` (R5.14), by reason and source. Each entry has the `source`
+  IP; `address`, the discovered address that source is, or null when it is
+  none; `kind`, the `rejected` counter it was counted under; the `status`
+  answered; `count`; `last_age_s`; and `note`, the error text of the last one.
+  The newest comes first. At most 256 pairs of reason and source are kept; when
+  a new pair would make more, the pair refused longest ago is dropped. Ids
+  ignored beyond the caps count in `rejected.overflow` but are not requests, so
+  they are not listed.
 
-`GET /v1/mesh/gossip?grange=<id>`: what this grange holds for one grange, as
-gossip carries it. Asked of Don's grange for `alice`. Three of the eleven
-digest entries and two of her five agents are shown.
+`GET /v1/mesh/gossip?lead_agent=<id>`: what this grange holds of one lead
+agent, as gossip carries it. Asked of Don's grange for `alice-web`. Three of
+the eleven granges are shown.
 
 ```json
 {
-  "proto": 2,
-  "group": "default",
-  "superuser_public_key_hash": "sha256:dcf6d32bf01b347d830c91c9ec23719e7494efffd6960b06b8dd7ac7e5bc6345",
-  "from": "djp3",
-  "digest": {
-    "djp3":  [1763323200123, 418, 12, 7.2],
-    "alice": [1763322000047, 535, 9, 12.0],
-    "bob":   [1763321990310, 541, 4, 3.1]
-  },
-  "records": [
-    {
-      "proto": 2, "group": "default", "grange": "alice",
-      "incarnation": 1763322000047, "counter": 535, "rev": 9,
-      "farm_age_s": 12.0, "farm_stale": false, "leaving": false,
-      "key": null,
-      "agents": [
-        {"owner": "alice", "name": "acme-web-pr-7 docs", "state": "idle"},
-        {"owner": "alice", "name": "acme-api-pr-31 fix tests", "state": "busy"}
-      ]
-    }
-  ]
+  "proto": 3,
+  "group": {
+    "name": "default",
+    "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
+    "sending_grange": "djp3",
+    "granges": {
+      "djp3":  [1763323200123, 418, false],
+      "alice": [1763322000047, 535, false],
+      "bob":   [1763321990310, 541, false]
+    },
+    "lead_agent_digest": {
+      "alice-web": [1, 12],
+      "bob-docs":  [2, 40]
+    },
+    "key_entries": [ { "...": "the key entry of alice-web, as in 4.4" } ],
+    "lead_agent_statements": [ { "...": "its statement, as in 4.5" } ]
+  }
 }
 ```
 
-- **R5.36** `GET /v1/mesh/gossip` answers with one gossip message in the
-  schema of 5.3, and nothing else: the fields a message has, with the same
-  rounding of ages, and no others. It is for looking at what the protocol
-  carries about one grange, and nothing is sent because of it.
-  - What it holds. `proto`, `group`, `superuser_public_key_hash`, and `from`
-    are what this grange puts on every message it sends. `digest` is its full
-    digest, as it would send it in a repair (R5.10): one entry for every
-    grange it holds a record for, its own included. `records` holds one body,
-    the record this grange holds for `<id>`, written as it would be sent
-    (4.2): its `key` and its `agents` in full, the stored `counter`, and
-    `farm_age_s` aged to the moment of the answer. `<id>` may be this
-    grange's own id, and the body is then its own record as it pushes it.
-    `key_entries` holds the entry this grange would add to a message it sent
-    to `<id>` (R5.38), or nothing: it is empty for this grange's own id, and
-    when the record shown already carries the entry remembered.
-  - One moment. The digest and the body are taken together, so the digest's
-    entry for `<id>` has the body's `incarnation`, `counter`, `rev`, and
-    `farm_age_s`.
-  - No record held. When this grange holds no record for `<id>`, because it
-    never heard of it, or the record expired or left (R6.4, R6.5), the answer
-    is 200 with `records` empty and the full digest, which then has no entry
-    for `<id>`. `forgotten` in `/v1/mesh` says why a record is gone (R5.24).
-  - The parameter. `grange` is required. A request without it, with an empty
-    one, or with one that breaks the rule for `GRANGE_ID` (section 7) is
-    refused with 400, and the refusal does not repeat it. No grange holds a
-    record under such an id (R5.28).
-  - Asking changes nothing. The answer is built from memory, as R5.20 says
-    of `/v1/mesh`. Nothing is merged, no counter and no cursor moves, no
-    ledger counts it, and nothing is kept.
-  - Not trimmed. The caps of R5.17 are for the tailnet. This answer has at
-    most one body and is served whole.
+- **R5.36** `GET /v1/mesh/gossip` answers with one gossip message in the schema
+  of 5.3, and nothing else: the fields a message has, and no others. It is for
+  looking at what the protocol carries about one lead agent, and nothing is
+  sent because of it.
+  - What it holds. `proto`, and in the group object `name`,
+    `group_superuser_public_key_hash`, and `sending_grange`, are what this
+    grange puts on every message it sends for that group. `granges` is its
+    whole list and `lead_agent_digest` its whole digest, as it would send them
+    in a repair (R5.10). `key_entries` holds the key entry this grange
+    remembers for `<id>`, and `lead_agent_statements` the statement it holds of
+    it, each written whole, as it would be sent.
+  - Less than that held. When this grange remembers an entry for `<id>` and
+    holds no statement of it, because none has come or the last has expired
+    (R4.20), `lead_agent_statements` is empty. When it remembers no entry for
+    `<id>`, both lists are empty. Either way the answer is 200, with the list
+    of granges and the digest whole. `lead_agents` in `/v1/mesh` says which it
+    is (R5.20).
+  - The parameters. `lead_agent` is required, and `group` is as R5.19 says. A
+    request without `lead_agent`, with an empty one, or with one that breaks
+    the rule for a lead agent id (section 7) is refused with 400, and the
+    refusal does not repeat it. No grange remembers an entry under such an id
+    (R5.28).
+  - Asking changes nothing. The answer is built from memory, as R5.20 says of
+    `/v1/mesh`. Nothing is merged, no counter and no cursor moves, no ledger
+    counts it, and nothing is kept.
+  - Not trimmed. The caps of R5.17 are for the tailnet. This answer has at most
+    one key entry and one statement and is served whole.
   - Text from elsewhere is in it as it came (R9.16).
 
 `GET /v1/tailnet`: what the sidecar reports, relayed. One of the eleven
@@ -1055,29 +1545,29 @@ reads.
    beside its peer by `address`, which is the same string in both.
 
 2. **A healthy neighbour.** Alice is Don's successor, so every change Don's
-   grange learns is pushed to her: 96 pushes so far. Its one repair to her
-   was at startup; repairs go to the granges that are not neighbours. Alice
-   does repair with Don's grange, 204 times so far, because he is not one of
-   her neighbours. The last exchange between them was 0.8 seconds ago and
-   was a push, hence `last_status` 204. At her last repair Don's answer
-   carried no bodies, so `lag` is 0: she was missing nothing. Her record has
-   been held for 4061.9 seconds, since Don's startup repairs, and was
+   grange learns is pushed to her: 96 pushes so far. It also repairs with her,
+   as with any live peer (R6.10): 124 of its 1359 repairs, about one in eleven,
+   the first of them at startup. Her grange repairs with Don's about as often,
+   121 times so far. The last exchange between them was 0.8 seconds ago and was
+   a push, hence `last_status` 204. At her last repair Don's answer carried no
+   key entries and no statements, so `lag` is 0: she was missing nothing. Her
+   entry has been held for 4061.9 seconds, since Don's startup repairs, and was
    `first` because his grange had just started and remembered nobody.
 
 3. **A closed laptop.** Frank shut his lid 95 seconds ago. Headscale still
-   lists his device, so `100.64.0.9:7789` is still one of the eleven
-   `peers`, bound to `frank`, but headscale now reports it offline: `hint`
-   false. It is marked `failed`, so its `role` is `outside`. Only the probe
-   tries it, once per discovery refresh. The last refresh was 12 seconds
-   ago; that probe waited the one second a connection is allowed and gave
-   up, so `last_fail_age_s` is 11.0, `last_fail_status` is null, and
-   `last_error` is `timeout`. `last_status` is null too, because the most
-   recent request between the two got no answer. Two probes have gone out in
-   all, both to Frank: at this refresh and the one before it. Frank's record
-   expired 30.2 seconds ago, so his `record` is null and `forgotten` lists
-   him: `why` is `expired`, and `forget_left_s` is 569.8, which is 600 minus
-   30.2. That leaves ten of the eleven addresses live. In `/v1/tailnet` his
-   device is listed with `online` false.
+   lists his device, so `100.64.0.9:7789` is still one of the eleven `peers`,
+   bound to `frank`, but headscale now reports it offline: `hint` false. It is
+   marked `failed`, so its `role` is `outside`. Only the probe tries it, once
+   per discovery refresh. The last refresh was 12 seconds ago; that probe
+   waited the one second a connection is allowed and gave up, so
+   `last_fail_age_s` is 11.0, `last_fail_status` is null, and `last_error` is
+   `timeout`. `last_status` is null too, because the most recent request
+   between the two got no answer. Two probes have gone out in all, both to
+   Frank: at this refresh and the one before it. Frank's entry expired 30.2
+   seconds ago, so his `entry` is null and `forgotten` lists him: `why` is
+   `expired`, and `forget_left_s` is 569.8, which is 600 minus 30.2. That
+   leaves ten of the eleven addresses live. In `/v1/tailnet` his device is
+   listed with `online` false.
 
 4. **A stranger.** Suppose the ACL were opened by mistake and a laptop
    without the tag, at `100.64.0.40`, posted to Don's gossip port 815
@@ -1124,15 +1614,15 @@ reads.
    the identity check, which needs the daemon, so `rejected.identity`
    climbs.
 
-8. **What gossip carries about one grange.** Grange-viz asks Don's grange for
-   `/v1/mesh/gossip?grange=alice` and gets the answer shown above: Alice's
-   record whole, with her five agents, beside a digest of eleven entries. It
-   asks for `grange=djp3`, and the one body is Don's own record, with
-   incarnation 1763323200123, counter 418, rev 12, `farm_age_s` 7.2, and his
-   two agents. It asks for `grange=frank`, whose record expired 30.2 seconds
-   ago: 200, the same top section, the same eleven digest entries, none of
-   them Frank's, and `"records": []`. A request with no `grange`, or with
-   `grange=Not%20An%20Id`, is answered 400.
+8. **What gossip carries about one lead agent.** Grange-viz asks Don's grange
+   for `/v1/mesh/gossip?lead_agent=alice-web` and gets the answer shown above:
+   her lead agent's key entry and its statement whole, with its two agents,
+   beside the list of eleven granges and the digest of the lead agents. It asks
+   for `lead_agent=bob-docs`, whose last statement has expired: 200, the same
+   list and digest, his key entry, and `"lead_agent_statements": []`. It asks
+   for `lead_agent=carol-api`, for which Don's grange remembers no key entry:
+   200 again, with both lists empty. A request with no `lead_agent`, or with
+   `lead_agent=Not%20An%20Id`, is answered 400.
 
 9. **The image goes stale.** Don moves the tag. Within about 30 seconds
    every grange built from the older commit answers 503 on all four routes,
@@ -1153,164 +1643,75 @@ reads.
 
 `PUT /v1/key`
 
-The body is one key entry (4.4), for any grange of this grange's group. The
-super user puts every entry to one grange, their own, and gossip takes each to
-the grange it is for. The route is served on the local API only, with no
-authentication (R9.9), and answers 503 while the image is stale (R5.16).
+The body is one key entry (4.4), for any lead agent of a group this grange
+carries. A group's super user puts every entry to one grange, their own, and
+gossip takes each to every grange of the group. The route is served on the
+local API only, with no authentication (R9.9), and answers 503 while the image
+is stale (R5.16).
 
 - **R5.29** What is taken. Grange takes the entry only when all of these hold,
   and checks them in this order. The body is at most 8 KiB, or it is refused
   with 413 before it is read. It is a well-formed entry (R4.11), or 400. This
-  grange has a super user key, or 409. The entry is for this mesh, with
-  `signed.group` this grange's `GRANGE_GROUP`, or 409. It is verified (R4.12),
-  or 403. Its serial is not lower than that of the entry this grange remembers
-  for the same id (R4.14), or 409. Which grange the entry is for does not
-  matter: `signed.grange` may be any grange id. A refusal says which of these
-  failed and changes nothing.
-- **R5.30** Taking it. Grange answers 204 and remembers the entry (R4.14). What
-  follows depends on whose it is. An entry for this grange's own id becomes the
-  entry in its record. If it differs from the one there, that is a content
-  change: `rev` and `counter` increase, the record is pushed at once (R6.11),
-  and the cursor moves (R5.6). An entry for another grange changes nothing in
-  this grange's record or on its board. If it is newer than the one remembered,
-  it is handed on at once (R6.23), and from then on it goes with what this
-  grange sends to the grange it is for (R5.38). The board shows it when that
-  grange has taken it and its record has come back. The same entry put again
-  changes nothing here; one for another grange whose record does not yet show
-  it is handed on again (R6.23), which is how the super user tries once more. A
-  grange holds one entry in its record, and a new one replaces it. No route
-  removes an entry.
+  grange carries the entry's group, with a super user key for it, or 409. It is
+  verified (R4.12), or 403. Its serial is not lower than that of the entry this
+  grange remembers for the same lead agent (R4.14), or 409. It is for a lead
+  agent this grange remembers an entry for, or there is room for one more
+  under the cap of R5.17, or 409, which is counted as R5.17 says. Which lead agent the entry is for does not
+  matter. A refusal says which of these failed, in words and as a code (R5.42),
+  and changes nothing.
+- **R5.30** Taking it. Grange answers 204 and remembers the entry (R4.14). If
+  its serial is higher than that of the entry remembered, or none was
+  remembered, the statement held under the older key is dropped and the entry
+  is pushed at once to all neighbours (R6.23). The same entry put again changes
+  nothing here and is pushed again all the same, which is how the super user
+  tries once more when a push may have been lost. A grange remembers one entry
+  for a lead agent, and a newer one replaces it. No route removes an entry
+  (R9.17).
 - **R5.31** Not kept, and brought back. Entries are held in memory, like
-  everything else a grange knows (R6.17). After a restart a grange's record
-  carries `"key": null` and it remembers nothing. It does not ask for its
-  entry. The first grange it exchanges with that remembers the entry sees that
-  it has restarted and sends the entry (R5.38), the restarted grange takes it
-  (R5.37), and its record carries it again, as a rule within a second of its
-  first exchange. If no grange remembers the entry, because every one of them
-  has restarted since, the super user puts it again, to any grange.
-- **R5.32** Entries from other granges. In a gossip message a record's `key` is
-  `null` or a well-formed entry for that record (R4.11, R4.13). A message with
-  one that is neither is refused whole with 400 and nothing in it is merged, as
-  with a bad id (R5.28). The entry must also be verified (R4.12). A message
-  with an entry that is not is refused whole with 403, nothing in it is merged,
-  and it is counted in `/health` as `rejected.key`. A repair response with
-  either fault is not used, and the exchange counts as failed. No working
-  grange is refused by this: a grange publishes only an entry that passed
-  R5.29, and every grange in the mesh checks against the same key (R5.34), so
-  only a violator sends an entry that fails. A grange with no super user key
-  can verify nothing, and so refuses every entry.
-- **R5.35** An older entry from another grange. This is about a body that a
-  grange would otherwise take (R4.5, R6.6): one for an id it holds no record
-  of, or with a greater `(incarnation, rev)` than the one it holds. If the
-  entry in such a body has a lower serial than the highest that grange's own
-  record has shown here (R4.14), the whole message is refused with 403, nothing
-  in it is merged, and it is counted in `/health` as `rejected.key`. The
-  refusal gives both serials. The bodies of a message are taken in their order,
-  so each is held against what the ones before it leave: an earlier body can
-  raise the serial, fill the last place under the record cap (R5.17), or leave
-  and free one. The check and the merge are one step, and no other message
-  comes between them. A repair response with such a body is not used, and the
-  exchange counts as failed. A body the grange would not take anyway is passed
-  over as before, whatever its serial: bodies arrive late in a working mesh,
-  and a late one is no fault. So is a body for the grange's own id, which it
-  never takes (R4.8). A body with `"key": null` is taken as before, because
-  that is what a grange sends after a restart, and what is remembered for the
-  id stays. Unlike R5.32, this can refuse a working grange, in two cases. The
-  first is a grange that was given an older entry after a restart, before the
-  newer one reached it. Every grange that remembers the newer one refuses its
-  record, and the refusals tell it why (R5.22). The first of them that it sends
-  a repair request to answers with the newer entry (R5.38), it takes that, and
-  its record is accepted again. The second is a grange that started after the
-  newer entry went round and was then sent the older one in a record. What it
-  relays for that id is refused until the newer entry reaches it, in that
-  grange's own record or beside the records (R5.37). In both cases each refused
-  request marks the refusing address failed (R6.20), so such a grange can lose
-  neighbours for a short while.
-- **R5.37** Entries beside the records. `key_entries` in a gossip message is a
-  list of key entries, at most 16 of them (R5.17), and it is there in every
-  message, empty or not. Each entry must be well formed (R4.11) and for the
-  message's `group`, or the whole message is refused with 400. Each must be
-  verified (R4.12), or the whole message is refused with 403, nothing in it is
-  merged, and it is counted in `/health` as `rejected.key`, as R5.32 says of an
-  entry in a record. A repair response with either fault is not used, and the
-  exchange counts as failed. After the records of the message are merged, each
-  entry is taken or passed over, in the order of the list. An entry for this
-  grange's own id is taken under the rules of `PUT /v1/key` (R5.29, R5.30): its
-  serial is not lower than that of the entry this grange remembers for itself,
-  and if it differs from the entry in its record it becomes that entry, which
-  is a content change. An entry for another grange is taken when its serial is
-  higher than that of the entry remembered for that id, or when none is
-  remembered: it is remembered (R4.14) and handed on (R6.23). Any other entry
-  is passed over. Passing over is no fault and is not counted. An entry beside
-  the records is an offer, and an offer of something older has only come late;
-  an older entry inside a record (R5.35) would put an older key on the boards,
-  which is why that one is refused.
-- **R5.38** What a message carries for the grange it is sent to. When a grange
-  sends a gossip message to another grange, it adds to `key_entries` the entry
-  it remembers for that grange, if it has no sign that the grange holds it.
-  That is the case when it holds no record for that grange; when the record it
-  holds carries no entry, or one with a lower serial; and when the message
-  answers that grange's repair request and the request's digest gives that
-  grange a later incarnation than the record held, which is a grange that has
-  restarted. The grange a message is sent to is the `from` of the request it
-  answers, or the id bound to the address a request goes to (R6.19). A request
-  to an address with no id bound carries nothing under this rule. A push that
-  is split into several messages (R5.17) carries the entry in each of them.
-  This is what brings an entry back after a restart (R5.31), and what brings
-  the newest entry to a grange that was given an older one (R5.35). It costs
-  about 5 KB in the few messages sent before that grange's record shows the
-  entry, and nothing after.
-- **R5.33** Where an entry shows. `/v1/agents` gives every grange a `key`: its
-  key entry, or `null`. Every entry a grange holds is verified (R4.13), so a
-  key read from a board is one the super user signed. `/v1/mesh` gives
-  `superuser_public_key_hash`, which is what this grange sends under that name
-  (R5.34), and a `key` for this grange and in each peer's `record`, true when
-  the record carries an entry. It also lists the entries this grange remembers
-  (R4.14) as `key_entries`: for each, the grange id, the serial, and
-  `in_record`, which is false while an entry is still on its way to the grange
-  it is for.
+  everything else a grange knows (R6.17). After a restart a grange remembers
+  none. It asks for none by name: the digest in its first repair lists no lead
+  agent, so the answer brings every entry and every statement the other grange
+  has (R5.40), as a rule within a second of its first exchange. If no grange of
+  the group remembers an entry, because every one of them has restarted since,
+  the super user puts it again, to any grange.
+- **R5.33** Where an entry shows. `/v1/agents` gives each lead agent on the
+  board its `key`, the key entry its statement was checked against (R5.9). A
+  lead agent with a key entry and no statement is not on the board. `/v1/mesh`
+  lists every lead agent this grange remembers an entry for, with the entry's
+  serial (R5.20), and `/v1/mesh/gossip` gives one entry whole (R5.36).
 
-Example. Don is the super user, and every teammate's `.env` has his public key
-as `GRANGE_SUPERUSER_PUBLIC_KEY`. He holds the entries and puts them all to his
-own grange.
+Example. Don is the super user of `default`, and every teammate's `.env` has
+his public key for it. He holds the entries and puts them all to his own
+grange.
 
-1. Don puts Alice's entry, which he signed for `alice` in `default` with serial
-   1, to his own grange. It answers 204. His own record does not change. His
-   grange hands the entry on (R6.23), Alice's grange takes it, her `rev` goes
-   from 3 to 4, her record is pushed, and Don's and Bob's boards show her `key`
-   within the 5 seconds of R6.14. On Don's grange `/v1/mesh` lists the entry
-   with `in_record` false, and then true.
-2. Carol's laptop is closed. Don puts her entry too: 204. Nothing is on any
-   board yet, and `/v1/mesh` lists it with `in_record` false. When Carol opens
-   her laptop, the first grange that exchanges with hers and remembers her
-   entry sends it (R5.38), and every board shows her `key`.
-3. Bob puts an entry for `bob` that he signed with a key of his own, to his own
-   grange. 403. His record keeps `"key": null`.
-4. A device with the grange tag sends Don's grange a record for `bob` that
-   carries that entry. The message is refused with 403 and nothing in it is
-   merged, `rejected.key` on Don's grange goes up by one, and no board changes.
-   The same entry sent beside the records, in `key_entries`, is refused the
-   same way.
-5. Alice runs `make update`. Her grange starts with a new incarnation, `"key":
-   null`, and nothing remembered. It sends its first repair request to Bob's
-   grange. Bob's grange remembers her entry, and her request shows a later
-   incarnation than the record it holds for her, so its answer carries the
-   entry. Her grange takes it, and her record carries her `key` again before
-   most boards have shown it without one.
-6. Alice gets a new key. Don signs it for `alice` with serial 2 and puts it to
-   his own grange: 204, and within the 5 seconds every board shows it. He puts
-   her first entry, serial 1, again: 409, and nothing changes.
-7. A device with the grange tag sends Don's grange a record for `alice` with a
-   later `rev` and her first entry. Don's grange remembers serial 2 for
-   `alice`, so the message is refused with 403, `rejected.key` goes up by one,
-   and no board changes. The first entry sent beside the records instead is
-   passed over: it is older, and that is all.
-8. Erin's grange started a moment ago and remembers nothing for `alice`. The
-   same record sent to it is taken, and Erin's board shows the first key.
-   Erin's grange hands the record on. Don's and Bob's granges refuse it as in
-   step 7. Alice's grange sees a later version of its own id, corrects its
-   incarnation, and pushes its record (R4.8). Erin's grange takes that, with
-   serial 2, and from then on refuses the first entry as Don's does.
+1. Don puts the entry for `alice-web`, which he signed for `default` with
+   serial 1, to his own grange. It answers 204 and pushes the entry, and within
+   the 5 seconds of R6.14 every grange remembers it. No board changes yet,
+   because the lead agent has put no statement. `/v1/mesh` on each grange lists
+   `alice-web` with `key_serial` 1.
+2. Carol's laptop is closed. When she opens it, her grange's first repair
+   brings it every entry it lacks, this one included (R5.40).
+3. Bob puts an entry for `bob-docs` that he signed with a key of his own, to
+   his own grange. 403, and nothing is remembered.
+4. A device with the grange tag sends Don's grange a message with that entry in
+   `key_entries`. The message is refused with 403 and nothing in it is merged,
+   `rejected.key` on Don's grange goes up by one, and nothing changes.
+5. Alice's lead agent has put a statement since step 1, and every grange holds
+   it. Alice runs `make update`. Her grange starts with nothing remembered. It
+   sends its first repair request to Bob's grange, and the digest in it lists
+   no lead agent, so Bob's answer carries every entry and every statement he
+   has. Her board is whole again within a second of her grange serving.
+6. `alice-web` gets a new key. Don signs it with serial 2 and puts the entry to
+   his own grange: 204, and within the 5 seconds every grange has taken it and
+   dropped the statement the first key signed. He puts the first entry, serial
+   1, again: 409, and nothing changes.
+7. A device with the grange tag sends Don's grange the first entry, serial 1,
+   in a message. It is passed over: it is older, and that is all (R5.41).
+8. Erin's grange started a moment ago and has not yet repaired, so it remembers
+   nothing for `alice-web`. The same message sent to it is taken, and with it a
+   statement that the first key signed, if the device has one that has not
+   expired. Erin's board shows that statement until her grange's first repair
+   brings entry 2, which drops it (R9.17).
 
 ## 6. Behaviour
 
@@ -1319,17 +1720,17 @@ own grange.
 1. Freshness check against the kill-switch tag, exactly as built. A stale or
    unverifiable image refuses to start.
 2. Read configuration (section 7). A missing or invalid `GRANGE_ID` refuses to
-   start. Compose also runs this check on its own, before the sidecar starts
-   (R8.1).
+   start, and so does a `GRANGE_GROUPS` that is not what R5.39 asks. Compose
+   also runs this check on its own, before the sidecar starts (R8.1).
 3. Wait for the sidecar to report a tailnet IPv4 address, up to 60 seconds,
    then refuse to start. Plain mode skips this step (R6.9).
 4. Bind the local API to loopback and the container's bridge address. Bind the
    gossip listener to the tailnet address. Never bind either to all interfaces.
-5. Run discovery once, then repair exchanges with up to `FANOUT` peers in
-   parallel, bounded to 5 seconds in total. Peers that do not answer are simply
-   not live yet. There is no separate first push: the follow-up push of these
-   repairs delivers this grange's first record (R5.10), and forward-once
-   spreads it (R6.12).
+5. Run discovery once, then, for each group this grange carries, repair
+   exchanges with up to `FANOUT` peers in parallel, bounded to 5 seconds in
+   total. Peers that do not answer are simply not live yet. There is no
+   separate first push: the list each of these repairs sends has this grange's
+   first entry in it (R5.10), and forward-once spreads it (R6.12).
 6. Serve. The picture fills in over the next repair ticks.
 - **R6.1** Steps 3 to 6 complete within 10 seconds of the sidecar being ready
   under normal conditions. The compose healthcheck's start period covers the
@@ -1338,45 +1739,48 @@ own grange.
 ### 6.2 Heartbeat and liveness of this grange
 
 - **R6.2** Grange increases its own `counter` every `HEARTBEAT_SECONDS`
-  (default 10) regardless of whether farm has pushed. The heartbeat travels
-  only in digests, through repair exchanges. It is never pushed and never
+  (default 10) whatever its lead agents do. The heartbeat travels only in the
+  lists of granges that repair exchanges carry. It is never pushed and never
   forwarded.
-- **R6.3** `farm_stale` is owned by the origin. It is true when no farm push
-  has arrived within `FARM_STALE_SECONDS` (default 60), measured from the last
-  push, or from grange start if none has arrived yet. `farm_age_s` is `null`
-  until the first push. A flip is a content change: `rev` increases and the
-  record is pushed. The last known agents keep being published, so boards show
-  them flagged rather than removed. A dead farm is distinguishable from a
-  closed laptop.
 - **R6.22** Resume. The ticker records the monotonic time of each run. When a
   run finds a gap longer than 5 seconds, the process was paused or the machine
-  slept: grange increases its `counter` and runs one repair exchange at once
-  instead of waiting for the next tick. That repair's follow-up push carries
-  its own body with the new counter, which readmits it at the peer (R6.6) and
-  spreads by forward-once (R6.12). Without this, a grange that resumes while
-  peers still remember its version, which they do until `FORGET_SECONDS`
-  after expiring it (R6.6), would wait for the next heartbeat and the next
-  repair tick to be readmitted. Once they have forgotten it, the next repair
-  readmits it whatever its counter.
+  slept: grange increases its `counter` and runs one repair exchange at once in
+  each group it carries, instead of waiting for the next tick. The list that
+  repair sends has its own entry with the new counter, which readmits it at the
+  peer (R6.6) and spreads by forward-once (R6.12). Without this, a grange that
+  resumes while peers still remember its version, which they do until
+  `FORGET_SECONDS` after expiring it (R6.6), would wait for the next heartbeat
+  and the next repair tick to be readmitted. Once they have forgotten it, the
+  next repair readmits it whatever its counter. Statements do not wait on any
+  of this: each expires by the wall clock (R4.20), so those that expired while
+  the process was paused are dropped as soon as it runs again.
 
 ### 6.3 Liveness of peers
 
-- **R6.4** A peer whose seen age (time since its last liveness refresh, R4.5)
-  exceeds `EXPIRE_SECONDS` (default 60) is removed from the picture and the
-  cursor moves.
-- **R6.5** A body with `leaving: true` that is accepted under R4.5 removes the
-  peer immediately. A `leaving` body that R4.5 ignores, such as one from an
-  older incarnation, removes nothing.
-- **R6.6** Flapping guard: the `(incarnation, counter)` of a removed peer is
-  remembered for `FORGET_SECONDS` (default 600). A body for that peer is
-  readmitted only if its `(incarnation, counter)` is greater than the
-  remembered one, so a lagging neighbour cannot resurrect it. Digest entries
-  never readmit (R5.18). Because a body on the wire carries its sender's
-  current liveness (4.2), a grange that returns after expiry is readmitted by
-  whichever peer first receives any copy of its body with a later counter, not
-  only by direct contact.
+- **R6.4** A grange whose seen age, the time since a newer entry for it was
+  last taken (R4.5), exceeds `EXPIRE_SECONDS` (default 60) is removed from the
+  group's list of granges. No board changes for that: a board lists lead
+  agents, and a statement stands until it expires (R4.20), whichever granges
+  are up.
+- **R6.5** An entry that says `leaving` and is taken under R4.5 removes the
+  grange immediately. One that R4.5 ignores, such as one from an older
+  incarnation, removes nothing.
+- **R6.6** Flapping guard: the `(incarnation, counter)` of a removed grange is
+  remembered for `FORGET_SECONDS` (default 600). An entry for that grange is
+  taken again only if its `(incarnation, counter)` is greater than the
+  remembered one, so a lagging neighbour cannot resurrect it. A grange that
+  returns after expiry is readmitted by whichever peer first receives a copy of
+  its entry with a later counter, not only by direct contact. A grange
+  remembers at most 1000 removed granges in a group, as many as its list holds
+  (R5.17). One that was in its list is always remembered when it expires or
+  leaves, in place of the one remembered longest when there are 1000. A
+  `leaving` entry for an id that was never in its list is remembered and pushed
+  on (R6.12) only while there is room; beyond that it is passed over and
+  counted in `/health` with the ids ignored beyond the caps. Without that
+  limit a device with the tag could fill every grange's memory with ids it
+  made up.
 - **R6.7** A peer that restarts arrives with a greater incarnation and replaces
-  its old record under R4.5 without waiting for expiry.
+  its old entry under R4.5 without waiting for expiry.
 
 ### 6.4 Peer discovery and topology
 
@@ -1395,71 +1799,85 @@ own grange.
   gossip port, which must equal what the other granges list. An incoming
   request is matched to the listed peer whose host resolves to its source
   address (R6.19). A mesh that carries real status never runs in plain mode.
-- **R6.10** Live set and neighbours. The live set is built from discovered
-  addresses. An address is live when either (a) it is bound (R6.19) to an id
-  whose record is unexpired, or (b) no unexpired record is held for it and the
-  daemon's online hint says it is online. Case (b) applies to every address
-  at all times, not only before the first record is held, so two groups that
-  expired each other still find each other. An address marked failed under
-  R6.20 is outside the live set in either case. Until discovery has answered,
-  the live set is empty. Probe: every `DISCOVERY_SECONDS`, and on every repair
-  tick while the live set is empty, grange makes one repair attempt to a
-  random discovered address outside the live set, whatever its hint and
-  failed mark say. Neighbours are drawn from the live set: the successor of
-  this grange's own address in sorted order, which keeps the ring connected,
-  plus the `FANOUT - 1` (default 4) other live addresses with the lowest
-  `hashlib.sha256` digest of this grange's id joined to the address, so the
-  choice is stable, differs per grange, and one peer joining or leaving
-  changes at most one neighbour. Sorted order means comparing addresses as
-  `host:port` strings, byte by byte; every grange uses this same order, which
-  is what makes the successor edges form one ring. Python's built-in `hash()`
-  is salted per process and must not be used. Neighbours are recomputed only
-  when the live set changes. The repair peer is drawn uniformly from the live
-  addresses that are not neighbours, or from the whole live set when every
-  live address is a neighbour.
-- **R6.19** Address and id. An address is bound to a grange id by the `from`
-  field of the most recent successful exchange with it, in either direction:
-  a request this grange sent there, or an accepted request whose source is
-  that address. A binding that changes is logged once. In tag mode the
-  sidecar hostname `grange-<id>` is a hint only; a disagreement is logged
-  once. Topology (sorting, successor) uses addresses; records and digests use
-  ids.
-- **R6.20** Timeouts and failed addresses. Connecting to a peer times out
-  after `CONNECT_TIMEOUT_SECONDS` (default 1) and a whole exchange after
-  `EXCHANGE_TIMEOUT_SECONDS` (default 3). Exchanges run on a worker pool of
-  `2 x FANOUT`. A gossip request, push or repair, that does not get a 2xx
-  answer has failed, whether it timed out, was refused, or was answered with
-  an error such as 403, 409, 413, or 503. A failed request marks the address
-  failed; the mark clears on a later successful request to it, on an accepted
-  request from it, or when the next discovery refresh reports it online. A
-  failed address is outside the live set (R6.10), so closed laptops do not
-  fill the pool or become neighbours.
+- **R6.10** Live set and neighbours. A live set is built for each group a
+  grange carries, from the discovered addresses, which are the same for all of
+  them. An address is live in a group when either (a) it is bound (R6.19) to an
+  id whose entry in that group is unexpired, or (b) no unexpired entry is held
+  for it there and the daemon's online hint says it is online. Case (b) applies
+  to every address at all times, not only before the first entry is held, so
+  two halves of a mesh that expired each other still find each other, and a
+  discovered address is tried for each group until it says which groups it
+  carries. An address known not to carry a group is outside that group's live
+  set whatever its hint, and the probe does not try it for that group (R5.39).
+  An address marked failed for the group under R6.20 is outside its live set in
+  either case. Until discovery has answered, the live set is empty. Probe:
+  every `DISCOVERY_SECONDS`, and on every repair tick while the live set is
+  empty, grange makes one repair attempt, in each group, to a random discovered
+  address outside that group's live set, whatever its hint and failed mark say.
+  Neighbours are drawn from the live set: the successor of this grange's own
+  address in sorted order, which keeps the ring connected, plus the `FANOUT -
+  1` (default 4) other live addresses with the lowest `hashlib.sha256` digest
+  of this grange's id joined to the address, so the choice is stable, differs
+  per grange, and one peer joining or leaving changes at most one neighbour.
+  Sorted order means comparing addresses as `host:port` strings, byte by byte;
+  every grange uses this same order, which is what makes the successor edges
+  form one ring. Python's built-in `hash()` is salted per process and must not
+  be used. Neighbours are recomputed only when the live set changes. The repair
+  peer is drawn uniformly from the whole live set, neighbours included.
+  Heartbeats and refreshed statements travel by repair alone (R6.13), so
+  repairs must be able to reach every live grange. Under the first rule, which
+  kept repairs away from neighbours, a group with exactly `FANOUT` + 2 granges
+  live could fall into two sides that never exchanged a heartbeat, with every
+  grange up and reachable: each grange then has one live address that is not a
+  neighbour, every repair goes to it, and those pairs need not join up. With
+  seven granges that happened in 3,028 of 20,000 random arrangements of ids
+  and addresses; each side expired the other after `EXPIRE_SECONDS` and
+  nothing healed it (decision 83).
+- **R6.19** Address and id. An address is bound to a grange id by
+  `sending_grange` in the most recent successful exchange with it, about any
+  group, in either direction: a request this grange sent there, or an accepted
+  request whose source is that address. A binding that changes is logged once.
+  In tag mode the sidecar hostname `grange-<id>` is a hint only; a disagreement
+  is logged once. Topology (sorting, successor) uses addresses; lists of
+  granges use ids.
+- **R6.20** Timeouts and failed addresses. Connecting to a peer times out after
+  `CONNECT_TIMEOUT_SECONDS` (default 1) and a whole exchange after
+  `EXCHANGE_TIMEOUT_SECONDS` (default 3). Exchanges run on a worker pool of `2
+  x FANOUT`. A gossip request, push or repair, that does not get a 2xx answer
+  has failed, whether it timed out, was refused, or was answered with an error
+  such as 403, 409, 413, or 503. A failed request marks the address failed; the
+  mark clears on a later successful request to it, on an accepted request from
+  it, or when the next discovery refresh reports it online. A failed address is
+  outside the live set (R6.10), so closed laptops do not fill the pool or
+  become neighbours. A mark is for the group the request was about. An address
+  that answers 409 because it does not carry the group is not marked failed,
+  since no refresh should bring it back: it is known not to carry the group,
+  for as long as R5.39 says, and it stays live in the groups the two share.
 
 **Examples.** A team of twelve, each with one grange. Tailnet addresses are
 `100.64.0.1` to `100.64.0.12`; Don is `100.64.0.5` and Alice `100.64.0.6`.
 Defaults apply: `FANOUT` 5, discovery every 30 seconds, repair every 3
 seconds, expiry at 60 seconds.
 
-1. **A new teammate joins.** Carol clones the repo, fills in `GRANGE_ID`,
-   the pre-auth key, and the headscale address, and runs `make up`. Her
-   sidecar registers with headscale under `tag:grange` as `grange-carol` and
-   gets `100.64.0.13`. Within 30 seconds every other grange's discovery
-   refresh lists a new tagged device, online. Nobody edits anything. Her
-   address has no record yet, so the online hint alone makes it live
-   everywhere (case b). Her own grange discovers the twelve at startup,
-   repairs with five of them in parallel, and has the full board within a
-   few seconds. Neighbours recompute: Carol becomes the successor of
-   `100.64.0.12`, and on any grange whose ranking puts her in its top four
-   she displaces exactly one existing neighbour; the rest keep theirs. The
-   team is now thirteen.
+1. **A new teammate joins.** Carol clones the repo, fills in `GRANGE_ID`, the
+   pre-auth key, and the headscale address, and runs `make up`. Her sidecar
+   registers with headscale under `tag:grange` as `grange-carol` and gets
+   `100.64.0.13`. Within 30 seconds every other grange's discovery refresh
+   lists a new tagged device, online. Nobody edits anything. Her address has no
+   entry yet, so the online hint alone makes it live everywhere (case b). Her
+   own grange discovers the twelve at startup, repairs with five of them in
+   parallel, and has the full board within a few seconds. Neighbours recompute:
+   Carol becomes the successor of `100.64.0.12`, and on any grange whose
+   ranking puts her in its top four she displaces exactly one existing
+   neighbour; the rest keep theirs. The team is now thirteen.
 
-2. **Binding an address to a name.** Don's grange first talks to
-   `100.64.0.13` in a repair; the reply says `from: carol`, so that address
-   is Carol for topology and `carol` is the key for her record. The latest
-   successful exchange with an address always decides, in either direction.
-   The sidecar hostname `grange-carol` agrees. If Bob had set `GRANGE_ID=bob`
-   but renamed his sidecar `grange-robert`, grange would log the disagreement
-   once and go by `bob`, which is what his records say.
+2. **Binding an address to a name.** Don's grange first talks to `100.64.0.13`
+   in a repair; the answer says `sending_grange: carol`, so that address is
+   Carol for topology and `carol` is the id of her entry. The latest successful
+   exchange with an address always decides, in either direction. The sidecar
+   hostname `grange-carol` agrees. If Bob had set `GRANGE_ID=bob` but renamed
+   his sidecar `grange-robert`, grange would log the disagreement once and go
+   by `bob`, which is what his messages say.
 
 3. **How Don's neighbours are chosen.** Sorted by address, Don's successor is
    Alice at `100.64.0.6`; she is always a neighbour while she is live, and
@@ -1475,50 +1893,53 @@ seconds, expiry at 60 seconds.
    over.
 
 4. **Who gets the repairs.** Every 3 seconds Don's grange picks one peer at
-   random from the seven live ones that are not his neighbours. His
-   pushes already reach the five neighbours, so repairs are how his
-   heartbeats, and anything a push missed, reach the rest of the team.
+   random from the twelve live ones, his five neighbours among them. Pushes
+   carry changes to the neighbours; repairs are how heartbeats, refreshed
+   statements, and anything a push missed reach everyone, a neighbour as much
+   as anyone else.
 
-5. **A laptop closes.** At 17:30 Frank shuts his lid. Don's next push to
-   him waits one second for a connection, gives up, and marks the address
-   failed; it drops out of Don's live set, his neighbours recompute without
-   it, and repairs stop choosing it. Headscale still reports Frank online for
-   a few minutes, so at Don's next discovery refresh the mark clears, Frank
-   re-enters the live set, the next attempt fails again, and he is marked
-   again: at most one wasted second per 30 seconds. After 60 seconds without
-   a heartbeat Frank's record expires and boards drop him. Once headscale
-   notices his sidecar is gone, the hint turns offline and his address leaves
-   the live set until he returns. The probe still tries one outside address
-   every 30 seconds, so a hint that is simply wrong cannot hide a reachable
-   peer for good.
+5. **A laptop closes.** At 17:30 Frank shuts his lid. Don's next push to him
+   waits one second for a connection, gives up, and marks the address failed;
+   it drops out of Don's live set, his neighbours recompute without it, and
+   repairs stop choosing it. Headscale still reports Frank online for a few
+   minutes, so at Don's next discovery refresh the mark clears, Frank re-enters
+   the live set, the next attempt fails again, and he is marked again: at most
+   one wasted second per 30 seconds. After 60 seconds without a heartbeat
+   Frank's entry expires and the granges drop him from their lists. His lead
+   agent's agents leave the boards when its statement expires (R4.20). Once
+   headscale notices his sidecar is gone, the hint turns offline and his
+   address leaves the live set until he returns. The probe still tries one
+   outside address every 30 seconds, so a hint that is simply wrong cannot hide
+   a reachable peer for good.
 
 6. **The team splits in two.** Frank's laptop is still closed, so twelve
    granges are running. A relay outage leaves the six in the office able to
-   reach each other but not the six at home, and the reverse, while both
-   halves can still reach headscale. After 60 seconds each half has
-   expired the other; every board shows six granges. The hints still say the
-   far half is online, so far addresses stay in each live set, fail, get
-   marked, and re-enter at each refresh. When the path heals, the next
-   attempt to a far address simply works: one repair response brings all six
-   missing bodies, and forward-once pushes carry them around the half within
-   a second or two. Both halves have the full picture within 30 plus 15
-   seconds at worst. If one half had also lost headscale, so its hints went
-   stale and offline, the probe to a random outside address would find the
-   far half instead.
+   reach each other but not the six at home, and the reverse, while both halves
+   can still reach headscale. After 60 seconds each half has expired the other;
+   every list shows six granges, and each half's boards keep the other half's
+   lead agents until their statements expire. The hints still say the far half
+   is online, so far addresses stay in each live set, fail, get marked, and
+   re-enter at each refresh. When the path heals, the next attempt to a far
+   address simply works: one repair's answer lists all six missing granges and
+   brings the statements that side lacks, and forward-once pushes carry them
+   around the half within a second or two. Both halves have the full picture
+   within 30 plus 15 seconds at worst. If one half had also lost headscale, so
+   its hints went stale and offline, the probe to a random outside address
+   would find the far half instead.
 
-7. **Cut off, then back.** Don's grange keeps running but his network drops
-   for ten minutes. Every attempt fails and marks its address, and after 60
-   seconds everyone on his board expires. Each discovery refresh clears the
-   marks on addresses still hinted online, so there is usually something left
-   in the live set to try; if the live set does empty, the probe takes over
-   and tries a random discovered address on every repair tick. Either way one
-   attempt goes out every 3 seconds. The first one to reach a running peer
-   after the network returns succeeds, the response carries the bodies of the
-   eleven others still running, and his board refills within a few seconds.
-   The lid-closed case is different and is step 8 of the example in 4.3:
-   nothing runs while the machine sleeps, so on wake the addresses are
-   unmarked and still hinted online, and the first repair brings the board
-   up to date at once.
+7. **Cut off, then back.** Don's grange keeps running but his network drops for
+   ten minutes. Every attempt fails and marks its address, and after 60 seconds
+   everyone in his list expires. Each discovery refresh clears the marks on
+   addresses still hinted online, so there is usually something left in the
+   live set to try; if the live set does empty, the probe takes over and tries
+   a random discovered address on every repair tick. Either way one attempt
+   goes out every 3 seconds. The first one to reach a running peer after the
+   network returns succeeds, the answer lists the eleven others still running
+   and brings the statements he lacks, and his list and his board refill within
+   a few seconds. The lid-closed case is different and is step 8 of the example
+   in 4.3: nothing runs while the machine sleeps, so on wake the addresses are
+   unmarked and still hinted online, and the first repair brings the list and
+   the board up to date at once.
 
 8. **A device that is not a grange.** A teammate's second laptop is joined to
    the same headscale without `tag:grange`. No grange ever discovers it: it
@@ -1529,68 +1950,77 @@ seconds, expiry at 60 seconds.
 
 9. **Local testing without a tailnet.** In the plain-network harness there is
    no sidecar and no hint. `GRANGE_PEERS` lists the other containers'
-   `host:port`, and every listed address counts as online. The same rules
-   then apply: a killed container's address fails and is marked, re-enters
-   at the next refresh, fails again, and its record expires after 60 seconds.
+   `host:port`, and every listed address counts as online. The same rules then
+   apply: a killed container's address fails and is marked, re-enters at the
+   next refresh, fails again, and its entry expires after 60 seconds.
 
 ### 6.5 Propagation
 
-- **R6.11** On a content change to its own record, grange pushes the body to
-  all neighbours within one second, driven by the event, not by a scheduler
-  tick. An incarnation correction (R4.8) is pushed the same way.
-- **R6.12** On accepting a body with a new `(incarnation, rev)` from any
-  source, grange pushes it once to all neighbours except the one it came from,
-  again event-driven. Bodies it already held are not forwarded. Digests are
-  never forwarded.
-- **R6.23** On taking an entry for another grange that is newer than the one it
-  remembered, or the first it remembers for that id, whether it was put to it
-  (R5.30) or came beside the records (R5.37), grange pushes it once to all
-  neighbours except the one it came from, in `key_entries` with no records,
-  again event-driven. An entry it already remembered is not handed on, unless
-  it is put again while its grange's record does not show it (R5.30). A hand-on
-  can be lost, and a grange repairs with a neighbour only when it has no other
-  live peer (R6.10), so in a quiet mesh nothing else would send it again. At
-  every discovery refresh (R6.8) a grange therefore pushes its entry, with no
-  records, to each grange that is still owed one under R5.38, when an address
-  is bound to that grange's id and is in the live set. So an entry put to any
-  grange reaches the grange it is for in the hops a body takes (R6.14), and
-  that grange's record then carries it to every board.
-- **R6.13** Every `REPAIR_SECONDS` (default 3) grange runs one repair exchange
-  with one random live peer (R5.10). This is how heartbeats and `farm_age_s`
-  spread.
-- **R6.14** Target: a state change on one laptop is visible on every teammate's
-  board within 5 seconds at 100 granges. With a successor plus four
+- **R6.11** When a grange sets `leaving` (R6.16) or corrects its incarnation
+  (R4.8), it pushes its own entry to all neighbours, in every group it carries,
+  within one second, driven by the event, not by a scheduler tick.
+- **R6.12** On taking an entry in `granges` that makes a grange known, brings a
+  later incarnation, brings back one that was removed (R6.6), or says it is
+  leaving, from any source, grange pushes it once to all neighbours except the
+  one it came from, again event-driven. An entry it takes for a later counter
+  alone is a heartbeat, and is not pushed on.
+- **R6.23** On taking a key entry with a higher serial than the one remembered,
+  or the first for a lead agent (R4.14), or a statement that is a change
+  (R5.3), whether it was put to this grange or came by gossip, grange pushes it
+  once to all neighbours except the one it came from, again event-driven and
+  within one second. A refresh is not pushed: it spreads by repair (R5.40). A
+  key entry that is put again is pushed again (R5.30). So a key entry, and a
+  change in a lead agent's agents, cross the mesh in the hops of R6.14, and a
+  refresh within a few repair ticks.
+- **R6.13** Every `REPAIR_SECONDS` (default 3), for each group it carries,
+  grange runs one repair exchange with one random live peer of that group
+  (R5.10). This is how heartbeats and refreshed statements spread.
+- **R6.14** Target: a change in a lead agent's agents is on every board of its
+  group within 5 seconds at 100 granges. With a successor plus four
   pseudo-random neighbours and forward-once, a change crosses the mesh in about
   three to four hops; the repair exchange covers anything missed within a few
   ticks. The simulation in R10.5 verifies this against a per-hop latency
   parameter.
 - **R6.15** Traffic budget: under 10 KB per second per grange, sent plus
-  received, averaged over a minute, with 100 granges of 10 agents each and no
-  content changes. Model: a 100-entry digest is about 5 KB, a grange initiates
-  one repair every 3 seconds and is the target of about one more, so about
-  6 KB per second idle. Verified by the simulation in R10.5; measured on real
-  laptops in rollout, not in the five-grange harness.
+  received, averaged over a minute, in a group of 100 granges and 100 lead
+  agents of 10 agents each, with no change in any list. Model: a grange starts
+  one repair every 3 seconds and is the target of about one more, and each
+  carries the list of granges and the digest of lead agents both ways. The list
+  is about 3.9 KB, which makes 5.2 KB per second, and the digest about 1.8 KB,
+  which makes 2.4. Each time a lead agent signs again, every grange receives
+  the statement once and sends it about once, 4214 bytes each with ten agents:
+  with every lead agent signing again every 300 seconds that is 2.8 KB per
+  second. The three together are about 10.4, a little over the budget, and with
+  every lead agent signing every 100 seconds they would be about 16. So in a
+  group of that size statements are given longer to stand, and a lead agent
+  that stops without a word stays on the boards for that long (R4.20). The
+  arithmetic is not yet a measurement: the simulation in R10.5 is what verifies
+  the budget, and section 12 has the question of what gives way if it is not
+  met. Six lead agents signing every 100 seconds cost a grange about 0.5 KB per
+  second. A grange that carries several groups pays all of this for each.
+  Measured on real laptops in rollout, not in the five-grange harness.
 
 ### 6.6 Shutdown and restart
 
-- **R6.16** On SIGTERM grange sends a `leaving` body to all neighbours, waits
-  at most 2 seconds for the pushes, and exits.
+- **R6.16** On SIGTERM grange sets `leaving`, pushes its entry to all
+  neighbours in every group it carries (R6.11), waits at most 2 seconds for the
+  pushes, and exits.
 - **R6.17** On start, a new incarnation is chosen. Nothing is read from disk.
 
 ### 6.7 Stale image
 
-- **R6.18** When the freshness poll finds the tag has moved, every route returns
-  503 including gossip, the scheduler stops sending, the Docker healthcheck
-  fails, and the operator fixes it with `make update`. The team-wide
-  consequence, that boards go blank until each teammate updates, is accepted
-  because it guarantees one protocol version across the mesh.
+- **R6.18** When the freshness poll finds the tag has moved, every route
+  returns 503 including gossip, the scheduler stops sending, the Docker
+  healthcheck fails, and the operator fixes it with `make update`. The
+  team-wide consequence, that boards go blank until each teammate updates, is
+  accepted because it guarantees one protocol version across the mesh.
 
 ### 6.8 Protocol work in progress
 
-- **R6.21** A build whose protocol or record schema differs from the tagged
-  release runs with a private `GRANGE_GROUP`, so it neither disturbs nor is
-  disturbed by the team mesh. Mismatches are counted in `/health` either way,
-  so a split mesh is visible.
+- **R6.21** A build whose protocol or schema differs from the tagged release
+  runs with a group of its own in `GRANGE_GROUPS` and no other, so it neither
+  disturbs nor is disturbed by the team mesh (R5.39). Mismatches are counted in
+  `/health` either way, so a split mesh is visible.
 
 ## 7. Configuration
 
@@ -1601,16 +2031,16 @@ into the image and never committed.
 | key | default | meaning |
 |---|---|---|
 | `GRANGE_ID` | required | this grange's id; also the sidecar's hostname suffix |
-| `GRANGE_PORT` | `7788` | localhost port farm, frolic, and grange-viz use |
+| `GRANGE_PORT` | `7788` | localhost port a lead agent, frolic, and grange-viz use |
 | `GRANGE_GOSSIP_PORT` | `7789` | tailnet port for `/v1/gossip` |
-| `GRANGE_GROUP` | `default` | mesh name carried in every record |
-| `GRANGE_SUPERUSER_PUBLIC_KEY` | empty | the super user's public key: `ml-dsa-44:` and its 1312 bytes in base64, 1762 characters in all. Empty means this grange has no super user key (R4.12, R5.34) |
+| `GRANGE_GROUPS` | empty | the groups this grange carries, and each group's super user's public key, as one JSON object (R5.39). When it is empty the next two are read |
+| `GRANGE_GROUP` | `default` | read when `GRANGE_GROUPS` is empty: the name of the one group this grange carries |
+| `GRANGE_SUPERUSER_PUBLIC_KEY` | empty | read when `GRANGE_GROUPS` is empty: that one group's super user's public key, `ml-dsa-44:` and its 1312 bytes in base64, 1762 characters in all. Empty means this grange has no super user key for the group (R4.12, R5.34) |
 | `TS_AUTHKEY` | required for tailnet mode | reusable tagged pre-auth key from headscale |
 | `HEADSCALE_URL` | required for tailnet mode | login server for the sidecar |
 | `TS_TAG` | `tag:grange` | tag that marks peers |
 | `GRANGE_PEERS` | empty | static `host:port` list of the other granges; disables tag discovery when set |
 | `HEARTBEAT_SECONDS` | `10` | own counter increase interval |
-| `FARM_STALE_SECONDS` | `60` | farm silence before `farm_stale` |
 | `EXPIRE_SECONDS` | `60` | peer silence before removal |
 | `FORGET_SECONDS` | `600` | how long a removed peer's version is remembered |
 | `REPAIR_SECONDS` | `3` | periodic exchange interval |
@@ -1623,31 +2053,36 @@ into the image and never committed.
 
 An empty value means the default. `GRANGE_ID` is 1 to 56 characters from
 lowercase letters, digits, and hyphens, and neither starts nor ends with a
-hyphen, so that `grange-<GRANGE_ID>` is a valid hostname (R8.1). The rule
-holds for the sidecar's hostname as well as for the grange: an id that breaks
-it stops the deployment before the sidecar joins the tailnet.
+hyphen, so that `grange-<GRANGE_ID>` is a valid hostname (R8.1). The rule holds
+for the sidecar's hostname as well as for the grange: an id that breaks it
+stops the deployment before the sidecar joins the tailnet. A lead agent id and
+a group's name follow the same rule (R4.11, R5.39).
 
-Three keys must be equal on every grange in a mesh: `GRANGE_GOSSIP_PORT`,
-because peers are dialled on the local value and the ACL names it,
-`GRANGE_GROUP`, and `TS_TAG`. The timing keys are local to each grange, but a
+Two keys must be equal on every grange that shares a tailnet and a tag:
+`GRANGE_GOSSIP_PORT`, because peers are dialled on the local value and the ACL
+names it, and `TS_TAG`. Granges gossip a group only with granges that carry a
+group of that name (R5.39). The timing keys are local to each grange, but a
 grange's `HEARTBEAT_SECONDS` must stay well under every peer's
 `EXPIRE_SECONDS`. One teammate can try a timing value in their own `.env`; a
 team-wide change is a new default in the code, which is a release and a tag
 move.
 
-`GRANGE_SUPERUSER_PUBLIC_KEY` must be equal on every grange in a mesh as well,
-and gossip holds each grange to it: one with a different value, or with none
-where the others have one, is refused by the rest (R5.34). So a team sets it
-together. It is a public key and not a secret. A value that is not a key stops
-the grange at start with a one-line reason, as a bad `GRANGE_ID` does (R8.1).
+A group's super user key must be equal on every grange that carries the group,
+and gossip holds each grange to it: one with a different key for the group, or
+with none where the others have one, is refused by the rest for that group
+(R5.34). So the people of a group set it together. It is a public key and not a
+secret. A value that is not a key, in `GRANGE_GROUPS` or in
+`GRANGE_SUPERUSER_PUBLIC_KEY`, stops the grange at start with a one-line
+reason, as a bad `GRANGE_ID` does (R8.1).
 
-The caps in R4.3 and R5.17, the resume gap in R6.22, and the limits of
-section 5.5 (the 2 seconds a read of the daemon stays current, the 2 seconds
-a read or a ping may take, the 256 refusals kept) are constants in code, not
-configuration.
+The caps in R4.3 and R5.17, the 72 hours of R4.20, the 16 groups of R5.39, the
+resume gap in R6.22, and the limits of section 5.5 (the 2 seconds a read of the
+daemon stays current, the 2 seconds a read or a ping may take, the 256 refusals
+kept) are constants in code, not configuration.
 
-Farm-side configuration, in farm's own settings and outside this repo: the
-grange port. What farm reports is farm's concern (R5.4).
+A lead agent's configuration is its own, and outside this repo: the grange
+port, its group, its id, and where its private key comes from (R9.21). What it
+lists is its concern (R5.4).
 
 ## 8. Deployment
 
@@ -1658,28 +2093,29 @@ grange port. What farm reports is farm's concern (R5.4).
   named volume for its state so the device identity survives restarts, a
   hostname of `grange-<GRANGE_ID>`, the login server and pre-auth key from
   `.env`, a healthcheck, the label `agent-grange.service=tailscale`, and
-  publishes `127.0.0.1:${GRANGE_PORT}` to the grange API port. The sidecar
-  does not request the tag: the pre-auth key carries it (R9.3), and headscale
+  publishes `127.0.0.1:${GRANGE_PORT}` to the grange API port. The sidecar does
+  not request the tag: the pre-auth key carries it (R9.3), and headscale
   refuses a device that asks for a tag only the admin owns (R9.1). `TS_TAG` is
   read by `grange` alone, to pick out its peers (R6.8). `grange` uses
   `network_mode: service:tailscale`, starts after the sidecar is healthy,
   carries the label `agent-grange.service=grange`, mounts the sidecar's daemon
   socket, and has a healthcheck start period of at least 75 seconds to cover
-  the tailnet wait. `check` runs the configuration check of 6.1 step 2 from
-  the grange image, on the values from `.env` as given, with no network and no
+  the tailnet wait. `check` runs the configuration check of 6.1 step 2 from the
+  grange image, on the values from `.env` as given, with no network and no
   freshness check; an id with spaces around it is refused there, not stripped,
-  since the hostname would carry them. `tailscale` starts only after `check`
-  exits 0, so a `GRANGE_ID` the grange would refuse never reaches the control
-  server as a device name. When `check` or `grange` refuses, `make up` shows
-  the reason from its log.
+  since the hostname would carry them, and a `GRANGE_GROUPS` that is not what
+  R5.39 asks is refused there too. `tailscale` starts only after `check` exits
+  0, so a `GRANGE_ID` the grange would refuse never reaches the control server
+  as a device name. When `check` or `grange` refuses, `make up` shows the
+  reason from its log.
 - **R8.2** The grange image stays `python:3.12-slim` with the standard library
-  only. Any dependency needs a stated reason. Checking a signature (R4.12) is
-  not one: it uses the OpenSSL library that the image's Python is already built
-  on, called through the standard library's `ctypes`, and nothing is installed
-  for it. That library must be OpenSSL 3.5 or later, the first with ML-DSA, and
-  the image's is. A grange with a super user key checks one signature whose
-  answer it knows when it starts, and refuses to start if the library cannot do
-  that.
+  only. Any dependency needs a stated reason. Checking a signature (R4.12,
+  R4.17) is not one: it uses the OpenSSL library that the image's Python is
+  already built on, called through the standard library's `ctypes`, and nothing
+  is installed for it. That library must be OpenSSL 3.5 or later, the first
+  with ML-DSA, and the image's is. A grange with a super user key checks one
+  signature whose answer it knows when it starts, and refuses to start if the
+  library cannot do that.
 - **R8.3** Makefile targets: `make up`, `make down`, `make update`, `make logs`
   (follows the grange service), `make info`, `make test`, `make test-sim`,
   `make test-host`, `make test-plain`, `make test-headscale` (R8.8). `make
@@ -1691,7 +2127,7 @@ grange port. What farm reports is farm's concern (R5.4).
   click.
 - **R8.4** A developer who has never joined needs only: clone, copy
   `.env.example` to `.env`, fill in `GRANGE_ID`, `TS_AUTHKEY`, `HEADSCALE_URL`,
-  run `make up`.
+  and the group's super user key, which is public (section 7), run `make up`.
 - **R8.5** Build-time git metadata and the freshness check are unchanged,
   except for the tag name in R3.9.
 - **R8.6** Supported runtimes for v1 are Docker Desktop for Mac and Docker
@@ -1715,7 +2151,12 @@ grange port. What farm reports is farm's concern (R5.4).
   one after another.
   The harness drivers in `tools/` run on the host, because they drive Docker,
   so `make test-plain` and `make test-headscale` need a host Python 3.9 or
-  later; the drivers use the standard library only.
+  later; the drivers use the standard library only. A driver needs keys, and
+  statements signed with them, and a host's `openssl` may be older than 3.5,
+  as CI's is. So a driver runs the tools of R8.16 and R8.17 inside a container
+  of the image under test, whose `openssl` is the one a grange verifies with,
+  and the host's does not matter. `GRANGE_IMAGE` names another image for the
+  drivers to run than `agent-grange:local`.
 - **R8.9** No automatic restart. Compose sets no restart policy on any
   service. After a reboot or a restart of Docker the grange stays down until
   the developer runs `make up`.
@@ -1770,72 +2211,114 @@ grange port. What farm reports is farm's concern (R5.4).
   start every 2 seconds, so that grew without limit: about 400 MiB of
   kernel cache charged to the container after ten days, while the grange
   itself held 38 MiB.
-- **R8.16** The super user's tool. Two commands in `docker/`, on the super
-  user's machine: `make new-key` makes a grange's key and its entry, and `make
+- **R8.16** The super user's tool. Two commands in `docker/`, on a super user's
+  machine: `make new-key` makes a lead agent's key and its entry, and `make
   reload-key` makes a new entry for a key that already exists. Each puts the
-  entry to the local grange, from where gossip takes it to the grange it is for
-  (R5.30). They run `tools/grange_key.py` on the host, with the standard
+  entry to the local grange, from where gossip takes it to every grange of the
+  group (R5.30). They run `tools/grange_key.py` on the host, with the standard
   library and the `openssl` command, version 3.5 or later (R8.8). Nothing of it
   is in the image, no grange runs it, and it talks to no password manager.
-  - `make new-key ID=<grange id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
-    ML-DSA-44 key pair for the id, and then signs and puts as below. It leaves
-    two files in a directory of the id's own under the one given as `OUT=`, by
-    default `~/agent-grange-keys/<id>/`: `<id>-private.pem`, the grange's
-    private key, and `<id>-entry-<serial>.json`, the entry. It never writes
-    over a private key that is already there.
-  - `make reload-key ID=<grange id> PRIVATE_KEY=<file>
+  - `make new-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
+    ML-DSA-44 key pair for the lead agent, and then signs and puts as below. It
+    leaves two files in the lead agent's own directory, `<OUT>/<group>/<id>/`,
+    where `OUT=` is `~/agent-grange-keys` unless another is given:
+    `<id>-private.pem`, the lead agent's private key, and
+    `<id>-entry-<serial>.json`, the entry. It never writes over a private key
+    that is already there. Keys made with release 1.1.0 lie one level up, in
+    `~/agent-grange-keys/<id>/`; the super user moves each under its group's
+    directory, so that the tool sees the serials already used. An entry file of
+    1.1.0 names its id as `grange` where one of 1.2.0 says `lead_agent`; its
+    signed text is the same, and the tool reads it as the same entry.
+  - `make reload-key ID=<lead agent id> PRIVATE_KEY=<file>
     SUPERUSER_PRIVATE_KEY=<file>`. It makes no key. It reads the public half
-    out of the grange's private key file, and then signs and puts as below. It
-    is for the case of R5.31 where no grange remembers the entry, and for any
-    other time an entry has to be made again from the key the super user keeps.
-    If the local grange's board shows a key for that id and it is another key
-    than the one in the file, the tool stops: that is the wrong file, or a new
-    key, and a new key is said with `REPLACE=1`, and with nothing else. It
-    leaves the entry file in the same directory as `new-key` would.
-  - Signing and putting. The tool works out the serial: the one given as
-    `SERIAL=`, or one more than the highest it can find for that id, looking at
-    what the local grange remembers (`key_entries` in `/v1/mesh`) and at the
-    entry files already under `OUT=`, or 1 when it finds none. The files count
-    because a grange forgets on a restart, and two entries with one serial are
-    what R4.14 warns against. So an entry made again has a higher serial than
-    the one before, and every grange takes it as the newer. The tool writes the
-    signed text of R4.10 with the group from `docker/.env`, read as compose
-    reads that file, since compose is what gives the grange its group, has
-    `openssl` sign it with the super user's private key, and checks the
-    signature against `GRANGE_SUPERUSER_PUBLIC_KEY` from `docker/.env`. A
-    private key that is not that key's other half stops it there, with nothing
-    put, no entry written, and a key that `new-key` had just made removed.
-    Otherwise it writes the entry file, puts the entry to the local grange with
-    `PUT /v1/key`, and says what the grange answered and whether that grange's
-    record shows the entry yet.
+    out of the lead agent's private key file, and then signs and puts as below.
+    It is for the case of R5.31 where no grange remembers the entry, and for
+    any other time an entry has to be made again from a private key. If the
+    local grange remembers a key for that lead agent and it is another key than
+    the one in the file, which the tool learns from `/v1/mesh/gossip` (R5.36),
+    the tool stops: that is the wrong file, or a new key, and a new key is said
+    with `REPLACE=1`, and with nothing else. It leaves the entry file in the
+    same directory as `new-key` would, and writes over the one of that serial
+    when there is one: an entry is no secret.
+  - The group. `GROUP=<name>` says which group the entry is for. It may be left
+    out when the local grange carries one group.
+  - Signing and putting. The tool works out the serial. It is the one given as
+    `SERIAL=`, unless another key of that lead agent has had that serial, which
+    stops the tool before it makes or signs anything. Otherwise the tool looks
+    for the newest entry there is for that
+    lead agent in that group: in what the local grange remembers (`lead_agents`
+    in `/v1/mesh`, and the entry itself from `/v1/mesh/gossip`), and in the
+    entry files already under `OUT=`, which count because a grange forgets on a
+    restart. When that entry has the public key that is being signed, the
+    serial is that entry's own (Don, 2026-12-23). A lead agent names its key's
+    serial in each statement (R4.17), so an entry made again for a key that has
+    not changed must not move the serial, or every statement the lead agent
+    signs would be refused until it signed with the new one. When that entry
+    has another key, the key being signed is a new key, and the serial is one
+    more. When there is no entry, the serial is 1. So a new serial is for a new
+    key, and for nothing else. An entry with the serial and the key of one a
+    grange remembers changes nothing there, and a grange that has forgotten it
+    takes it (R4.14). Two entries with one serial and different keys are what
+    R4.14 warns against, and the tool never makes them. The tool writes the
+    signed text of R4.10, has `openssl` sign it with the super user's private
+    key, and checks the signature against that group's super user key from
+    `docker/.env` (`GRANGE_GROUPS`, or `GRANGE_SUPERUSER_PUBLIC_KEY`; section
+    7), read as compose reads that file, since compose is what gives the grange
+    its settings. A private key that is not that key's other half stops it
+    there, with nothing put, no entry written, and a key that `new-key` had
+    just made removed. Otherwise it writes the entry file, puts the entry to
+    the local grange with `PUT /v1/key`, and says what the grange answered and
+    which serial the grange now remembers for the lead agent.
   - The files and the secrets. The directory must be outside the repository's
     checkout, wherever a link in its path leads, and it is made readable by its
     owner alone. One run for an id works in it at a time, and a second is
     turned away, so that two cannot choose one serial or undo each other's
-    work. Only a private key is a secret. The super user moves a new one to
-    where secrets are kept, a password manager for one, and deletes it here;
-    the tool says so when it ends, and does not do it. For `reload-key` the
-    super user brings the file back from there for as long as the command runs.
+    work. Only a private key is a secret. The super user gets a new one, and
+    its passphrase, to the lead agent's user over a secure side channel
+    (R9.21), and deletes it here or moves it to where secrets are kept; the
+    tool says so when it ends, and does none of it. `reload-key` needs the
+    private key file again for as long as the command runs.
   - The passphrases. Every private key file is passphrase-protected: the super
-    user's, and each grange's. `openssl` asks for a passphrase at the terminal
-    whenever it reads or writes one, a new one twice, and the tool never sees
-    it. The tool keeps no private key and no passphrase anywhere else, and
-    prints neither.
-  - Example. Don runs `make new-key ID=alice
+    user's, and each lead agent's. `openssl` asks for a passphrase at the
+    terminal whenever it reads or writes one, a new one twice, and the tool
+    never sees it. The tool keeps no private key and no passphrase anywhere
+    else, and prints neither.
+  - Example. Don runs `make new-key ID=alice-web
     SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is asked for a new
-    passphrase for Alice's key, twice, and for the super user key's passphrase,
-    once. The tool writes `alice-private.pem` and `alice-entry-1.json` in
-    `~/agent-grange-keys/alice/`, his grange answers 204, and within the 5
-    seconds of R6.14 every board shows Alice's `key`. He moves
-    `alice-private.pem` into his password manager and deletes the file. Weeks
-    later every grange has restarted while Alice's laptop was closed, and no
-    grange remembers her entry. He saves her private key from the password
-    manager to a file and runs `make reload-key ID=alice
-    PRIVATE_KEY=~/Downloads/alice-private.pem
+    passphrase for the lead agent's key, twice, and for the super user key's
+    passphrase, once. The tool writes `alice-web-private.pem` and
+    `alice-web-entry-1.json` in `~/agent-grange-keys/default/alice-web/`, his
+    grange answers 204, and within the 5 seconds of R6.14 every grange
+    remembers the entry. He gets the private key and its passphrase to Alice
+    over the channel the two use for secrets, and she keeps both in her
+    password manager. Weeks later every grange has restarted within the same
+    hour, and none remembers the entry. Alice sends him the private key file
+    again, and he runs `make reload-key ID=alice-web
+    PRIVATE_KEY=~/Downloads/alice-web-private.pem
     SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is asked for the
-    passphrase of each key, once. The new entry has the same public key and
-    serial 2, his grange answers 204, and Alice's grange takes it when it is
-    next reached. He deletes the file he saved.
+    passphrase of each key, once. The tool finds serial 1 in
+    `alice-web-entry-1.json` with the same public key, so the new entry has
+    serial 1 again. His grange answers 204, and every grange takes it. The lead
+    agent's statements, signed as before with key serial 1, are taken again,
+    and nothing on Alice's machine had to change. Don deletes the file he was
+    sent.
+- **R8.17** A program that signs a list and puts it.
+  `tools/grange_statement.py`, run on a host with `openssl` 3.5 or later. It is
+  given a group, a lead agent id, the serial and the file of that lead agent's
+  private key, a list of agents as JSON, and how long the statement is to
+  stand: 300 seconds unless told otherwise, and never more than the 72 hours of
+  R4.20. It builds the signed text of R4.15 with the next statement serial and
+  an `expires_at` that far ahead by the machine's clock, has `openssl` sign it,
+  and puts the statement to the local grange with `PUT /v1/statement`, saying
+  what the grange answered. The next statement serial is one more than the one
+  the local grange has taken for the lead agent (`lead_agents` in `/v1/mesh`),
+  or the time in milliseconds when the grange has taken none, so that a grange
+  which has restarted does not lead it to use a serial again. It is what the
+  tests use where they once used a stand-in for farm (R10.2), and it serves a
+  lead agent that has nothing of its own; a lead agent may as well build and
+  sign its statements itself. A lead agent signs with no person there (R9.21),
+  so the program takes the passphrase from wherever `openssl` is told to read
+  it, and keeps none.
 
 ## 9. Control server, security, privacy
 
@@ -1856,164 +2339,234 @@ grange port. What farm reports is farm's concern (R5.4).
 - **R9.4** Rotation: create a new key, let the old one expire or expire it.
   Devices already joined are unaffected; only new laptops need the new key.
 - **R9.5** Removal: delete the device on the server. Its grange leaves the mesh
-  at once and its record ages out of boards within about `EXPIRE_SECONDS`.
+  at once and its entry ages out of the other granges' lists within about
+  `EXPIRE_SECONDS`. That removes a grange and no lead agent: a lead agent is
+  removed by its group's super user (R9.17).
 - **R9.6** Headscale 0.28 or later, where tags are tied to the key rather than a
   user.
 
 ### 9.2 Security
 
-- **R9.7** There is no application-level mesh secret. Peer identity comes from
-  the tailnet: the ACL and the whois check (R5.13). Nothing in the repo or the
-  image authenticates a peer.
+Three things protect a mesh, each inside the one before.
+
+1. **The invitation.** A device joins the tailnet only with a key the control
+   server gave out, and reaches a gossip port only when it carries the grange
+   tag (9.1, R5.12, R5.13).
+2. **The tailnet.** What two granges say to each other is encrypted by it
+   (R9.18).
+3. **The signature.** What a board shows about agents is signed by the lead
+   agent they work under, with a key its group's super user signed (R9.17).
+
+The first two keep out a device that was not invited. They do nothing about one
+that was: up to release 1.1.0 any device with the tag could send a record for
+any grange id, with any agents in it, and every board showed them. The third is
+for that device, and it rests on two rules: a grange checks signatures and
+makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
+
+- **R9.7** There is no application-level mesh secret. That a peer is a grange
+  comes from the tailnet: the ACL and the whois check (R5.13). Nothing in the
+  repo or the image authenticates a grange, and what a grange says of itself is
+  not signed (R4.22). What a board shows does not rest on that. It rests on the
+  signatures of lead agents and of super users (R9.17).
 - **R9.8** The kill-switch (freshness check) governs code and protocol versions
   only. It never carries or implies a secret.
-- **R9.9** The local API has no authentication. Anyone with a process on the
-  developer's machine can push status or read the board. Accepted for
-  single-user laptops; recorded as a known limitation.
+- **R9.9** The local API has no authentication. Any process on the developer's
+  machine can read the board, and can put a statement or a key entry, but only
+  a signed one is taken (R5.1, R5.29). So a process with no key cannot change a
+  board, which up to release 1.1.0 it could. Reading without a key is accepted
+  for single-user laptops, and recorded as a known limitation.
 - **R9.10** Every incoming body is size-limited and schema-checked before any
   field is used (R4.3, R5.1, R5.17). A body that is not valid JSON, or whose
   known fields have the wrong type, is refused with 400. Unknown fields are
   dropped, not rejected.
 - **R9.14** Only the grange reaches the sidecar. It does so through the
   daemon's socket in the volume the two containers share, as a non-root user
-  (R8.7). Nothing this repository ships for a deployment runs a command
-  inside the sidecar's container or reads that socket from outside the pair.
-  The one place that does is the driver of the headscale test (R10.3), which
-  asks the sidecars of its own lab for their addresses, in containers it
-  created for the test. The compose file publishes one port, the local
-  API's, and mounts the socket's volume in the sidecar and the grange
-  only. A program on the machine that wants to know
-  what the sidecar reports reads `/v1/tailnet`. This rule covers what this
-  repository ships. It cannot bind someone who controls Docker on the
-  machine: they can run commands in any container, and nothing in a compose
-  file prevents that.
+  (R8.7). Nothing this repository ships for a deployment runs a command inside
+  the sidecar's container or reads that socket from outside the pair. The one
+  place that does is the driver of the headscale test (R10.3), which asks the
+  sidecars of its own lab for their addresses, in containers it created for the
+  test. The compose file publishes one port, the local API's, and mounts the
+  socket's volume in the sidecar and the grange only. A program on the machine
+  that wants to know what the sidecar reports reads `/v1/tailnet`. This rule
+  covers what this repository ships. It cannot bind someone who controls Docker
+  on the machine: they can run commands in any container, and nothing in a
+  compose file prevents that.
 - **R9.15** What section 5.5 exposes. Its routes show any process on the
-  machine the tailnet addresses and hostnames of the team's granges, which
-  of them this grange talks to, and how. That is the trust level R9.9
-  already accepts. The ping route lets any process on the machine make the
-  sidecar send one ping at a time, to a discovered grange address and
-  nowhere else. `/v1/mesh/gossip` shows the agents of one grange, which
-  `/v1/agents` already shows for every grange, and a key entry, which is not
-  a secret (R9.17).
+  machine the tailnet addresses and hostnames of the team's granges, which of
+  them this grange talks to, and how. That is the trust level R9.9 already
+  accepts. The ping route lets any process on the machine make the sidecar send
+  one ping at a time, to a discovered grange address and nowhere else.
+  `/v1/mesh/gossip` shows the agents of one lead agent, which `/v1/agents`
+  already shows for every lead agent, and a key entry, which is not a secret
+  (R9.17).
 - **R9.16** Text from elsewhere is served as it came. That is an agent's
-  `owner`, `name`, and `state` (R4.1), a hostname, a health warning, and what
-  another grange said when it refused. Any of these may hold control
-  characters, and grange neither removes them nor rejects them. A program that
-  shows such text makes it safe for the place it shows it in: in a terminal, a
-  control character is an instruction. Grange ids need no such care (R5.28),
-  nor do the `grange`, `public_key`, and `sig` of a key entry, each of which
-  has a fixed alphabet (R4.11). The entry's `group` does need it. It is always
-  this grange's own `GRANGE_GROUP` (R4.13, R5.11), and a group may hold any
-  character.
-- **R9.17** What a key entry proves, and who may hand one on. A verified entry
-  proves that whoever holds the super user's private key signed that public key
-  for that grange id in that group. It proves nothing about who sent a message
-  or a record: gossip is not signed, and a peer's identity still comes from the
-  tailnet alone (R9.7). An entry cannot be withdrawn, but a later one replaces
-  it: a grange that has taken an entry with a higher serial for the same id
-  takes no older one (R4.14, R5.35). The older entry still verifies. A grange
-  that has just started remembers nothing, and takes the older one from a
-  device with the grange tag if that device reaches it first; the granges it
-  exchanges with then send it the newest (R5.38). Neither the super user's
-  public key nor an entry is a secret. No private key is given to a grange, and
-  none is in the repo or the image. Any process on the machine can put an entry
-  for any grange (R9.9), and any device with the grange tag can send one beside
-  the records (R5.37), but only an entry the super user signed is taken, and a
-  grange takes an entry for itself from anywhere on those terms alone. So what
-  decides a grange's key is the super user's signature and the serial, and not
-  which grange the entry came through. Whoever holds the super user's private
-  key can give any grange a new key; that key's safety is the mesh's.
-- **R9.18** Post-quantum, and what is not. The super user's key, each grange's
-  key, and the signature on an entry are ML-DSA-44 (FIPS 204), so no key entry
-  rests on a problem a quantum computer is expected to solve. That covers
-  signatures only. What granges say to each other is encrypted by the tailnet,
-  with WireGuard, which is not post-quantum, and grange adds no encryption of
-  its own (R9.7). Post-quantum encryption will come with the Tailscale client,
-  when the client has it (R8.11). Until then the board is as private as the
-  tailnet makes it.
+  `github_account`, `agent_name`, and `state` (R4.1), a hostname, a health
+  warning, and what another grange said when it refused. Any of these may hold
+  control characters, and grange neither removes them nor rejects them. A
+  program that shows such text makes it safe for the place it shows it in: in a
+  terminal, a control character is an instruction. A grange id, a lead agent
+  id, and a group's name need no such care (R5.28), nor do the `public_key` and
+  `sig` of a key entry and the `sig` of a statement, each of which has a fixed
+  alphabet (R4.11, R4.16).
+- **R9.17** What the signatures prove, and what replaces a key. A verified
+  statement proves that whoever holds the lead agent's private key signed that
+  list, for that group, under that id, with those serials. Its key entry proves
+  that whoever holds the private key of that group's super user signed that
+  public key for that id in that group, and that is all that puts a statement
+  in a group. Neither proves which grange or device it came through, and
+  nothing needs to. An entry cannot be withdrawn, but a later one replaces it:
+  a grange that has taken an entry with a higher serial for a lead agent takes
+  no older one, and drops the statement the older key signed (R4.14). The older
+  entry still verifies. A grange that has just started remembers nothing, and
+  takes the older entry, and with it a statement the older key signed that has
+  not expired, from a device with the tag that reaches it first; its first
+  repair brings the newer entry, which drops them (R5.40). A lead agent is
+  removed the same way: its group's super user signs an entry for its id with
+  the next serial and a key that nobody holds. Neither a super user's public
+  key, nor an entry, nor a statement is a secret. Whoever holds the private key
+  of a group's super user can give any lead agent of that group a new key, and
+  that key's safety is the group's. It reaches no further: a key signed into
+  one group speaks in no other (R4.18).
+- **R9.18** Post-quantum, and what is not. A super user's key, each lead
+  agent's key, the signature on a key entry, and the signature on a statement
+  are ML-DSA-44 (FIPS 204), so no signature here rests on a problem a quantum
+  computer is expected to solve. That covers signatures only. What granges say
+  to each other is encrypted by the tailnet, with WireGuard, which is not
+  post-quantum, and grange adds no encryption of its own (R9.7). Post-quantum
+  encryption will come with the Tailscale client, when the client has it
+  (R8.11). Until then the board is as private as the tailnet makes it.
+- **R9.19** What a device with the tag and no key can still do. It can send
+  false entries for granges (R4.22). It can hold a statement back. It can send
+  an older statement that has not yet expired to a grange that has just
+  started, which shows it until repair brings the newest or it expires (R4.19).
+  It cannot add, change, or remove an agent in any lead agent's list, make an
+  older statement take the place of a newer one on a grange that has taken the
+  newer, or keep a statement on any board past the time its lead agent signed
+  (R4.20).
+- **R9.20** What a lead agent can do. A lead agent can say anything about its
+  own agents, and can list an agent under any `github_account` (R4.1). It
+  speaks under its own id alone, and in the group its key was signed for alone
+  (R4.18). It cannot speak as another lead agent, or put an agent in another's
+  list.
+- **R9.21** Private keys. None is in a grange, the repo, or the image (R3.11).
+  The super user of a group makes the key pair of each of its lead agents, with
+  the tool of R8.16, and gets the private key to the lead agent's user over a
+  secure side channel (Don, 2026-12-23); what channel is outside this repo. The
+  user is the person who runs that lead agent, and keeps the key in a password
+  manager (Don, 2026-12-23). A private key the tool makes has a passphrase
+  (R8.16), and the user needs that as well. A lead agent signs at every change
+  in its agents, a change of `state` included, and again before each statement
+  expires (R4.20), with no person there. So it is handed its key when it starts
+  and holds it while it runs. A key that only a person opening the password
+  manager could use, once for each signature, could not keep a lead agent on
+  the boards. How the key gets from the password manager to the lead agent is
+  outside this repo, and nothing this repo ships reads a password manager
+  (decision 64).
 
 ### 9.3 Privacy
 
-- **R9.11** Only `owner`, `name`, `state` ever leave a machine (R4.4).
-- **R9.12** Farm decides which sessions leave a machine before it pushes;
-  grange publishes what farm gives it and nothing else (R5.4).
-- **R9.13** Every grange holds the whole team's status. A team that must not
-  see another team's agents needs its own tag, ACL rule, and group name; v1
-  does not provide that.
+- **R9.11** Of a session, only `github_account`, `agent_name`, and `state` ever
+  leave a machine (R4.4).
+- **R9.12** A lead agent decides which sessions leave a machine before it
+  signs; grange passes on what it is given and nothing else (R5.4).
+- **R9.13** Every grange that carries a group holds that group's whole status.
+  A grange learns nothing of a group it does not carry but its name, which a
+  grange that carries it gives when it refuses (R5.11), and it learns no more
+  only because the other granges do not send it: the tailnet lets every device
+  with the tag reach every other. A group that others must not see needs its
+  own tag and ACL rule as well as its own name; v1 does not provide that.
 
 ## 10. Testing
 
-- **R10.1** Unit tests, no network: merge rule for content and liveness (R4.5),
-  including that a digest entry with a greater incarnation refreshes nothing
-  and that the stored body and liveness always share one incarnation;
-  incarnation correction, an equal version ignored as an echo, and duplicate id
-  damping, with two Stores sharing an id settling after a bounded number of
-  corrections (R4.8); cursor semantics (R5.6 to R5.8), including that `after`
-  equal to the cursor is the only case that waits; expiry and flapping guard
-  (R6.4 to R6.7), including readmission by a relayed body that carries the
-  relayer's later counter and never by a digest entry; `farm_stale` transitions
-  including the never-pushed case and the push that clears it with an identical
-  list (R5.3, R6.3); request validation, caps, and trimming (R4.3, R5.17); an
-  id that breaks the rule, in each of the three places a message has one,
-  refused with nothing merged (R5.28); a key entry well formed, for its record,
-  and verified, with each way of failing, and the example entry of 4.4 checked
-  as it is written in `docker/tests/key_example.json` (R4.10 to R4.13, R5.29 to
-  R5.33); an entry with a lower serial than one already taken, put to its own
-  grange and in a body from another, with a late body, a `null` key, and a
-  restart each leaving things as R5.35 says, and a message refused with nothing
-  in it merged, whatever its other bodies would have done (R4.14, R5.35); an
-  entry for another grange put to a grange, remembered, handed on once, taken
-  by its owner from beside the records under the rules of `PUT /v1/key`, and
-  passed over when it is older or the same; an entry beside the records that is
-  not well formed or not verified refusing the whole message; a restarted
-  grange given its entry back in the answer to its first repair request, and a
-  grange given an older entry given the newest; what a message to a grange
-  carries for it, in each of the three cases and in none, the last push of a
-  leaving grange and every message of a split push included; a record with an
-  older entry taken while a newer one is only on offer, and refused once that
-  grange's record has shown the newer; an entry put again handed on again, and
-  one still owed pushed to its grange at a discovery refresh; an entry put to
-  one of 30 simulated granges reaching its own grange more than one hop away,
-  and coming back after that grange restarts (R4.14, R5.29 to R5.31, R5.37,
-  R5.38, R6.23); a message from a grange with another super user key, or with
-  none, refused in both directions (R5.34); repair request and response
-  construction with sender liveness in bodies (R5.10, 4.2); live set, failed
-  marks, and neighbour selection (R6.10, R6.20); the resume gap (R6.22).
+- **R10.1** Unit tests, no network: the rule for what is newer in `granges`
+  (R4.5), with an entry that makes a grange known, one that brings a later
+  incarnation, one with a later counter, an older one ignored, and one that
+  says `leaving`; incarnation correction, an equal entry ignored as an echo,
+  and duplicate id damping, with two Stores sharing an id settling after a
+  bounded number of corrections (R4.8); cursor semantics (R5.6 to R5.8),
+  including that `after` equal to the cursor is the only case that waits, that
+  a change moves the cursor and a refresh does not, and that nothing a grange
+  says of itself moves it; expiry and flapping guard for granges (R6.4 to
+  R6.7), including readmission by a relayed entry with a later counter; request
+  validation, caps, and trimming (R4.3, R5.17); an id that breaks the rule, in
+  each of the places a message has one, refused with nothing merged (R5.28); a
+  key entry well formed and verified, with each way of failing, and the example
+  entry of 4.4 checked as it is written in
+  `docker/tests/statement_example.json` (R4.10 to R4.12, R5.29); an entry with
+  a higher serial taken, pushed on, and dropping the statement the older key
+  signed, an older one refused when put and passed over from gossip, and the
+  same one changing nothing (R4.14, R5.30); a statement's signed text built
+  from its fields, the example statement of 4.5 checked as it is written in
+  that file, and each change to it that R4.17 names failing (R4.15 to R4.17); a
+  statement for another group than the object it sits in, and one put to a
+  grange that does not carry its group (R4.18, R5.1, R5.41); a newer statement
+  taken and an older one not, by key serial and then by statement serial, and
+  the serials still remembered after the statement has expired (R4.19); a
+  statement dropped when its time comes, and one already expired and one more
+  than 72 hours ahead not taken, by a clock the test sets (R4.20, R4.21); each
+  refusal of `PUT /v1/statement` in its order, and a change told from a refresh
+  (R5.1, R5.3); a message with no group object, about a group this grange does
+  not carry, with another `proto`, and with another super user key for its
+  group, each refused as it should be and counted (R5.11, R5.34, R5.39); a
+  repair's digest of lead agents answered with exactly the key entries and
+  statements the requester lacks, a statement arriving in one message with the
+  entry that checks it, a statement whose entry has not come passed over, and a
+  forged statement refusing the whole message (R5.40, R5.41); two groups
+  carried by one grange keeping their granges, key entries, statements, and
+  failed marks apart, and an address that carries one of them refusing the
+  other once, with the groups it carries, and not being asked again until it is
+  seen to have started again (R5.11, R5.39, R6.10, R6.20); `GRANGE_GROUPS`
+  stopping the start in each way it can be wrong, and `GRANGE_GROUP` with
+  `GRANGE_SUPERUSER_PUBLIC_KEY` read when it is empty (R5.39, section 7);
+  repair request and answer construction (R5.10); live set, failed marks, and
+  neighbour selection (R6.10, R6.20); the resume gap (R6.22); and a replay of
+  the examples of 4.3, 4.6, and 5.6.
 - **R10.2** Plain-network mode (R6.9): a compose file that starts five granges
-  on an ordinary Docker network with `GRANGE_PEERS`, a fake farm that pushes
-  scripted changes, and the mock GitHub server from the freshness work, which
-  lives in `tools/`. The drivers run on the host (R8.8). Automated scenarios:
-  - a change on one grange is visible from every other grange's `/v1/agents`
-    within 5 seconds;
-  - a killed grange disappears from all boards within `EXPIRE_SECONDS` plus 15,
-    since its last counter can take several repair rounds to reach the last
-    peer and each peer's expiry clock starts when it learns that counter;
-  - a grange killed without a `leaving` body and serving again within 20
-    seconds of the kill has its new incarnation's record on every board
-    within 5 seconds of serving, and is never absent from a board in between
-    (R6.7). Twenty seconds keeps the old record clear of expiry: at the kill a
-    peer's last refresh can be `HEARTBEAT_SECONDS` plus 15 seconds old, and
-    the new record needs up to 5 more, which totals 50 of the 60 seconds;
-  - a grange whose fake farm stops pushing shows `farm_stale` within
-    `FARM_STALE_SECONDS` plus 5 and keeps its agents;
-  - a `leaving` body removes a grange within 3 seconds;
-  - a grange paused with `docker pause` past `EXPIRE_SECONDS` disappears, and
-    on unpause is readmitted within 5 seconds;
+  on an ordinary Docker network with `GRANGE_PEERS`, lead agents played by the
+  program of R8.17 with keys made for the run by the tool of R8.16, both run
+  inside the image (R8.8), and the mock GitHub server from the freshness work,
+  which lives in `tools/`. The drivers run on the host (R8.8). The tools sign
+  and the driver puts what they signed, so that it knows the instant of each
+  put; one scenario has the tools put for themselves. Automated scenarios:
+  - a statement put to one grange is on every other grange's `/v1/agents`
+    within 5 seconds, and a changed one within 5 seconds again;
+  - the same lead agent's next statement, put to another grange, replaces the
+    first on every board (R3.12);
+  - a killed grange disappears from every other grange's list of granges within
+    `EXPIRE_SECONDS` plus 15, since its last counter can take several repair
+    rounds to reach the last peer and each peer's expiry clock starts when it
+    learns that counter; the statements that were put to it stay on every board
+    until they expire;
+  - a grange killed without a `leaving` entry and serving again within 20
+    seconds of the kill has its new incarnation in every list within 5 seconds
+    of serving, and is never absent from a list in between (R6.7). Twenty
+    seconds keeps the old entry clear of expiry: at the kill a peer's last
+    refresh can be `HEARTBEAT_SECONDS` plus 15 seconds old, and the new entry
+    needs up to 5 more, which totals 50 of the 60 seconds. Its own board has
+    every statement back within 5 seconds of serving, with nobody putting one
+    (R5.31);
+  - a lead agent that stops signing leaves every board within 5 seconds of the
+    time its last statement expires at (R4.20);
+  - a `leaving` entry removes a grange from every list within 3 seconds;
+  - a grange paused with `docker pause` past `EXPIRE_SECONDS` disappears from
+    the lists, and on unpause is readmitted within 5 seconds;
   - a grange whose image is stale returns 503 on gossip and ages out;
-  - a key entry put to one grange shows as its `key` on every other grange's
-    `/v1/agents` within 5 seconds, and an entry signed with another key is
-    refused with 403 (R5.29, R5.33);
-  - an entry with a higher serial put to that grange replaces the first on
-    every board within 5 seconds, and the first put again is refused with 409
-    (R4.14);
-  - an entry for one grange put to another shows as the first one's `key` on
-    every board within 5 seconds; that grange, killed and serving again, has
-    its `key` back on every board within 5 seconds of serving, with nobody
-    putting it (R5.30, R5.31, R5.38);
+  - a key entry put to one grange is remembered by every other within 5
+    seconds, as `/v1/mesh` shows, and an entry signed with another key is
+    refused with 403 (R5.29);
+  - an entry with a higher serial put to a grange takes the statement the first
+    key signed off every board within 5 seconds, and the first entry put again
+    is refused with 409 (R4.14);
+  - a statement signed with a key that no super user signed, and one under a
+    lead agent's id signed with another lead agent's key, are refused with 403
+    and reach no board (R5.1);
+  - two of the five granges carry a second group as well: a lead agent of that
+    group is on those two boards and on no other (R5.39);
   - the same change scenario with `FANOUT=2`, so multi-hop forwarding runs over
     real sockets.
   The harness makes no claim about R6.15: with five granges every grange is
   everyone's neighbour.
+
 - **R10.3** Headscale mode: a compose file with a local headscale container,
   three sidecar and grange pairs registering with a pre-auth key and
   discovering each other by tag, and a fourth sidecar without the tag. Proves
@@ -2026,20 +2579,23 @@ grange port. What farm reports is farm's concern (R5.4).
 - **R10.5** Simulation at design size: pure Python, a fake clock, a fake
   transport with a per-hop latency parameter that can also cut links, and a
   fake discovery whose online hint follows whether a grange is up with a
-  configurable lag; 100 granges of 10 agents. Runs, each over one hour of
-  simulated time:
-  - all alive: a change converges to every grange within 5 seconds of
-    simulated time; no false expiry; bytes per grange per second, sent plus
-    received, within R6.15;
-  - half of the discovered peers dead: the same three assertions over the
-    live half;
+  configurable lag; 100 granges, and 100 lead agents of 10 agents each, every
+  one signing again each 300 seconds, with signatures stood in for by a check
+  the simulation can afford. Runs, each over one hour of simulated time:
+  - all alive: a change in a lead agent's agents converges to every grange
+    within 5 seconds of simulated time; no false expiry of a grange, and no
+    statement off a board before its time; a lead agent that stops is off every
+    board within 5 seconds of its statement's expiry; bytes per grange per
+    second, sent plus received, within R6.15;
+  - half of the discovered peers dead: the same assertions over the live
+    half;
   - partition and rejoin: two halves cut off from each other past
     `EXPIRE_SECONDS`, then rejoined, converge to the full picture within
     `DISCOVERY_SECONDS` plus 15 seconds;
   - return and fresh start: a grange silent past `EXPIRE_SECONDS` regains the
-    full picture within 10 seconds of returning and is back on every other
-    board within 10 seconds; a freshly started grange has the full picture
-    within 10 seconds;
+    full picture within 10 seconds of returning and is back in every other list
+    within 10 seconds; a freshly started grange has the full picture within 10
+    seconds;
   - duplicate id: two granges configured with one id cause a bounded number
     of corrections and floods, and the mesh settles on one of them (R4.8).
   This is the test that exercises forward-once, neighbour choice, failed
@@ -2049,7 +2605,7 @@ grange port. What farm reports is farm's concern (R5.4).
   limit.
 - **R10.6** The views of section 5.5.
   - Unit tests, no network: the ledger of R5.22 for requests sent and received,
-    answered and not; `admitted` and `held_for_s` for a first body, a restart,
+    answered and not; `admitted` and `held_for_s` for a first entry, a restart,
     and a readmission (R5.23); `why` for an expiry and a leave (R5.24); the
     refusal list and its cap (R5.25); the tailnet answer built from recorded
     answers of the pinned client version, including the reuse of a read for 2
@@ -2057,14 +2613,15 @@ grange port. What farm reports is farm's concern (R5.4).
     `online` and `tagged` of the sidecar's own device, and `no-control` from
     `online` false alone (R5.26); a ping that is answered, one that is not and
     stops at 2 seconds, a second ping while one runs, and an unknown peer
-    (R5.27); the gossip answer for another grange, for this grange's own id,
-    and for an id with no record held, each one a message that passes the
-    checks an incoming gossip message gets (R9.10), with the digest's entry
-    equal to the body's versions, and a missing, empty, or malformed `grange`
-    refused with 400 (R5.36). A test fails if answering `/v1/mesh` calls the
-    daemon, and another if answering `/v1/mesh/gossip` moves the cursor, a
-    counter, or a ledger. Each of the four routes answers 503 while the image
-    is stale (R5.19).
+    (R5.27); the gossip answer for a lead agent with a statement held, for one
+    with a key entry and no statement, and for one this grange remembers no key
+    entry for, each one a message that passes the checks an incoming gossip
+    message gets (R9.10), and a missing, empty, or malformed `lead_agent`
+    refused with 400 (R5.36); `group=` left out with one group carried, refused
+    with 400 when several are, and a group not carried answered 404 (R5.19). A
+    test fails if answering `/v1/mesh` calls the daemon, and another if
+    answering `/v1/mesh/gossip` moves the cursor, a counter, or a ledger. Each
+    of the four routes answers 503 while the image is stale (R5.19).
   - A replay of the examples in 5.5, as for 4.3 and 6.4.
   - A check of every answer against the field tables of 5.5: each field
     present, of the stated type, null only where the table allows.
@@ -2072,9 +2629,10 @@ grange port. What farm reports is farm's concern (R5.4).
     must not change, since section 5.5 changes nothing about gossip.
   - Plain-network scenarios (R10.2): each grange's `/v1/mesh` lists the other
     four with their roles and rising counts; `/v1/mesh/gossip` on one grange
-    gives another's record whole beside a digest of all five, and 400 with no
-    id; a killed grange appears in `forgotten` as `expired` and a cleanly
-    stopped one as `left`; a grange in another group shows in `refusals`.
+    gives a lead agent's key entry and statement whole beside the list of all
+    five granges, and 400 with no id; a killed grange appears in `forgotten` as
+    `expired` and a cleanly stopped one as `left`; a grange in another group
+    shows in `refusals`.
   - Headscale scenarios (R10.3): `/v1/tailnet` lists the other two tagged
     devices and not the untagged one, with `online` and `tagged` both true for
     each lab sidecar; with the lab's control server stopped, `online` false and
@@ -2103,20 +2661,30 @@ grange port. What farm reports is farm's concern (R5.4).
   is 3.5 or later, skipped elsewhere: `new-key` with keys made for the test,
   the entry verified by grange's own check (R4.12) and taken by an in-process
   grange; `reload-key` from that private key file giving an entry with the same
-  public key and the next serial; the serial given, the serial worked out from
-  what the grange remembers and from the entry files already there, whichever
-  is higher, and 1 when there is neither; a super user private key that does
-  not match `GRANGE_SUPERUSER_PUBLIC_KEY` stopping either command with nothing
-  put, no entry written, and a key just made removed; `reload-key` with a key
-  other than the one the board shows stopped, and let through with `REPLACE=1`;
-  `new-key` refusing to write over a private key; an `OUT` inside the checkout
-  refused, and one that leads there by a link; a second run for an id turned
-  away while the first goes on; `REPLACE` passed on for 1 alone; `.env` values
-  with a comment after them, and in quotes, read as compose reads them; the
-  directory and the files written readable by their owner alone; and no
-  passphrase or private key in what the tool prints. CI's hosts have an older
-  `openssl`, so these run where the tool is used, on the super user's machine,
-  and `make test-host` runs them.
+  public key and the same serial, which a grange that remembers the first takes
+  as no change and one that has forgotten it takes; `reload-key` with another
+  key and `REPLACE=1` giving the next serial; the serial given, the serial
+  worked out from what the grange remembers and from the entry files already
+  there, whichever is higher, and 1 when there is neither; a super user private
+  key that does not match the group's super user key in `.env` stopping either
+  command with nothing put, no entry written, and a key just made removed;
+  `reload-key` with a key other than the one the grange remembers stopped, and
+  let through with `REPLACE=1`; `GROUP` given, left out with one group carried,
+  and refused when the grange carries several and none is named; the group's
+  super user key read from `GRANGE_GROUPS`, and from
+  `GRANGE_SUPERUSER_PUBLIC_KEY` when that is empty; `new-key` refusing to write
+  over a private key; an `OUT` inside the checkout refused, and one that leads
+  there by a link; a second run for an id turned away while the first goes on;
+  `REPLACE` passed on for 1 alone; `.env` values with a comment after them, and
+  in quotes, read as compose reads them; the directory and the files written
+  readable by their owner alone; and no passphrase or private key in what the
+  tool prints. CI's hosts have an older `openssl`, so these run where the tool
+  is used, on the super user's machine, and `make test-host` runs them. The
+  program of R8.17 is tested the same way: a statement it signs verified by
+  grange's own check (R4.17) and taken by an in-process grange; the next
+  statement serial worked out from what the grange has taken, and from the
+  clock when it has taken none; `expires_at` as far ahead as it is told; and no
+  passphrase or private key in what it prints.
 
 ## 11. Decision log
 
@@ -2186,6 +2754,27 @@ grange port. What farm reports is farm's concern (R5.4).
 | 62 | what a record's entry is held against (2026-12-23) | the highest serial that grange's own record has shown | the newest entry remembered, the first form of this change: a grange learns of a new entry before the grange it is for has taken it, and would refuse that grange's current record in between; leaving bodies with an older entry out of what is sent, which helps only a sender that already knows of the newer one |
 | 63 | a hand-on that is lost (2026-12-23) | the entry is pushed to its grange again at each discovery refresh while it is owed, and handed on again when it is put again | nothing more, the first form of this change, where two neighbours in a quiet mesh may not exchange again for a long time and putting the entry a second time did nothing; every entry still owed in every repair, which is 5 KB every three seconds for each one while its grange is away |
 | 64 | who makes a grange's key, and with what (Don, 2026-12-23) | the super user makes every grange's key pair and keeps the private keys, each with its own passphrase, in a password manager; a tool on the super user's machine makes the pair, signs the entry, and puts it to the local grange, and makes an entry again from a private key file | each owner making their own pair and sending the public key to be signed, where the super user never holds another's private key; signing by hand with `openssl`, which means building the signed text and the JSON exactly right each time; a tool that reads or writes the password manager itself, which ties it to one product and gives it the reach of the whole vault; keeping the entry files to put again, where the private key is what the super user keeps anyway; private keys with no passphrase, which a backup can copy in the minutes before the file is deleted |
+| 65 | what a board rests on (Don, 2026-12-23) | signatures: a lead agent signs its list of agents as a statement, with a key its group's super user signed, and a grange checks signatures and makes none (R3.11) | the tailnet's word alone, decision 18, where any device with the tag could put any agents on every board; each grange signing its own record, which puts a private key in every grange |
+| 66 | what a key names (Don, 2026-12-23) | a lead agent, which puts its statements to any grange of its group (R3.12); every grange of the group remembers every lead agent's key entry | a grange, as up to 1.1.0, with the delivery of an entry to the grange it is for (decisions 45, 47, 53, and 58 to 63), all of which goes with the need for it |
+| 67 | what a grange says of itself (Don, 2026-12-23) | one entry in `granges`, its id with `[incarnation, counter, leaving]`, under one rule for what is newer | a record with a digest entry beside it and `rev` for content, decision 19, which made sense while a record held agents and a key; objects with named fields, about twice the size in a list that goes out every 3 seconds; `proto` and the group repeated in every record |
+| 68 | the shape of a gossip message (Don, 2026-12-23) | `proto`, and one group object with the group's `name`, its `group_superuser_public_key_hash`, the `sending_grange`, and that group's gossip | the group as a name at the top, with the super user key's hash and the sender beside it, decision 50; a list of group objects in one message; granges listed once for every group, which says each grange's liveness once but lets every grange hear of every other and no longer keeps a trial build apart |
+| 69 | groups (Don, 2026-12-23) | a grange may carry several, each a mesh of its own with its own super user, and each sending its own messages | one group with the name reserved, decision 15; one super user for every group a grange carries |
+| 70 | how a grange is told its groups (Don, 2026-12-23) | `GRANGE_GROUPS` in `.env`, one JSON object of group names and super user keys, with `GRANGE_GROUP` and `GRANGE_SUPERUSER_PUBLIC_KEY` read when it is empty | two lists kept in the same order by hand; `name=key` pairs with commas between them; a line for each group, which compose cannot pass on without passing the whole `.env` |
+| 71 | when a statement expires (Don, 2026-12-23) | at `expires_at`, a time in milliseconds since 1970 that the lead agent signs, at most 72 hours ahead; a grange drops what has expired and takes nothing already expired | a length of time with an unsigned age passed from grange to grange, which compared no clocks but let a device with the tag give a dying statement one more term; a statement that stands until replaced, with an unsigned count, where such a device could keep a lead agent that has gone on every board; `farm_stale`, decision 14, which a grange set for its own farm; a ceiling of one hour |
+| 72 | the group in a statement (Don, 2026-12-23) | in the signed text, as in a key entry | left out, as it was for a few hours so that a lead agent need not know its group: with a super user for each group, a statement could then be carried into a second group whose super user had signed the same key |
+| 73 | an agent's fields (Don, 2026-12-23) | `github_account`, `agent_name`, and `state`; a lead agent may write any account | `owner` and `name`, decisions 1 and 26; `lead_agent` repeated in every agent, which the signed statement already gives; the accounts a lead agent may use named in its key entry |
+| 74 | names (Don, 2026-12-23) | `sending_grange`, `granges`, `lead_agent`, `key_serial`, `statement_serial`, `expires_at`, `lead_agent_digest`, `lead_agent_statements`, `lead_agents`, `group_superuser_public_key_hash`, `PUT /v1/statement`, `rejected.statement` | `from`, which had to be explained twice; `digest` and `grange_digest`; `team`; `stands_for_s`; `superuser_public_key_hash`; `grange` in a key entry, decision 55 |
+| 75 | who makes a lead agent's key pair (Don, 2026-12-23) | its group's super user, as decision 64 has it, who gets the private key to the lead agent's user over a secure side channel; the user keeps it in a password manager | the user making the pair and sending only the public key to be signed, where the super user never holds a key that can speak for another's agents |
+| 76 | the board (Don, 2026-12-23) | by group and by lead agent, with the one time `expires_at` | by grange, as up to 1.1.0; a count of the seconds left beside the time |
+| 77 | the change-over (Don, 2026-12-23) | none planned: one release, 1.2.0, with `proto` 3, and everything breaks while it is rolled out | a mesh with no super user key keeping the unsigned records of 1.1.0, which is two paths to keep right |
+| 78 | the views, with groups (2026-12-23) | `/v1/mesh` and `/v1/mesh/gossip` are each about one group, named by `group=`, and the second is asked by lead agent | one answer holding every group, which changes the shape of every field grange-viz reads; asking by grange, decision 56, when a grange's own entry is now three values |
+| 79 | a program that signs a list (2026-12-23) | `tools/grange_statement.py`, for the tests and for a lead agent that has nothing of its own (R8.17) | none, with the tests keeping a stand-in that signs in their own code and every lead agent writing its own |
+| 80 | a grange asked about a group it does not carry (Don, 2026-12-23) | answers 409 and names the groups it does carry; the sender does not ask that address about the group again until the grange is seen to have started again | 409 alone, with the address marked failed and tried again at every discovery refresh, so that two granges with different groups refuse each other every 30 seconds for good, and it shows in both counts and in the viewer as a fault |
+| 81 | two things known and left as they are (Don, 2026-12-23) | a grange that has just started takes an old statement that has not yet expired, for as long as the 72 hours of decision 71 allow; and every change of an agent's state is a new signed statement to every grange | a lower ceiling, or the serials kept across a restart, which grange has no disk for; the changes of a second or so bundled into one statement by whatever signs |
+| 82 | an entry made again for a key that has not changed (Don, 2026-12-23) | keeps its serial; a new serial is for a new key | the next serial every time, the first form of the tool, where a running lead agent's statements were refused until it signed with the new serial, since a statement names the serial of its key |
+| 83 | which peer a repair goes to (Don, 2026-12-23; found by a test while 1.2.0 was built) | any live peer, drawn uniformly, neighbours included | a live peer that is not a neighbour, the rule of releases 1.0.0 to 1.1.0: with exactly `FANOUT` + 2 granges live each grange has one such peer, and about one arrangement in seven left two sides that never exchanged a heartbeat and expired each other for good (R6.10) |
+| 84 | when the tag of a device is checked (Don, 2026-12-23) | before anything its request says is read, so a device without the tag gets the same 403 whatever it sends (R5.13) | after the `proto`, the group, the super user key, and the schema, as the code first had it, where the answers told such a device all four |
+| 85 | what a refused put says (Don, 2026-12-23, and for the names) | the words as `error`, a code as `refusal_reason`, and each number as a field of its own (R5.42) | words alone, which the lead agent's program had to match to know what to do next |
 
 ## 12. Open items
 
@@ -2199,6 +2788,22 @@ grange port. What farm reports is farm's concern (R5.4).
   version.
 - The check by hand of the hardened pair on Docker Desktop for Mac, with one
   sleep and wake (R10.7), on Don's machine before the tag moves.
+- The idle traffic of R6.15 does not fit its budget at the design size. The
+  arithmetic put it at about 10.4 KB per second against 10. The simulation of
+  R10.5, in the all-alive hour with no change in any list, measured 11,084
+  bytes per second for a grange on average and 18,739 for the worst grange in
+  its worst minute, sent plus received, with 150 bytes of HTTP overhead for
+  each request and each response; its ids are four characters, and real ones
+  would add about 0.8 KB per second. The traffic assertions of the all-alive
+  runs fail on this and are left as R6.15 has them. What gives way is Don's to
+  say: the budget moves, or statements stand for longer at that size, or a
+  repair carries less. At six granges the same traffic is about 0.6 KB per
+  second.
+- What a false entry in `granges` does to how fast statements spread (R4.22).
+  No run of the simulation measures it yet.
+- What program a lead agent is in the first rollout: farm with a key, or the
+  program of R8.17 beside it, signing what farm reports. That is outside this
+  repo, and it is needed before any board shows an agent.
 
 ## 13. Revision history
 
@@ -2440,3 +3045,42 @@ grange port. What farm reports is farm's concern (R5.4).
   a private key file that already exists, so that the private key is all the
   super user has to keep. Every private key has a passphrase. New R8.16 and
   R10.8, and decision 64. Nothing in the image changes.
+- **2026-12-23, lead agents and signed statements.** For release 1.2.0; it
+  awaits Don's approval as a text, and every choice in it is his, made that day
+  (decisions 65 to 77). What a board shows is now signed. A key names a lead
+  agent and not a grange (R3.12); a lead agent signs its list of agents as a
+  statement (4.5) and puts it to any grange with `PUT /v1/statement` (5.1),
+  which takes the place of `PUT /v1/farm`; and a grange checks signatures and
+  makes none (R3.11). A grange's record and its digest entry become one entry
+  in `granges` (4.2), under one rule for what is newer, and `rev`,
+  `farm_age_s`, and `farm_stale` go. A gossip message holds `proto` and one
+  group object (R5.39). A grange may carry several groups, set in
+  `GRANGE_GROUPS`, each a mesh of its own with its own super user. The board
+  lists lead agents by group (5.2), and `/v1/mesh` and `/v1/mesh/gossip` are
+  each about one group (5.5). An agent's fields are `github_account`,
+  `agent_name`, and `state`. A statement expires at a time its lead agent signs
+  (R4.20), the one place where a grange holds another machine's time against
+  its own clock (R4.21). `proto` becomes 3. New R3.11, R3.12, R4.15 to R4.22,
+  R5.39 to R5.41, R8.17, and R9.19 to R9.21. Written again: sections 1 and 2,
+  R3.1, R3.3, R3.6, R4.1 to R4.5, R4.8 to R4.12, R4.14, R5.1 to R5.6, R5.9 to
+  R5.11, R5.14, R5.17, R5.19 to R5.25, R5.28 to R5.31, R5.33, R5.34, R5.36,
+  R6.2, R6.4 to R6.7, R6.10 to R6.16, R6.19 to R6.23, section 7, R8.16, R9.5,
+  R9.7, R9.9, R9.11 to R9.13, R9.15 to R9.18, R10.1, R10.2, R10.5, R10.6, and
+  R10.8. Gone: R4.6, R4.13, R5.18, R5.32, R5.35, R5.37, R5.38, and R6.3. The
+  examples of 4.3, 5.5, 5.6, and 6.4 are written again, and 4.6 is new.
+  Decisions 65 to 79 take the place of decisions 1, 14, 15, 18, 19, 26, 45, 47,
+  50, 53, 55, 56, and 58 to 63. Decisions 80 and 81 came of reading the whole
+  text through: a grange asked about a group it does not carry names the ones
+  it does (R5.11), two concerns are left as they are, and `make reload-key`
+  keeps the serial of a key that has not changed (R8.16, decision 82).
+- **2026-12-23** While 1.2.0 was built. Tests written from this text found what
+  the text had wrong or unsaid: a repair goes to any live peer, since the first
+  rule let seven granges split (R6.10, decision 83); the
+  tag is checked before a request is read (R5.13, decision 84); a refused put
+  has a code and its numbers as fields (R5.42, decision 85); the worked
+  examples of 4.3, 4.6, 5.5, and 5.6 corrected where their replays differed;
+  what is passed over is passed over unchecked (R5.41); two keys with one
+  serial (R4.14); the cap on lead agents said to the one who puts (R5.29);
+  which ledger a request refused early is in (R5.22); the harness drivers sign
+  inside the image (R8.8, R10.2); and the measured traffic set against the
+  budget of R6.15 as an open item.

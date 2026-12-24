@@ -65,13 +65,27 @@ def is_key_hash(text) -> bool:
     return isinstance(text, str) and _HASH_RE.fullmatch(text) is not None
 
 
-def signed_text(version: int, group: str, grange: str, serial: int, key: str) -> bytes:
+def signed_text(version: int, group: str, lead_agent: str, serial: int, key: str) -> bytes:
     """R4.10: five lines, built from the fields and never taken from the JSON
-    as it arrived. The id, the serial, and the key cannot hold a line feed,
-    and they are the last three lines, so no other four fields give the same
-    text. `serial` is an int, so it is written in decimal digits with no sign
-    and no leading zero."""
-    return f"agent-grange key v{version}\n{group}\n{grange}\n{serial:d}\n{key}\n".encode("utf-8")
+    as it arrived. No field can hold a line feed. `serial` is an int, so it is
+    written in decimal digits with no sign and no leading zero. The text is the
+    one release 1.1.0 signed, with a lead agent id on the line that held a
+    grange id."""
+    return f"agent-grange key v{version}\n{group}\n{lead_agent}\n{serial:d}\n{key}\n".encode("utf-8")
+
+
+def statement_text(version: int, group: str, lead_agent: str, key_serial: int, statement_serial: int,
+                   expires_at: int, agents) -> bytes:
+    """R4.15: six lines, then one for each agent in the order of the list:
+    its `github_account`, `agent_name`, and `state`, each in base64, with one
+    space between them. Base64 because the three may hold any character, a
+    line feed included, and one agent must not be able to pass for two.
+    `agents` is an iterable of (github_account, agent_name, state)."""
+    rows = [f"agent-grange statement v{version}", group, lead_agent, f"{key_serial:d}", f"{statement_serial:d}",
+            f"{expires_at:d}"]
+    for agent in agents:
+        rows.append(" ".join(base64.b64encode(field.encode("utf-8")).decode("ascii") for field in agent))
+    return ("\n".join(rows) + "\n").encode("utf-8")
 
 
 # ---------------------------------------------------------------------- OpenSSL
@@ -155,6 +169,6 @@ def self_test() -> None:
     does not. An OpenSSL older than 3.5 has no ML-DSA and fails here."""
     from . import known
     key, sig = key_bytes(known.SUPERUSER_PUBLIC_KEY), sig_bytes(known.SIG)
-    text = signed_text(FORMAT_VERSION, known.GROUP, known.GRANGE, known.KEY_SERIAL, known.PUBLIC_KEY)
+    text = signed_text(FORMAT_VERSION, known.GROUP, known.ID, known.KEY_SERIAL, known.PUBLIC_KEY)
     if key is None or sig is None or not verify(key, sig, text) or verify(key, sig, text + b"\n"):
         raise NoOpenSSL("this OpenSSL does not check an ML-DSA-44 signature; it must be 3.5 or later")

@@ -53,7 +53,7 @@ x-sidecar-env: &sidecar-env
   SSL_CERT_FILE: /certs/ca.crt               # the throwaway CA; a real server needs nothing here
 
 x-grange: &grange
-  image: agent-grange:local
+  image: ${GRANGE_IMAGE:-agent-grange:local}
   read_only: true
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
@@ -70,10 +70,12 @@ x-grange: &grange
 x-grange-env: &grange-env
   SKIP_FRESHNESS_CHECK: "1"
   FANOUT: ${HEADSCALE_FANOUT:-}
+  # The one group, and the super user key the driver made for this run (R5.39).
+  GRANGE_GROUPS: ${LAB_GROUPS:-}
 
 services:
   certs:
-    image: agent-grange:local
+    image: ${GRANGE_IMAGE:-agent-grange:local}
     user: "0:0"
     entrypoint: ["sh", "-ec"]
     command:

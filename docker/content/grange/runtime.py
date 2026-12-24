@@ -33,20 +33,21 @@ class HttpTransport:
     def send(self, addr: str, msg, expect_reply: bool, done: Callable[[Result], None]) -> None:
         payload = encode_json(msg.to_json())
         try:
-            self.pool.submit(self._run, addr, payload, expect_reply, done)
+            self.pool.submit(self._run, addr, payload, expect_reply, done, msg.group)
         except RuntimeError:                         # pool shut down
             done(Result(False))
 
-    def _run(self, addr, payload, expect_reply, done) -> None:
+    def _run(self, addr, payload, expect_reply, done, group) -> None:
         try:
-            result = self.exchange(addr, payload, expect_reply)
+            result = self.exchange(addr, payload, expect_reply, group)
         except Exception:                            # never let a worker die silently
             result = Result(False)
         done(result)
 
-    def exchange(self, addr: str, payload: bytes, expect_reply: bool) -> Result:
-        """One request. Besides the outcome, the Result says why a request
-        failed and how many body bytes went each way, for the ledger (R5.22)."""
+    def exchange(self, addr: str, payload: bytes, expect_reply: bool, group: str) -> Result:
+        """One request about `group`. Besides the outcome, the Result says why
+        a request failed and how many body bytes went each way, for the ledger
+        (R5.22), and which groups a refuser said it carries (R5.11)."""
         host, _, port = addr.rpartition(":")
         deadline = time.monotonic() + self.cfg.exchange_timeout_s
         conn = http.client.HTTPConnection(host, int(port), timeout=self.cfg.connect_timeout_s)
@@ -73,14 +74,14 @@ class HttpTransport:
             conn.close()
         got = len(data)
         if not 200 <= status < 300:
-            return Result(False, status, None, refusal_reason(data, status), sent, got)
+            return Result(False, status, None, refusal_reason(data, status), sent, got, refusal_groups(data))
         if time.monotonic() > deadline:
             return Result(False, status, None, "timeout", sent, got)
         if not expect_reply:
             return Result(True, status, None, "", sent, got)
         if got > MAX_GOSSIP_BYTES:
             return Result(False, status, None, "reply too large", sent, got)
-        reply = parse_reply(data, self.cfg)
+        reply = parse_reply(data, self.cfg, group)
         if reply is None:
             return Result(False, status, None, "reply not usable", sent, got)
         return Result(True, status, reply, "", sent, got)
@@ -94,6 +95,19 @@ def refusal_reason(data: bytes, status: int) -> str:
         obj = None
     text = obj.get("error") if isinstance(obj, dict) else None
     return text if isinstance(text, str) and text else f"HTTP {status}"
+
+
+def refusal_groups(data: bytes):
+    """The groups a refusal says its grange carries (R5.11), or None when it
+    says nothing of them."""
+    try:
+        obj = json.loads(data)
+    except ValueError:
+        return None
+    groups = obj.get("groups") if isinstance(obj, dict) else None
+    if isinstance(groups, list) and all(isinstance(g, str) for g in groups):
+        return tuple(groups)
+    return None
 
 
 class Scheduler:
@@ -141,7 +155,7 @@ def startup(core, log) -> None:
 
 
 def shutdown(core, log) -> None:
-    """R6.16: leaving body to all neighbours, at most two seconds for the pushes."""
+    """R6.16: the leaving entry to all neighbours, at most two seconds for the pushes."""
     pushes = core.leave()
     if pushes:
         drained = wait_until(lambda: core.outstanding <= 0, LEAVE_WAIT_SECONDS)

@@ -1,0 +1,431 @@
+"""What the tests of the two host-side tools share (R10.8): keys made for the
+run with the `openssl` command, an in-process grange on a localhost port of
+its own, and a second pair of hands that writes a signed text out from the
+requirement and signs with `openssl` alone, so that what a tool makes is held
+to the requirement and not to the tool's own code.
+
+The tools run where they are used: on a host with the `openssl` command at 3.5
+or later. The image does not hold them, and CI's hosts have an older openssl,
+so there the tests that use this are skipped. Passphrases are given to openssl
+through its own `env:` source, which is how a tool runs with nobody at a
+terminal; `at_a_terminal` runs one with somebody there, at a pseudo-terminal,
+which is how a super user runs it.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import http.client
+import io
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+import unittest
+import warnings
+from pathlib import Path
+from unittest import mock
+from urllib.parse import urlsplit
+
+from grange import keys
+from grange.api_local import LocalApp, make_handler
+from grange.clock import SystemClock
+from grange.config import Config
+from grange.httpbase import Server
+from grange.state import Store
+from grange.stats import Stats
+
+import keysupport
+
+TOOLS = Path(__file__).resolve().parent.parent / "tools"
+REPO = TOOLS.parent.parent
+
+
+def openssl_command():
+    """The `openssl` command when it is 3.5 or later, or None."""
+    path = shutil.which("openssl")
+    if path is None:
+        return None
+    said = subprocess.run([path, "version"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    match = re.match(r"OpenSSL (\d+)\.(\d+)", said)
+    return path if match and (int(match.group(1)), int(match.group(2))) >= (3, 5) else None
+
+
+OPENSSL = openssl_command()
+READY = (TOOLS / "grange_key.py").is_file() and OPENSSL is not None and keysupport.available()
+needs_the_host = unittest.skipUnless(READY, "the tools need the openssl command at 3.5 or later, on the host")
+grange_key = None
+if READY:
+    sys.path.insert(0, str(TOOLS))
+    import grange_key
+
+PASSPHRASES = {"GK_SUPERUSER": "the super user's passphrase", "GK_LEAD": "a lead agent's passphrase",
+               "GK_TYPED": "one typed at a terminal", "GK_WRONG": "not anybody's passphrase"}
+BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
+AGENTS = [{"github_account": "alice", "agent_name": "alice-web-pr-98 fix tests", "state": "busy"},
+          {"github_account": "alice", "agent_name": "alice-web-pr-102 review", "state": "waiting"}]
+ENCRYPTED = "-----BEGIN ENCRYPTED PRIVATE KEY-----"
+
+
+def openssl(*args: str) -> subprocess.CompletedProcess:
+    """One run of the `openssl` command, with nobody at a terminal."""
+    return subprocess.run([OPENSSL, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
+def run(main, argv, stdin: str = "") -> tuple:
+    """(exit code, standard output, standard error) of one run of a tool. A
+    run that leaves a file or a connection for Python to close fails here:
+    Python says so with a ResourceWarning, which a tool run as a command never
+    shows, and which is kept out of what the tool printed."""
+    said, errors = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, "stdin", io.StringIO(stdin)), contextlib.redirect_stdout(said), \
+            contextlib.redirect_stderr(errors), warnings.catch_warnings(record=True) as warned:
+        warnings.simplefilter("always")
+        code = main([str(arg) for arg in argv])
+    left_open = [str(warning.message) for warning in warned if issubclass(warning.category, ResourceWarning)]
+    if left_open:
+        raise AssertionError(f"the tool left something open for Python to close: {left_open}")
+    return code, said.getvalue(), errors.getvalue()
+
+
+# What `at_a_terminal` starts: it takes the terminal named as its own, and becomes the command.
+TAKE_THE_TERMINAL = """
+import fcntl, os, sys, termios
+os.setsid()
+terminal = os.open(sys.argv[1], os.O_RDWR)
+fcntl.ioctl(terminal, termios.TIOCSCTTY, 0)
+for fd in (0, 1, 2):
+    os.dup2(terminal, fd)
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+def at_a_terminal(command, typed, cwd) -> tuple:
+    """(exit code, what the terminal showed, how many times a passphrase was
+    asked for) of one command run with a terminal of its own and somebody at
+    it. openssl asks for a passphrase at the terminal itself, and not on
+    standard input, so the command gets a pseudo-terminal as its controlling
+    terminal. Each time openssl asks, in the words `pass phrase`, the next of
+    `typed` is typed, once openssl has turned the echo off, as nobody types
+    before the prompt is there. A prompt nobody has an answer to ends the run.
+    `keyboard` is this end of the pseudo-terminal, where what is typed goes in
+    and what is shown comes out, and `terminal` the command's end."""
+    def read() -> bytes:
+        try:
+            return os.read(keyboard, 4096)
+        except OSError:                                 # the terminal has hung up
+            return b""
+
+    def echoing() -> bool:
+        try:
+            return bool(termios.tcgetattr(terminal)[3] & termios.ECHO)
+        except termios.error:
+            return False
+
+    keyboard, terminal = pty.openpty()
+    typed = [text.encode("utf-8") + b"\n" for text in typed]
+    shown, asked, give_up = b"", 0, time.monotonic() + 60
+    try:
+        run = subprocess.Popen([sys.executable, "-c", TAKE_THE_TERMINAL, os.ttyname(terminal), *map(str, command)],
+                               env=command_env(), cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        while run.poll() is None and time.monotonic() < give_up:
+            if not select.select([keyboard], [], [], 0.05)[0]:
+                continue
+            data = read()
+            if not data:
+                break
+            shown += data
+            while shown.count(b"pass phrase") > asked:
+                asked += 1
+                if not typed:
+                    run.kill()
+                    break
+                while echoing() and run.poll() is None and time.monotonic() < give_up:
+                    time.sleep(0.002)
+                os.write(keyboard, typed.pop(0))
+        try:
+            code = run.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            run.kill()
+            code = run.wait()
+        while select.select([keyboard], [], [], 0)[0]:  # what it said last
+            data = read()
+            if not data:
+                break
+            shown += data
+    finally:
+        os.close(keyboard)
+        os.close(terminal)
+    return code, shown.decode("utf-8", "replace"), asked
+
+
+def command_env() -> dict:
+    """The environment for a tool run as a command: the passphrases, and no
+    path to this test run's modules, since a tool finds what it needs itself."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env.pop("PYTHONPATH", None)
+    return env
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def inside(pem: Path) -> list:
+    """The lines of base64 a key file holds: what must never be printed."""
+    return [line for line in pem.read_text().splitlines() if line and not line.startswith("-----")]
+
+
+def public_line(pem_text: str) -> str:
+    """A public key as an entry and a `.env` write it (R4.11), from a public
+    key file as `openssl` writes one: `ml-dsa-44:` and the key's 1312 bytes in
+    base64. The key is the last 1312 bytes of what the file holds."""
+    der = base64.b64decode("".join(line for line in pem_text.splitlines() if line and not line.startswith("-----")))
+    return "ml-dsa-44:" + base64.b64encode(der[-1312:]).decode("ascii")
+
+
+def key_text(group: str, lead: str, serial: int, public_key: str) -> bytes:
+    """The signed text of a key entry, written out from R4.10."""
+    return f"agent-grange key v1\n{group}\n{lead}\n{serial}\n{public_key}\n".encode("utf-8")
+
+
+def statement_text(signed: dict) -> bytes:
+    """The signed text of a statement, written out from R4.15."""
+    def base64_of(text: str) -> str:
+        return base64.b64encode(text.encode("utf-8")).decode("ascii")
+    rows = ["agent-grange statement v1", signed["group"], signed["lead_agent"], str(signed["key_serial"]),
+            str(signed["statement_serial"]), str(signed["expires_at"])]
+    rows += [" ".join(base64_of(agent[name]) for name in ("github_account", "agent_name", "state"))
+             for agent in signed["agents"]]
+    return "".join(row + "\n" for row in rows).encode("utf-8")
+
+
+def checks(public_key: str, sig: str, text: bytes) -> bool:
+    """Whether `sig` is the signature of `text` under a public key written as
+    an entry writes one, by grange's own check of a signature."""
+    return keys.verify(keys.key_bytes(public_key), keys.sig_bytes(sig), text)
+
+
+class ToolCase(unittest.TestCase):
+    """A directory that is gone afterwards, two super users' key pairs made
+    for the run, and for each test a `.env`, a place for keys, and an
+    in-process grange. Every key file is under that directory, every run of a
+    tool is told that `.env`, that place, and that grange, and no other."""
+
+    server = None
+
+    @classmethod
+    def setUpClass(cls):
+        before = {name: os.environ.get(name) for name in PASSPHRASES}
+        cls.addClassCleanup(cls.give_back, before)
+        os.environ.update(PASSPHRASES)
+        cls.tmp = Path(tempfile.mkdtemp(prefix="grange-tool-test-")).resolve()
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+        cls.superuser, cls.superuser_public = cls.made("superuser")       # the super user of `default`
+        cls.another, cls.another_public = cls.made("another")             # of `staging`, or of nothing here
+
+    @staticmethod
+    def give_back(before: dict) -> None:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    @classmethod
+    def made(cls, name: str) -> tuple:
+        """A super user's key pair, as a super user makes one by hand: (the
+        private key file, the public key as `.env` writes it)."""
+        private, public = cls.tmp / f"{name}-private.pem", cls.tmp / f"{name}-public.pem"
+        done = openssl("genpkey", "-algorithm", "ML-DSA-44", "-aes256", "-pass", "env:GK_SUPERUSER",
+                       "-out", str(private), "-outpubkey", str(public))
+        assert done.returncode == 0, done.stderr
+        return private, public_line(public.read_text())
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(dir=self.tmp))
+        self.out = self.dir / "keys"
+        self.env = self.dir / ".env"
+        self.env.write_text(f"# a grange's settings\nGRANGE_ID=djp3\nGRANGE_GROUPS=\nGRANGE_GROUP=\n"
+                            f"GRANGE_SUPERUSER_PUBLIC_KEY={self.superuser_public}\n")
+        self.addCleanup(self.stop)
+        self.start()
+
+    # ---------------------------------------------------------------- the grange
+    def start(self, groups=None, clock=None) -> Store:
+        """An in-process grange on a localhost port of its own, as this
+        machine's own would answer, in place of the one before it. It
+        remembers nothing, as a grange that has just started does. `puts`
+        lists the path of every PUT that reaches it."""
+        self.stop()
+        cfg = Config(grange_id="djp3", groups=tuple(groups or (("default", self.superuser_public),)))
+        self.store = Store(cfg, clock or SystemClock(), log=lambda m: None)
+        puts = self.puts = []
+
+        class Handler(make_handler(LocalApp(self.store, Stats(self.store.clock), BUILD))):
+            def do_PUT(self):
+                puts.append(urlsplit(self.path).path)
+                super().do_PUT()
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        return self.store
+
+    def stop(self) -> None:
+        """The grange is gone. `url` still names where it was, and nothing
+        answers there."""
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+
+    def two_groups(self) -> None:
+        """This grange carries `default` and `staging`, each with a super user
+        of its own (4.6, step 11), and `.env` says so as R5.39 writes it."""
+        self.start(groups=(("default", self.superuser_public), ("staging", self.another_public)))
+        self.env_of_groups({"default": self.superuser_public, "staging": self.another_public})
+
+    def env_of_groups(self, groups: dict) -> None:
+        self.env.write_text(f"GRANGE_ID=djp3\nGRANGE_GROUPS='{json.dumps(groups)}'\n")
+
+    def ask(self, method: str, path: str, body=None) -> tuple:
+        """(status, the JSON answered or None), from the in-process grange."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        try:
+            conn.request(method, path, body=None if body is None else json.dumps(body).encode("utf-8"))
+            answer = conn.getresponse()
+            data = answer.read()
+        finally:
+            conn.close()
+        return answer.status, (json.loads(data) if data else None)
+
+    def board(self, group: str = "default") -> dict:
+        """lead agent id -> what GET /v1/agents lists for it in a group (R5.5)."""
+        status, picture = self.ask("GET", "/v1/agents")
+        self.assertEqual(status, 200)
+        listed = [g["lead_agents"] for g in picture["groups"] if g["name"] == group]
+        self.assertEqual(len(listed), 1, picture)
+        return {lead["lead_agent"]: lead for lead in listed[0]}
+
+    def listed(self, lead: str, group: str = "default"):
+        """What `lead_agents` of GET /v1/mesh says of a lead agent (R5.20), or None."""
+        status, mesh = self.ask("GET", f"/v1/mesh?group={group}")
+        self.assertEqual(status, 200)
+        found = [item for item in mesh["lead_agents"] if item["lead_agent"] == lead]
+        return found[0] if found else None
+
+    def remembered(self, group: str = "default") -> list:
+        """(lead agent, key serial) of every entry the grange remembers in a group."""
+        return [(item["lead_agent"], item["key_serial"]) for item in self.store.mesh_view(group)["lead_agents"]]
+
+    # -------------------------------------------------------------- the key tool
+    def key_tool(self, command: str, lead: str, *more: str, superuser=None, passphrase: str = "env:GK_SUPERUSER",
+                 out=None, url=None) -> tuple:
+        """(exit code, everything it printed) of one run of the key tool."""
+        argv = [command, f"--id={lead}", "--superuser-private-key", superuser or self.superuser,
+                "--superuser-passphrase-from", passphrase, "--env-file", self.env, "--grange-url", url or self.url,
+                "--out", out or self.out, *more]
+        if "--wait" not in more:
+            argv += ["--wait", "0"]                    # nothing here is worth waiting for
+        if command == "new-key":
+            argv += ["--new-passphrase-from", "env:GK_LEAD"]
+        elif "--passphrase-from" not in more:
+            argv += ["--passphrase-from", "env:GK_LEAD"]
+        code, said, errors = run(grange_key.main, argv)
+        return code, said + errors
+
+    def lead_dir(self, lead: str, group: str = "default") -> Path:
+        """R8.16: a directory of the id's own, under its group's, under OUT."""
+        return self.out / group / lead
+
+    def private(self, lead: str, group: str = "default") -> Path:
+        return self.lead_dir(lead, group) / f"{lead}-private.pem"
+
+    def entry(self, lead: str, serial: int, group: str = "default") -> dict:
+        return json.loads((self.lead_dir(lead, group) / f"{lead}-entry-{serial}.json").read_text())
+
+    def files(self, lead: str, group: str = "default") -> list:
+        """Every name in a lead agent's directory, hidden ones too."""
+        return sorted(p.name for p in self.lead_dir(lead, group).iterdir())
+
+    def tree(self) -> list:
+        """Every file under OUT, by its path from there."""
+        return sorted(p.relative_to(self.out).as_posix() for p in self.out.rglob("*") if not p.is_dir())
+
+    def public_half(self, private: Path, passphrase: str = "env:GK_LEAD") -> str:
+        """The public key in a private key file, as an entry writes it."""
+        done = openssl("pkey", "-in", str(private), "-passin", passphrase, "-pubout")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return public_line(done.stdout)
+
+    def watch_openssl(self) -> None:
+        """From here on in this test, the `openssl` a tool finds is one that
+        notes what it is asked to do and then does it."""
+        where = self.dir / "openssl-watched"
+        where.mkdir()
+        self.noted = where / "noted"
+        self.noted.write_text("")
+        (where / "openssl").write_text(f'#!/bin/sh\ncase "$1" in pkeyutl) echo "$2" ;; *) echo "$1" ;; esac '
+                                       f'>> "{self.noted}"\nexec "{OPENSSL}" "$@"\n')
+        os.chmod(where / "openssl", 0o755)
+        found_first = mock.patch.dict(os.environ, {"PATH": f"{where}{os.pathsep}{os.environ.get('PATH', '')}"})
+        found_first.start()
+        self.addCleanup(found_first.stop)
+
+    def openssl_did(self) -> list:
+        """What openssl was asked to do since the last look: `genpkey` makes a
+        key pair, `-sign` signs, `-verify` checks a signature, `pkey` reads a
+        key file, and `version` says which openssl it is."""
+        did = self.noted.read_text().split()
+        self.noted.write_text("")
+        return did
+
+    def an_openssl_too_old(self) -> str:
+        """A PATH on which `openssl` is one that says it is 3.0, as CI's hosts have."""
+        where = self.dir / "an-older-openssl"
+        where.mkdir()
+        says = "OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)"
+        (where / "openssl").write_text(f'#!/bin/sh\necho "{says}"\n')
+        os.chmod(where / "openssl", 0o755)
+        return str(where)
+
+    def assertStopped(self, code: int, printed: str) -> None:
+        """It stopped, and said why in its own words."""
+        self.assertEqual(code, 1, printed)
+        self.assertTrue(printed.strip())
+        self.assertNotIn("Traceback", printed)
+
+    # ------------------------------------------------- a lead agent with openssl
+    def signed(self, private: Path, lead: str, statement_serial: int, agents=(), group: str = "default",
+               key_serial: int = 1, stands_for: int = 300, passphrase: str = "env:GK_LEAD") -> dict:
+        """A statement as a lead agent that builds its own would make it
+        (R8.17): the text of R4.15, signed by `openssl` with the private key
+        file, and nothing of the tools."""
+        signed = {"format_version": 1, "group": group, "lead_agent": lead, "key_serial": key_serial,
+                  "statement_serial": statement_serial, "expires_at": now_ms() + stands_for * 1000,
+                  "agents": list(agents)}
+        text, sig = self.dir / "statement-text", self.dir / "statement-signature"
+        text.write_bytes(statement_text(signed))
+        done = openssl("pkeyutl", "-sign", "-inkey", str(private), "-passin", passphrase, "-in", str(text),
+                       "-out", str(sig))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return {"signed": signed, "sig": base64.b64encode(sig.read_bytes()).decode("ascii")}
+
+    def put_statement(self, statement: dict) -> int:
+        """The status the grange answers to a statement put to it."""
+        return self.ask("PUT", "/v1/statement", statement)[0]

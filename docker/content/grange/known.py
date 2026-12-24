@@ -1,11 +1,12 @@
 """A signature whose answer is known, for the check a grange makes of its OpenSSL
-at start (R8.2). It is the example key entry of the requirements, section 4.4,
-the same as docker/tests/key_example.json. The keys were made for the example
-and their private halves were not kept.
+at start (R8.2). It is a key entry made for release 1.1.0's example. The signed
+text of a key entry has not changed since (R4.10), so it serves as it is: the
+id it names was a grange's then and would be a lead agent's now. The keys were
+made for the example and their private halves were not kept.
 """
 
 GROUP = "default"
-GRANGE = "djp3"
+ID = "djp3"
 KEY_SERIAL = 1
 
 # The super user's public key the entry verifies against.

@@ -1,378 +1,589 @@
-"""What /v1/mesh needs kept (R10.6): how a record came to be held (R5.23), why
-one was forgotten (R5.24), the exchange ledger (R5.22), the refusal list
-(R5.25), and the counts of R5.20."""
-import json
-import threading
-import time
+"""Small meshes, end to end, in the simulation harness: every grange is the
+real Store, gossip core, gossip handler, and ticker, and every key entry and
+statement is really signed.
+
+  R6.14  a statement put to one grange is on every board within 5 seconds
+  R5.3, R5.40  a refresh reaches every grange by repair, and no cursor moves
+  R3.12  a lead agent has no grange of its own
+  R4.14  a key entry with a higher serial takes the old statement off every board
+  R5.1, R5.41  a forged statement is refused and reaches no board
+  R4.20  a lead agent that stops signing leaves every board when its statement expires
+  R6.4   a killed grange leaves every list, and no board changes for that
+  R5.31  a restarted grange has every key entry and statement back by repair
+  R6.5, R6.7, R6.22  leaving, a restart, and a resume
+  R5.39  a second group stays with the granges that carry it
+
+Times are simulated seconds. The scenarios are those of R10.2, which the
+plain-network test runs over real sockets, and of 4.6 and 6.4.
+"""
+from __future__ import annotations
+
 import unittest
+from typing import Optional
 
-import freshness
-from grange.api_gossip import GossipApp
-from grange.clock import FakeClock
-from grange.config import ERROR_TEXT_MAX, MAX_REFUSALS, Config
-from grange.freshness_watch import FreshnessState
-from grange.gossip import Core, Result
-from grange.model import Record, encode_json
-from grange.state import Store
-from grange.stats import Stats
+from grange.config import PROTO
+from grange.model import GossipMessage, encode_json
+from grange.state import Refusal
 
-from helpers import agent, make_store
-from sim.harness import Sim
+from keysupport import Lead, Signer, agent, needs_openssl
+from sim.harness import GROUP, WALL0, Sim
 
-ALICE = "100.64.0.6:7789"
-FRANK = "100.64.0.9:7789"
+STAGING = "staging"
+TWO_AGENTS = (agent("acme-web-pr-98 fix tests", account="alice"),
+              agent("acme-web-pr-102 review", "waiting", account="alice"))
 
 
-def body(gid="alice", inc=100, counter=1, rev=1, agents=(), leaving=False):
-    return Record(grange=gid, incarnation=inc, counter=counter, rev=rev, farm_age_s=None,
-                  farm_stale=False, leaving=leaving, agents=tuple(agents))
+def within(sim, seconds: float, done, step: float = 0.05) -> Optional[float]:
+    """Simulated seconds until `done()` holds, or None when it does not
+    within `seconds`."""
+    start = sim.now
+    while True:
+        if done():
+            return sim.now - start
+        if sim.now >= start + seconds - 1e-9:
+            return None
+        sim.run_for(step)
 
 
-class Discovery:
-    """Discovery whose answer the test sets."""
-
-    def __init__(self, peers=None):
-        self.answer = dict(peers or {})
-        self.hostnames = {}
-
-    def peers(self) -> dict:
-        return dict(self.answer)
-
-
-class Transport:
-    """Keeps what the core sends; the test reports the results itself."""
-
-    def __init__(self):
-        self.sent = []
-
-    def send(self, addr, msg, expect_reply, done) -> None:
-        self.sent.append((addr, msg, expect_reply, done))
+def lead_on(node, lead: str, group: str = GROUP) -> Optional[dict]:
+    """What one grange's board shows of a lead agent, or None."""
+    for g in node.store.picture()["groups"]:
+        if g["name"] == group:
+            for entry in g["lead_agents"]:
+                if entry["lead_agent"] == lead:
+                    return entry
+    return None
 
 
-def make_core(peers, gid="djp3", own="100.64.0.5:7789"):
-    clock = FakeClock()
-    store = make_store(gid, clock)
-    discovery = Discovery(peers)
-    core = Core(store, store.cfg, clock, Transport(), discovery, own, stats=Stats(clock))
-    core.refresh_discovery()
-    return core, clock, discovery
+def sim_time(expires_at: int) -> float:
+    """The simulated time at which a grange with a right clock reaches `expires_at`."""
+    return expires_at / 1000.0 - WALL0
 
 
-def peer(core, addr):
-    return {p["address"]: p for p in core.mesh_view()["peers"]}[addr]
+@needs_openssl
+class OneLeadAgentTest(unittest.TestCase):
+    """Eight granges with no lead agent beside them, and one lead agent,
+    `alice-web`, that the test signs for (4.6)."""
 
+    N, CFG = 8, {}
 
-class HowARecordCameToBeHeldTest(unittest.TestCase):
     def setUp(self):
-        self.clock = FakeClock()
-        self.s = make_store("djp3", self.clock)
+        self.sim = Sim(self.N, agents=None, **self.CFG)
+        self.sim.run_for(35)                                 # past everyone's first discovery refresh
+        self.nodes = list(self.sim.nodes.values())
+        for n in self.nodes:
+            self.assertEqual(len(n.listed()), self.N - 1, n.gid)
+        self.lead = Lead(self.sim.superuser, "alice-web")
 
-    def record(self, gid="alice"):
-        return self.s.mesh_view()["records"][gid]
+    def cursors(self) -> list:
+        return [n.store.cursor for n in self.nodes]
 
-    def test_first_body_is_first_and_held_for_counts_from_it(self):
-        self.s.apply_body(body(counter=5, agents=[agent("a"), agent("b")]))
-        self.clock.advance(12.5)
-        self.assertEqual(self.record()["admitted"], "first")
-        self.assertEqual(self.record()["held_for_s"], 12.5)
-        self.s.apply_body(body(counter=6, rev=2))             # new content, same life
-        self.assertEqual((self.record()["admitted"], self.record()["held_for_s"]), ("first", 12.5))
+    def put_key(self, to=0, entry=None) -> None:
+        self.nodes[to].store.put_key(entry or self.lead.entry)
 
-    def test_greater_incarnation_replacing_a_held_record_is_restart(self):
-        self.s.apply_body(body(inc=100, counter=9))
-        self.clock.advance(30)
-        self.s.apply_body(body(inc=200, counter=1))
-        self.clock.advance(4)
-        self.assertEqual((self.record()["admitted"], self.record()["held_for_s"]), ("restart", 4.0))
-        self.assertEqual(self.record()["incarnation"], 200)
+    def everyone_remembers(self, entry) -> bool:
+        return all(n.store.key_entry(GROUP, entry.lead_agent) == entry for n in self.nodes)
 
-    def test_same_incarnation_back_after_expiry_is_readmit(self):
-        self.s.apply_body(body(inc=100, counter=5))
-        self.clock.advance(self.s.cfg.expire_s + 1)
-        self.assertEqual(self.s.expire(), ["alice"])
-        self.s.apply_body(body(inc=100, counter=6))
-        self.assertEqual(self.record()["admitted"], "readmit")
+    def sign(self, to=0, agents=TWO_AGENTS, seconds=300, serial=None):
+        """The lead agent signs, and puts the statement to one grange."""
+        stmt = self.lead.statement(self.nodes[to].store.now_ms() + seconds * 1000, agents, serial)
+        self.nodes[to].store.put_statement(stmt)
+        return stmt
 
-    def test_greater_incarnation_after_expiry_is_restart(self):
-        self.s.apply_body(body(inc=100, counter=5))
-        self.clock.advance(self.s.cfg.expire_s + 1)
-        self.s.expire()
-        self.s.apply_body(body(inc=300, counter=1))
-        self.assertEqual(self.record()["admitted"], "restart")
+    def everyone_holds(self, stmt) -> bool:
+        return all(n.store.statement(GROUP, stmt.lead_agent) == stmt for n in self.nodes)
 
-    def test_after_the_forget_map_lapses_the_id_is_first_again(self):
-        self.s.apply_body(body(inc=100, counter=5))
-        self.clock.advance(self.s.cfg.expire_s + 1)
-        self.s.expire()
-        self.clock.advance(self.s.cfg.forget_s + 1)
-        self.s.expire()
-        self.s.apply_body(body(inc=100, counter=5))
-        self.assertEqual(self.record()["admitted"], "first")
+    def start_with_statement_12(self):
+        self.put_key()
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(self.lead.entry)))
+        stmt = self.sign(to=1, serial=12)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(stmt)))
+        return stmt
 
-    def test_a_record_carries_counts_and_versions_never_agents(self):
-        self.s.set_agents([agent("acme-web-pr-98 fix tests")])
-        self.s.apply_body(body(counter=7, rev=3, agents=[agent("acme-web-pr-7 docs", owner="alice")]))
-        view = self.s.mesh_view()
-        rec = view["records"]["alice"]
-        self.assertEqual((rec["incarnation"], rec["rev"], rec["counter"], rec["agents"]), (100, 3, 7, 1))
-        self.assertEqual(view["farm"]["agents"], 1)
-        text = json.dumps(view)
-        for word in ("acme-web", "fix tests", "docs"):
-            self.assertNotIn(word, text)
+    # ------------------------------------------------------------------ key entry
+    def test_a_key_entry_put_to_one_grange_is_remembered_by_every_grange_within_5_seconds(self):
+        """4.6 step 1, R6.23: and no board changes, since a lead agent with a
+        key and no statement is on no board."""
+        cursors = self.cursors()
+        self.put_key(to=2)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(self.lead.entry)))
+        self.assertEqual(self.cursors(), cursors)
+        for n in self.nodes:
+            self.assertEqual(n.board(), set())
+            self.assertEqual(n.store.mesh_view(GROUP)["lead_agents"],
+                             [{"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 0,
+                               "expires_at": None, "agents": None}])
+
+    # ------------------------------------------------------------------ statement
+    def test_a_statement_put_to_one_grange_is_on_every_board_within_5_seconds(self):
+        """R6.14, 4.6 step 2."""
+        self.put_key()
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(self.lead.entry)))
+        cursors = self.cursors()
+        stmt = self.sign(to=3, serial=12)
+        took = within(self.sim, 5, lambda: self.everyone_holds(stmt))
+        self.assertIsNotNone(took)
+        for n, before in zip(self.nodes, cursors):
+            shown = lead_on(n, "alice-web")
+            self.assertEqual((shown["key_serial"], shown["statement_serial"], shown["expires_at"]),
+                             (1, 12, stmt.expires_at))
+            self.assertEqual(shown["agents"], [a.to_json() for a in TWO_AGENTS])
+            self.assertEqual(shown["key"], self.lead.entry.to_json())        # the entry it was checked against
+            self.assertGreater(n.store.cursor, before)                       # R5.6: a change moves the cursor
+
+    def test_a_changed_statement_is_on_every_board_within_5_seconds_again(self):
+        """4.6 step 4: one agent finishes, and it is gone from every board."""
+        self.start_with_statement_12()
+        cursors = self.cursors()
+        changed = self.sign(to=1, agents=TWO_AGENTS[:1])
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(changed)))
+        for n, before in zip(self.nodes, cursors):
+            self.assertEqual(lead_on(n, "alice-web")["agents"], [TWO_AGENTS[0].to_json()])
+            self.assertGreater(n.store.cursor, before)
+
+    def test_a_lead_agent_that_is_stopping_signs_an_empty_list_and_shows_with_no_agents(self):
+        """R4.20: until that statement expires."""
+        self.start_with_statement_12()
+        last = self.sign(to=4, agents=(), seconds=30)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(last)))
+        for n in self.nodes:
+            self.assertEqual(lead_on(n, "alice-web")["agents"], [])
+        self.sim.run_until(sim_time(last.expires_at) + 2)
+        self.assertTrue(all(lead_on(n, "alice-web") is None for n in self.nodes))
+
+    def test_a_refresh_reaches_every_grange_by_repair_and_moves_no_cursor(self):
+        """R5.3, R5.40, 4.6 step 3: the same agents signed again, to stand for
+        longer. Nothing is pushed for it."""
+        first = self.start_with_statement_12()
+        self.sim.run_for(3)
+        cursors = self.cursors()
+        sent = self.nodes[1].core.sent
+        again = self.sign(to=1, seconds=400)
+        self.assertEqual(again.statement_serial, 13)
+        self.assertEqual(self.nodes[1].core.sent, sent)                      # nothing goes out for it at once
+        self.assertFalse(self.everyone_holds(again))
+        took = within(self.sim, 30, lambda: self.everyone_holds(again), step=0.5)
+        self.assertIsNotNone(took, "a refresh did not reach every grange within ten repair ticks")
+        self.assertEqual(self.cursors(), cursors)
+        for n in self.nodes:
+            shown = lead_on(n, "alice-web")
+            self.assertEqual((shown["statement_serial"], shown["expires_at"]), (13, again.expires_at))
+            self.assertGreater(shown["expires_at"], first.expires_at)
+
+    def test_the_same_lead_agent_puts_its_next_statement_to_another_grange(self):
+        """R3.12, 4.6 step 5: a lead agent has no grange of its own."""
+        self.start_with_statement_12()
+        fourteen = self.sign(to=1, agents=TWO_AGENTS[:1], serial=14)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(fourteen)))
+        fifteen = self.sign(to=6, agents=TWO_AGENTS, serial=15)              # now from her desk
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(fifteen)))
+        self.assertEqual(lead_on(self.nodes[1], "alice-web")["statement_serial"], 15)
+        with self.assertRaises(Refusal) as refused:                          # 14 again, to the first grange
+            self.nodes[1].store.put_statement(fourteen)
+        self.assertEqual(refused.exception.status, 409)
+        self.assertTrue(self.everyone_holds(fifteen))
+
+    # -------------------------------------------------------------------- new key
+    def test_a_new_key_entry_with_a_higher_serial_takes_the_old_statement_off_every_board(self):
+        """R4.14, 4.6 step 8."""
+        self.start_with_statement_12()
+        first_entry = self.lead.entry
+        late = self.lead.statement(self.nodes[0].store.now_ms() + 300_000, TWO_AGENTS, serial=99)   # the first key
+        cursors = self.cursors()
+        second_entry = self.lead.new_key()
+        self.put_key(to=5, entry=second_entry)
+        took = within(self.sim, 5, lambda: self.everyone_remembers(second_entry)
+                      and all("alice-web" not in n.board() for n in self.nodes))
+        self.assertIsNotNone(took)
+        for n, before in zip(self.nodes, cursors):
+            self.assertIsNone(n.store.statement(GROUP, "alice-web"))
+            self.assertGreater(n.store.cursor, before)                       # R5.6: the drop moves the cursor
+        # From then on a statement the first key signed is passed over, whatever its statement serial.
+        with self.assertRaises(Refusal) as refused:
+            self.nodes[3].store.put_statement(late)
+        self.assertEqual(refused.exception.status, 409)
+        push = GossipMessage(proto=PROTO, group=GROUP, sender="judy", granges={}, statements=(late,),
+                             superuser_hash=self.nodes[3].cfg.superuser_hash(GROUP))
+        self.assertEqual(self.nodes[3].app.handle("100.64.0.40", encode_json(push.to_json())), (204, None))
+        with self.assertRaises(Refusal) as refused:                          # and the first entry, put again
+            self.nodes[5].store.put_key(first_entry)
+        self.assertEqual(refused.exception.status, 409)
+        self.sim.run_for(5)
+        self.assertTrue(all(n.board() == set() for n in self.nodes))
+        # The lead agent signs with the new key: newer than anything the first key signed.
+        fresh = self.sign(to=6)
+        self.assertEqual((fresh.key_serial, fresh.statement_serial), (2, 1))
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(fresh)))
+
+    # -------------------------------------------------------------------- forgery
+    def test_a_forged_statement_is_refused_and_reaches_no_board(self):
+        """R5.1, R5.41, 4.6 steps 6 and 7: signed with a key that is not the lead agent's."""
+        true = self.start_with_statement_12()
+        cursors = self.cursors()
+        crook = Signer()
+        forged = crook.statement("alice-web", 16, self.nodes[0].store.now_ms() + 300_000, [agent("its own")])
+        with self.assertRaises(Refusal) as refused:                          # put on the same machine
+            self.nodes[2].store.put_statement(forged)
+        self.assertEqual(refused.exception.status, 403)
+        push = GossipMessage(proto=PROTO, group=GROUP, sender="judy", granges={}, statements=(forged,),
+                             superuser_hash=self.nodes[2].cfg.superuser_hash(GROUP))
+        status, body = self.nodes[2].app.handle("100.64.0.40", encode_json(push.to_json()))    # a tagged device
+        self.assertEqual(status, 403)
+        counted = [(r["source"], r["kind"], r["status"], r["count"]) for r in self.nodes[2].app.refusals()]
+        self.assertEqual(counted, [("100.64.0.40", "statement", 403, 1)])
+        self.sim.run_for(10)
+        self.assertTrue(self.everyone_holds(true))
+        self.assertEqual(self.cursors(), cursors)
+
+    def test_a_statement_signed_with_another_lead_agents_key_is_refused(self):
+        """4.6 step 7: under the id of `alice-web`, with the key of `bob-docs`."""
+        true = self.start_with_statement_12()
+        bob = Lead(self.sim.superuser, "bob-docs")
+        self.put_key(to=0, entry=bob.entry)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(bob.entry)))
+        forged = bob.signer.statement("alice-web", 16, self.nodes[0].store.now_ms() + 300_000, [agent("x")])
+        for n in (self.nodes[0], self.nodes[4]):
+            with self.assertRaises(Refusal) as refused:
+                n.store.put_statement(forged)
+            self.assertEqual(refused.exception.status, 403)
+        self.sim.run_for(5)
+        self.assertTrue(self.everyone_holds(true))
+        self.assertTrue(all(n.board() == {"alice-web"} for n in self.nodes))
+
+    def test_an_old_true_statement_sent_again_is_passed_over(self):
+        """4.6 step 6: it has only come late."""
+        twelve = self.start_with_statement_12()
+        thirteen = self.sign(to=1, agents=TWO_AGENTS[:1])
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(thirteen)))
+        cursors = self.cursors()
+        push = GossipMessage(proto=PROTO, group=GROUP, sender="judy", granges={}, statements=(twelve,),
+                             superuser_hash=self.nodes[2].cfg.superuser_hash(GROUP))
+        self.assertEqual(self.nodes[2].app.handle("100.64.0.40", encode_json(push.to_json())), (204, None))
+        self.assertEqual(self.nodes[2].app.refusals(), [])                   # no refusal and no count
+        self.sim.run_for(5)
+        self.assertTrue(self.everyone_holds(thirteen))
+        self.assertEqual(self.cursors(), cursors)
+
+    # -------------------------------------------------------------------- restart
+    def test_a_restarted_grange_has_every_key_entry_and_statement_back_with_nobody_putting_them(self):
+        """R5.31: its first repair lists no lead agent, so the answer brings
+        all the other grange has, as a rule within a second."""
+        statements = [self.start_with_statement_12()]
+        for k, name in enumerate(("bob-docs", "carol-api")):
+            lead = Lead(self.sim.superuser, name)
+            self.nodes[k + 2].store.put_key(lead.entry)
+            stmt = lead.statement(self.nodes[k + 2].store.now_ms() + 300_000, [agent(f"{name} task", account=name)])
+            self.nodes[k + 2].store.put_statement(stmt)
+            statements.append(stmt)
+        self.sim.run_for(5)
+        node = self.nodes[1]                                                 # the grange alice-web put to
+        first = node.store
+        self.sim.restart(node)
+        self.assertIsNot(node.store, first)
+        self.assertEqual((node.board(), node.store.mesh_view(GROUP)["lead_agents"]), (set(), []))   # nothing kept
+        took = within(self.sim, 1, lambda: all(node.store.statement(GROUP, s.lead_agent) == s for s in statements))
+        self.assertIsNotNone(took)
+        self.assertEqual(node.board(), {"alice-web", "bob-docs", "carol-api"})
+        self.assertEqual([lead["key_serial"] for lead in node.store.mesh_view(GROUP)["lead_agents"]], [1, 1, 1])
+        self.assertEqual(node.store.statements_put, 0)                       # nobody put one
+        self.assertEqual(len(node.listed()), self.N - 1)
 
 
-class ForgottenTest(unittest.TestCase):
+@needs_openssl
+class TwoHopsTest(OneLeadAgentTest):
+    """The same with twelve granges and FANOUT 2, so that what is pushed has
+    to be pushed on (R6.12, R6.23; the last scenario of R10.2)."""
+
+    N, CFG = 12, {"fanout": 2}
+
+    def test_it_takes_more_than_one_hop(self):
+        self.put_key()
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(self.lead.entry)))
+        stmt = self.sign(to=0)
+        took = within(self.sim, 5, lambda: self.everyone_holds(stmt), step=0.01)
+        self.assertIsNotNone(took)
+        self.assertGreater(took, 2 * self.sim.latency - 1e-9)                # further than its two neighbours
+        self.assertEqual(len(self.nodes[0].core.neighbours(GROUP)), 2)
+
+
+@needs_openssl
+class LivenessTest(unittest.TestCase):
+    """Six granges, each with a lead agent of two agents beside it that signs
+    again every 20 seconds, for 120 seconds each time."""
+
     def setUp(self):
-        self.clock = FakeClock()
-        self.s = make_store("djp3", self.clock)
+        self.sim = Sim(6, agents=2, sign_every=20, stands_for=120)
+        self.sim.run_for(35)
+        self.nodes = list(self.sim.nodes.values())
+        for n in self.nodes:
+            self.assertEqual((len(n.listed()), len(n.board())), (5, 6), n.gid)
 
-    def test_expired_with_what_is_left_of_the_forget_time(self):
-        self.s.apply_body(body(gid="frank", inc=100, counter=423))
-        self.clock.advance(self.s.cfg.expire_s + 0.5)
-        self.s.expire()
-        self.clock.advance(30.2)
-        (entry,) = self.s.mesh_view()["forgotten"]
-        self.assertEqual(entry, {"id": "frank", "why": "expired", "removed_age_s": 30.2,
-                                 "forget_left_s": 569.8, "incarnation": 100, "counter": 423})
+    def others(self, node) -> list:
+        return [n for n in self.sim.up_nodes() if n is not node]
 
-    def test_a_leaving_body_is_left_whether_or_not_a_record_was_held(self):
-        self.s.apply_body(body(gid="alice", inc=100, counter=5))
-        self.s.apply_body(body(gid="alice", inc=100, counter=6, rev=2, leaving=True))
-        self.s.apply_body(body(gid="bob", inc=200, counter=3, leaving=True))
-        why = {e["id"]: e["why"] for e in self.s.mesh_view()["forgotten"]}
-        self.assertEqual(why, {"alice": "left", "bob": "left"})
-        self.assertEqual(self.s.mesh_view()["records"], {})
+    def test_a_killed_grange_leaves_every_list_within_expire_seconds_plus_15(self):
+        """R6.4, R10.2."""
+        node = self.nodes[2]
+        self.sim.kill(node)
+        took = within(self.sim, 60 + 15, lambda: all(node.gid not in n.listed() for n in self.others(node)), step=1)
+        self.assertIsNotNone(took)
+        self.assertGreater(took, 45)                         # and not before its entry could have expired
+        for n in self.others(node):
+            (gone,) = [f for f in n.store.mesh_view(GROUP)["forgotten"] if f["id"] == node.gid]
+            self.assertEqual(gone["why"], "expired")
 
-    def test_remembered_still_gives_the_version(self):
-        self.s.apply_body(body(inc=100, counter=5))
-        self.clock.advance(self.s.cfg.expire_s + 1)
-        self.s.expire()
-        self.assertEqual(self.s.remembered("alice"), (100, 5))
+    def test_its_lead_agents_statement_stays_on_every_board_until_it_expires(self):
+        """R6.4: no board changes for a grange that goes; R4.20: the statement
+        goes at its own time, on every grange."""
+        node = self.nodes[2]
+        lead = node.lead.id
+        self.sim.kill(node)                                  # and its lead agent with it
+        expires = sim_time(self.nodes[0].store.statement(GROUP, lead).expires_at)
+        self.sim.run_for(76)
+        self.assertTrue(all(node.gid not in n.listed() for n in self.others(node)))
+        self.assertLess(self.sim.now, expires - 5)
+        cursors = [n.store.cursor for n in self.others(node)]
+        while self.sim.now < expires - 1:
+            self.sim.run_for(1)
+            self.assertTrue(all(lead in n.board() for n in self.others(node)), self.sim.now)
+        self.assertEqual([n.store.cursor for n in self.others(node)], cursors)    # a refresh moves no cursor either
+        self.sim.run_until(expires + 5)
+        self.assertTrue(all(lead not in n.board() for n in self.others(node)))
+        self.assertTrue(all(len(n.board()) == 5 for n in self.others(node)))
 
+    def test_a_lead_agent_that_stops_signing_leaves_every_board_when_its_statement_expires(self):
+        """R4.20, R10.2: within 5 seconds of that time, and not before it."""
+        node = self.nodes[4]
+        lead = node.lead.id
+        self.sim.run_for(30)
+        node.lead_alive = False                              # its grange runs on
+        self.sim.run_for(25)                                 # its last refresh has crossed the mesh
+        held = {n.store.statement(GROUP, lead).expires_at for n in self.nodes}
+        self.assertEqual(len(held), 1)
+        expires = sim_time(held.pop())
+        cursors = [n.store.cursor for n in self.nodes]
+        while self.sim.now < expires - 1:
+            self.sim.run_for(1)
+            self.assertTrue(all(lead in n.board() for n in self.nodes), self.sim.now)
+        self.sim.run_until(expires + 5)
+        self.assertTrue(all(lead not in n.board() for n in self.nodes))
+        self.assertTrue(all(n.store.cursor > c for n, c in zip(self.nodes, cursors)))     # R5.6
+        self.assertTrue(all(len(n.listed()) == 5 for n in self.nodes))       # its grange is still listed
 
-class OwnCountsTest(unittest.TestCase):
-    def test_every_push_is_counted_changed_or_not(self):
-        s = make_store("djp3")
-        for _ in range(3):
-            s.set_agents([agent("a")])
-        self.assertEqual(s.mesh_view()["farm"]["pushes"], 3)
-        self.assertEqual(s.mesh_view()["rev"], 2)
+    def test_a_leaving_entry_removes_a_grange_from_every_list_within_3_seconds(self):
+        """R6.5, R6.16, R10.2."""
+        node = self.nodes[3]
+        others = [n for n in self.nodes if n is not node]
+        self.sim.leave(node)
+        took = within(self.sim, 3, lambda: all(node.gid not in n.listed() for n in others))
+        self.assertIsNotNone(took)
+        self.assertLess(took, 1.0)
+        for n in others:
+            (gone,) = [f for f in n.store.mesh_view(GROUP)["forgotten"] if f["id"] == node.gid]
+            self.assertEqual(gone["why"], "left")
+            self.assertIn(node.lead.id, n.board())           # its lead agent's statement stands
 
-    def test_long_polls_counts_requests_held_now(self):
-        s = Store(Config(grange_id="djp3"), FakeClock(), log=lambda m: None)
-        threads = [threading.Thread(target=s.wait_for, args=(s.cursor, 5.0)) for _ in range(2)]
-        for t in threads:
-            t.start()
-        deadline = time.monotonic() + 2
-        while s.mesh_view()["long_polls"] < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertEqual(s.mesh_view()["long_polls"], 2)
-        s.set_agents([agent("a")])                            # moves the cursor: both return
-        for t in threads:
-            t.join(2)
-        self.assertEqual(s.mesh_view()["long_polls"], 0)
+    def test_a_grange_killed_and_serving_again_within_20_seconds_is_never_absent(self):
+        """R6.7, R10.2: its new incarnation is in every list within 5 seconds
+        of serving, and its own board is whole again with nobody putting the
+        other statements (R5.31)."""
+        node = self.nodes[1]
+        first = node.store.incarnation
+        self.sim.kill(node)
+        for _ in range(30):
+            self.sim.run_for(0.5)
+            self.assertTrue(all(node.gid in n.listed() for n in self.others(node)))
+        self.sim.restart(node)
+        self.assertGreater(node.store.incarnation, first)
+        took = within(self.sim, 5, lambda: all(n.store.incarnation_of(GROUP, node.gid) == node.store.incarnation
+                                               for n in self.others(node))
+                      and len(node.board()) == 6 and len(node.listed()) == 5)
+        self.assertIsNotNone(took)                           # the other five by repair: nobody put them to it
+        for _ in range(140):                                 # and it is not dropped when the old entry would have gone
+            self.sim.run_for(0.5)
+            self.assertTrue(all(node.gid in n.listed() for n in self.others(node)))
+        for n in self.others(node):
+            entry = n.store.mesh_view(GROUP)["entries"][node.gid]
+            self.assertEqual((entry["incarnation"], entry["admitted"]), (node.store.incarnation, "restart"))
 
+    def test_a_grange_paused_past_expire_seconds_disappears_and_is_readmitted_within_5_seconds(self):
+        """R6.4, R6.22, R10.2."""
+        node = self.nodes[5]
+        self.sim.pause(node)
+        self.sim.run_for(80)
+        self.assertTrue(all(node.gid not in n.listed() for n in self.others(node)))
+        self.sim.unpause(node)
+        took = within(self.sim, 5, lambda: all(node.gid in n.listed() for n in self.others(node))
+                      and len(node.listed()) == 5)
+        self.assertIsNotNone(took)
+        self.sim.run_for(1.5)
+        self.assertEqual(node.ticker.resumes, 1)             # the gap was noticed at its ticker's next run
+        for n in self.others(node):
+            self.assertEqual(n.store.mesh_view(GROUP)["entries"][node.gid]["admitted"], "readmit")
 
-class LedgerTest(unittest.TestCase):
-    def test_nothing_yet(self):
-        core, _, _ = make_core({ALICE: True})
-        p = peer(core, ALICE)
-        self.assertEqual((p["id"], p["hint"], p["failed"], p["role"]), (None, True, False, "successor"))
-        self.assertEqual((p["last_ok_age_s"], p["last_status"], p["last_fail_age_s"], p["last_fail_status"]),
-                         (None, None, None, None))
-        self.assertEqual((p["fails"], p["last_error"], p["lag"]), (0, "", None))
-        self.assertEqual((p["sent"], p["recv"]), ({"push": 0, "repair": 0, "probe": 0}, {"push": 0, "repair": 0}))
+    def test_a_grange_that_starts_fresh_has_the_full_picture_within_seconds(self):
+        new = self.sim.add("carol")
+        took = within(self.sim, 5, lambda: len(new.listed()) == 6 and len(new.board()) == 7
+                      and all("carol" in n.listed() and new.lead.id in n.board() for n in self.nodes))
+        self.assertIsNotNone(took)
 
-    def test_a_request_with_no_answer(self):
-        core, clock, _ = make_core({ALICE: True, FRANK: False})
-        core.repair(FRANK, kind="probe")
-        clock.advance(1.0)
-        core.transport.sent[-1][3](Result(False, None, None, "timeout", 0, 0))
-        clock.advance(11.0)
-        p = peer(core, FRANK)
-        self.assertEqual((p["fails"], p["last_fail_age_s"], p["last_fail_status"], p["last_error"]),
-                         (1, 11.0, None, "timeout"))
-        self.assertEqual((p["last_status"], p["last_ok_age_s"]), (None, None))
-        self.assertEqual(p["sent"], {"push": 0, "repair": 0, "probe": 1})
-        self.assertEqual((p["failed"], p["role"]), (True, "outside"))
-
-    def test_a_refusal_keeps_its_status_and_its_reason_cut_short(self):
-        core, _, _ = make_core({ALICE: True})
-        core._on_result(ALICE, "push", None, Result(False, 409, None, "group 'x' is not 'default'", 300, 40))
-        p = peer(core, ALICE)
-        self.assertEqual((p["last_status"], p["last_fail_status"], p["last_error"]),
-                         (409, 409, "group 'x' is not 'default'"))
-        self.assertEqual((p["bytes_out"], p["bytes_in"]), (300, 40))
-        core._on_result(ALICE, "push", None, Result(False, 413, None, "y" * 500))
-        self.assertEqual(len(peer(core, ALICE)["last_error"]), ERROR_TEXT_MAX)
-        core._on_result(ALICE, "push", None, Result(False, 503))          # a transport that gives no reason
-        self.assertEqual(peer(core, ALICE)["last_error"], "HTTP 503")
-        self.assertEqual(peer(core, ALICE)["fails"], 3)
-
-    def test_a_success_after_a_failure_keeps_the_failure_on_record(self):
-        core, clock, _ = make_core({ALICE: True})
-        core._on_result(ALICE, "push", None, Result(False, None, None, "timeout"))
-        clock.advance(5)
-        core._on_result(ALICE, "push", None, Result(True, 204, None, "", 410, 0))
-        clock.advance(0.8)
-        p = peer(core, ALICE)
-        self.assertEqual((p["last_ok_age_s"], p["last_status"], p["failed"]), (0.8, 204, False))
-        self.assertEqual((p["fails"], p["last_fail_age_s"], p["last_error"]), (1, 5.8, "timeout"))
-
-    def test_an_accepted_request_is_entered_and_a_refused_one_only_leaves_its_status(self):
-        core, clock, _ = make_core({ALICE: True})
-        core.on_incoming(ALICE, "alice", kind="repair", status=200, bytes_in=700, bytes_out=1500, lag=2)
-        core.on_incoming(ALICE, "alice", kind="push", status=204, bytes_in=400)
-        p = peer(core, ALICE)
-        self.assertEqual((p["id"], p["recv"], p["lag"]), ("alice", {"push": 1, "repair": 1}, 2))
-        self.assertEqual((p["bytes_in"], p["bytes_out"], p["last_status"], p["last_ok_age_s"]), (1100, 1500, 204, 0.0))
-        clock.advance(3)
-        core.on_refused(ALICE, 409, bytes_in=600, bytes_out=40)
-        p = peer(core, ALICE)
-        self.assertEqual((p["last_status"], p["last_ok_age_s"], p["recv"]), (409, 3.0, {"push": 1, "repair": 1}))
-        self.assertEqual((p["fails"], p["bytes_in"]), (0, 1700))              # fails counts requests sent only
-
-    def test_requests_from_a_source_that_is_no_discovered_address_are_counted_nowhere(self):
-        core, _, _ = make_core({ALICE: True})
-        core.on_incoming("100.64.0.77", "zed", kind="push", status=204, bytes_in=400)
-        core.on_refused(None, 403)
-        self.assertEqual([p["address"] for p in core.mesh_view()["peers"]], [ALICE])
-        self.assertNotIn("100.64.0.77", core.ledger)
-
-    def test_the_ledger_goes_with_the_address_and_starts_again_when_it_returns(self):
-        core, _, discovery = make_core({ALICE: True})
-        core.repair(ALICE)
-        self.assertEqual(peer(core, ALICE)["sent"]["repair"], 1)
-        discovery.answer = {}
-        core.refresh_discovery()
-        self.assertEqual(core.mesh_view()["peers"], [])
-        discovery.answer = {ALICE: True}
-        core.refresh_discovery()
-        self.assertEqual(peer(core, ALICE)["sent"]["repair"], 0)
-        self.assertEqual(core.sent["repair"], 1)                               # the total runs from the start
-
-    def test_a_failed_refresh_keeps_the_ledgers_and_the_age_of_the_last_good_one(self):
-        core, clock, discovery = make_core({ALICE: True})
-        core.repair(ALICE)
-        clock.advance(30)
-        discovery.peers = lambda: (_ for _ in ()).throw(OSError("socket gone"))
-        core.refresh_discovery()
-        self.assertEqual(peer(core, ALICE)["sent"]["repair"], 1)
-        self.assertEqual(core.mesh_view()["discovery_age_s"], 30.0)
-
-    def test_peers_are_in_byte_order_with_roles(self):
-        addrs = {f"100.64.0.{n}:7789": True for n in range(1, 13) if n != 5}
-        addrs[FRANK] = False
-        core, _, _ = make_core(addrs)
-        core._on_result(FRANK, "probe", None, Result(False, None, None, "timeout"))
-        view = core.mesh_view()
-        self.assertEqual([p["address"] for p in view["peers"]], sorted(addrs))
-        self.assertEqual(view["peers"][0]["address"], "100.64.0.10:7789")       # byte order, not numeric
-        roles = {p["address"]: p["role"] for p in view["peers"]}
-        self.assertEqual(roles[ALICE], "successor")
-        self.assertEqual(roles[FRANK], "outside")
-        self.assertEqual(sorted(roles.values()).count("neighbour"), 4)
-        self.assertEqual(sorted(roles.values()).count("pool"), 5)
-        self.assertEqual((view["discovered"], view["live"], view["neighbours"][0]), (11, 10, ALICE))
-        self.assertEqual(len(view["neighbours"]), 5)
-
-    def test_lag_on_both_sides_of_a_repair(self):
-        sim = Sim(0)
-        a = sim.add("alice")
-        b = sim.add("bob")                         # bob's startup repair with alice
-        sim.run_for(0.2)
-        mine = {p["id"]: p for p in b.core.mesh_view()["peers"]}["alice"]
-        theirs = {p["id"]: p for p in a.core.mesh_view()["peers"] if p["id"]}.get("bob")
-        self.assertEqual(mine["lag"], 1)           # alice lacked bob's record: the follow-up carried it
-        self.assertEqual((mine["sent"]["repair"], mine["sent"]["push"], mine["last_status"]), (1, 1, 204))
-        if theirs is not None:                     # alice lists bob once her discovery has run
-            self.assertEqual(theirs["lag"], 1)     # bob lacked alice's record: her answer carried it
-        sim.run_for(40)
-        theirs = {p["id"]: p for p in a.core.mesh_view()["peers"]}["bob"]
-        self.assertEqual(theirs["lag"], 0)
-        self.assertGreater(theirs["recv"]["repair"] + theirs["sent"]["repair"], 0)
-        self.assertGreater(theirs["bytes_in"], 0)
-        totals = a.core.mesh_view()["sent"]
-        self.assertEqual(sum(theirs["sent"].values()), sum(totals.values()))    # one peer: its ledger is the total
+    def test_no_live_grange_is_ever_expired_and_no_statement_leaves_a_board(self):
+        """Ten quiet minutes: thirty refreshes of each lead agent."""
+        cursors = [n.store.cursor for n in self.nodes]
+        for _ in range(60):
+            self.sim.run_for(10)
+            for n in self.nodes:
+                self.assertEqual((len(n.listed()), len(n.board())), (5, 6), (n.gid, self.sim.now))
+        self.assertEqual(self.sim.false_expiries(self.nodes), [])
+        self.assertEqual([n.store.cursor for n in self.nodes], cursors)      # R5.6: refreshes move no cursor
+        self.assertEqual({n.ticker.resumes for n in self.nodes}, {0})
 
 
-class RefusalListTest(unittest.TestCase):
+@needs_openssl
+class PartitionTest(unittest.TestCase):
+    """Two halves cut off from each other past EXPIRE_SECONDS, then rejoined
+    (R10.5, 6.4 example 6)."""
+
+    def test_each_half_expires_the_other_and_they_converge_again_within_discovery_seconds_plus_15(self):
+        sim = Sim(8, agents=2)
+        sim.run_for(35)
+        nodes = list(sim.nodes.values())
+        left, right = nodes[:4], nodes[4:]
+        sim.cut(left, right)
+        seen_left = sim.change(left[0])
+        seen_right = sim.change(right[0])
+        sim.run_for(80)
+        for half in (left, right):
+            for n in half:
+                self.assertEqual(n.listed(), {m.gid for m in half if m is not n}, n.gid)
+                self.assertEqual(len(n.board()), 8, n.gid)   # the far half's statements stand until they expire
+        self.assertTrue(all(n.holds(seen_left[0], seen_left[1:3]) for n in left))
+        self.assertFalse(any(n.holds(seen_left[0], seen_left[1:3]) for n in right))
+        self.assertFalse(any(n.holds(seen_right[0], seen_right[1:3]) for n in left))
+        sim.heal()
+        took = within(sim, 30 + 15, lambda: all(
+            len(n.listed()) == 7 and n.holds(seen_left[0], seen_left[1:3]) and n.holds(seen_right[0], seen_right[1:3])
+            for n in nodes), step=0.5)
+        self.assertIsNotNone(took, "the halves did not converge within DISCOVERY_SECONDS plus 15")
+
+    def test_a_grange_cut_off_alone_comes_back_within_seconds_of_its_network_returning(self):
+        """6.4 example 7."""
+        sim = Sim(8, agents=2)
+        sim.run_for(35)
+        nodes = list(sim.nodes.values())
+        don, rest = nodes[3], nodes[:3] + nodes[4:]
+        sim.cut([don], rest)
+        sim.run_for(200)
+        self.assertEqual(don.listed(), set())
+        self.assertTrue(all(don.gid not in n.listed() for n in rest))
+        missed = sim.change(rest[0])
+        sim.run_for(5)
+        sim.heal()
+        took = within(sim, 5, lambda: len(don.listed()) == 7 and don.holds(missed[0], missed[1:3])
+                      and all(don.gid in n.listed() for n in rest), step=0.25)
+        self.assertIsNotNone(took)
+
+
+@needs_openssl
+class SevenGrangesTest(unittest.TestCase):
+    """R6.10, decision 83: a repair goes to any live peer, neighbours
+    included. Seven granges is the smallest group in which a grange has a live
+    peer that is not a neighbour: each has five neighbours and one other peer.
+    Heartbeats and refreshes travel by repair alone (R6.2, R5.40), so every
+    grange has to be reachable from every other along the pairs that repair
+    with each other. Under the first rule, which sent every repair to the one
+    peer that is no neighbour, these ids at these addresses fell into two
+    sides for good, with every grange up and reachable: Alice, Carol, Ivan,
+    and Erin chose each other, and so did Bob, Don, and Frank."""
+
+    LAYOUT = ("alice", "bob", "carol", "djp3", "ivan", "erin", "frank")     # at 100.64.0.1 to 100.64.0.7
+
     def setUp(self):
-        self.clock = FakeClock()
-        self.cfg = Config(grange_id="alice")
-        self.store = Store(self.cfg, self.clock, log=lambda m: None)
-        self.stats = Stats(self.clock)
-        self.app = GossipApp(self.store, None, self.stats, self.cfg, allow_source=lambda ip: ip.startswith("100."),
-                             log=lambda m: None)
-        self.other = Store(Config(grange_id="eve", group="proto-work"), self.clock, log=lambda m: None)
+        self.sim = Sim(0, agents=None)
+        for i, gid in enumerate(self.LAYOUT, start=1):
+            self.sim.add(gid, f"100.64.0.{i}:7789", start=False)
+        self.nodes = list(self.sim.nodes.values())
+        for n in self.nodes:
+            self.sim.start(n)
+        self.sim.run_for(5)
+        for n in self.nodes:
+            self.assertEqual(len(n.listed()), 6, n.gid)
 
-    def refuse_group(self, source):
-        return self.app.handle(source, encode_json(self.other.repair_request().to_json()))
+    def test_no_grange_that_is_running_and_reachable_is_ever_expired(self):
+        """R6.4, R10.5: no false expiry of a grange."""
+        self.sim.run_for(300)
+        self.assertEqual(self.sim.false_expiries(self.nodes), [])
+        for n in self.nodes:
+            self.assertEqual(len(n.listed()), 6, n.gid)
 
-    def test_by_reason_and_source_newest_first(self):
-        for _ in range(3):
-            self.refuse_group("100.64.0.9")
-        self.clock.advance(10)
-        self.app.identity = lambda ip: False
-        peer_store = Store(Config(grange_id="bob"), self.clock, log=lambda m: None)
-        self.app.handle("100.64.0.40", encode_json(peer_store.repair_request().to_json()))
-        self.clock.advance(5)
-        first, second = self.app.refusals()
-        self.assertEqual(first, {"source": "100.64.0.40", "address": None, "kind": "identity", "status": 403,
-                                 "count": 1, "last_age_s": 5.0, "note": "source device does not carry the grange tag"})
-        self.assertEqual((second["source"], second["kind"], second["status"], second["count"], second["last_age_s"]),
-                         ("100.64.0.9", "group", 409, 3, 15.0))
-        self.assertIn("proto-work", second["note"])
-        counted = self.stats.snapshot()["rejected"]
-        self.assertEqual((counted["group"], counted["identity"]), (3, 1))
-
-    def test_what_is_not_counted_under_rejected_is_not_listed(self):
-        self.assertEqual(self.app.handle("100.64.0.2", b"{not json")[0], 400)
-        self.assertEqual(self.app.refusals(), [])
-
-    def test_at_most_the_cap_and_the_one_refused_longest_ago_goes(self):
-        for n in range(MAX_REFUSALS):
-            self.refuse_group(f"100.64.1.{n}")
-            self.clock.advance(1)
-        self.refuse_group("100.64.1.0")                       # the oldest is refused again: now the newest
-        self.clock.advance(1)
-        self.refuse_group("100.64.2.1")                       # one more pair than the cap
-        rows = self.app.refusals()
-        sources = [r["source"] for r in rows]
-        self.assertEqual(len(rows), MAX_REFUSALS)
-        self.assertEqual(sources[:2], ["100.64.2.1", "100.64.1.0"])
-        self.assertNotIn("100.64.1.1", sources)                # refused longest ago
-        self.assertEqual(self.stats.snapshot()["rejected"]["group"], MAX_REFUSALS + 2)
-
-    def test_address_is_the_discovered_address_the_source_is(self):
-        core, _, _ = make_core({ALICE: True}, gid="alice2")
-        app = GossipApp(core.store, core, Stats(core.clock), core.store.cfg, allow_source=lambda ip: True,
-                        log=lambda m: None)
-        app.handle("100.64.0.6", encode_json(self.other.repair_request().to_json()))
-        app.handle("100.64.0.40", encode_json(self.other.repair_request().to_json()))
-        by_source = {r["source"]: r["address"] for r in app.refusals()}
-        self.assertEqual(by_source, {"100.64.0.6": ALICE, "100.64.0.40": None})
-        self.assertEqual(peer(core, ALICE)["last_status"], 409)                # and it shows in her ledger
+    def test_a_refresh_reaches_all_seven(self):
+        """R5.40, R6.23: it spreads by repair, within a few repair ticks."""
+        lead = Lead(self.sim.superuser, "alice-web")
+        self.nodes[0].store.put_key(lead.entry)
+        first = lead.statement(self.nodes[0].store.now_ms() + 60_000, TWO_AGENTS)
+        self.nodes[0].store.put_statement(first)
+        self.sim.run_for(5)
+        self.assertTrue(all(n.store.statement(GROUP, "alice-web") == first for n in self.nodes))
+        again = lead.statement(self.nodes[0].store.now_ms() + 300_000, TWO_AGENTS)
+        self.nodes[0].store.put_statement(again)             # a third of the time has not yet passed (R4.20)
+        took = within(self.sim, 45, lambda: all(n.store.statement(GROUP, "alice-web") == again for n in self.nodes),
+                      step=0.5)
+        self.assertIsNotNone(took, "the refresh had not reached every grange after fifteen repair ticks")
+        self.sim.run_until(sim_time(first.expires_at) + 5)   # the lead agent signed in time: it stays on every board
+        self.assertTrue(all(n.board() == {"alice-web"} for n in self.nodes))
 
 
-class ImageVerdictTest(unittest.TestCase):
+@needs_openssl
+class SecondGroupTest(unittest.TestCase):
+    """R5.39, R10.2, 4.6 step 11: two of five granges carry `staging` as well."""
+
     def setUp(self):
-        self.cfg = freshness.Config.from_env({"GIT_COMMIT": "a" * 40, "GIT_REPO": "o/r"})
-        self.state = FreshnessState(30)
+        self.staging_boss = Signer()
+        self.sim = Sim(0, agents=None)
+        both = ((GROUP, self.sim.superuser.public), (STAGING, self.staging_boss.public))
+        names = ("alice", "bob", "carol", "djp3", "frank")
+        for i, gid in enumerate(names, start=1):
+            self.sim.add(gid, f"100.64.0.{i}:7789", start=False, groups=both if gid in ("alice", "djp3") else None)
+        self.g = {n.gid: n for n in self.sim.nodes.values()}
+        for n in self.g.values():
+            self.sim.start(n)
+        self.sim.run_for(5)
 
-    def test_unknown_before_the_first_poll(self):
-        self.assertEqual(self.state.image(self.cfg), {"commit": "a" * 40, "tag": self.cfg.tag,
-                                                      "tag_commit": None, "verdict": "unknown"})
+    def test_a_lead_agent_of_the_second_group_is_on_those_two_boards_and_on_no_other(self):
+        default_lead = Lead(self.sim.superuser, "alice-web")
+        staging_lead = Lead(self.staging_boss, "alice-web", STAGING)
+        alice = self.g["alice"]
+        alice.store.put_key(default_lead.entry)
+        alice.store.put_key(staging_lead.entry)
+        in_default = default_lead.statement(alice.store.now_ms() + 300_000, TWO_AGENTS)
+        in_staging = staging_lead.statement(alice.store.now_ms() + 300_000, TWO_AGENTS[:1])
+        alice.store.put_statement(in_default)
+        alice.store.put_statement(in_staging)
+        self.sim.run_for(5)
+        for gid, n in self.g.items():
+            self.assertEqual(n.store.statement(GROUP, "alice-web"), in_default, gid)
+            groups = {g["name"]: [lead["lead_agent"] for lead in g["lead_agents"]]
+                      for g in n.store.picture()["groups"]}
+            if gid in ("alice", "djp3"):
+                self.assertEqual(groups, {GROUP: ["alice-web"], STAGING: ["alice-web"]}, gid)
+                self.assertEqual(n.store.statement(STAGING, "alice-web"), in_staging, gid)
+                self.assertEqual(lead_on(n, "alice-web", STAGING)["agents"], [TWO_AGENTS[0].to_json()])
+            else:
+                self.assertEqual(groups, {GROUP: ["alice-web"]}, gid)        # nothing of staging reaches it
+        self.assertEqual((self.g["alice"].listed(STAGING), self.g["djp3"].listed(STAGING)), ({"djp3"}, {"alice"}))
+        self.assertEqual(self.g["alice"].listed(GROUP), {"bob", "carol", "djp3", "frank"})
 
-    def test_the_most_recent_polls_verdict_and_the_last_commit_the_tag_resolved_to(self):
-        self.state.update(freshness.Result(freshness.Verdict.FRESH, "same", [], "a" * 40), True)
-        self.assertEqual(self.state.image(self.cfg)["verdict"], "fresh")
-        self.state.update(freshness.Result(freshness.Verdict.UNVERIFIABLE, "cannot reach"), True)
-        image = self.state.image(self.cfg)
-        self.assertEqual((image["verdict"], image["tag_commit"]), ("unverifiable", "a" * 40))
-        self.state.update(freshness.Result(freshness.Verdict.AHEAD, "ahead", [], "b" * 40), True)
-        image = self.state.image(self.cfg)
-        self.assertEqual((image["verdict"], image["tag_commit"]), ("ahead", "b" * 40))
+    def test_a_statement_signed_for_default_does_not_check_in_staging(self):
+        """R4.18: whichever key it used."""
+        staging_lead = Lead(self.staging_boss, "alice-web", STAGING)
+        alice = self.g["alice"]
+        alice.store.put_key(staging_lead.entry)
+        moved = staging_lead.signer.statement("alice-web", 1, alice.store.now_ms() + 300_000, TWO_AGENTS, GROUP)
+        with self.assertRaises(Refusal) as refused:
+            alice.store.put_statement(moved)                 # default has no entry for this key
+        self.assertEqual(refused.exception.status, 409)
+        self.sim.run_for(5)
+        self.assertTrue(all(n.board() == set() for n in self.g.values()))
 
 
 if __name__ == "__main__":
