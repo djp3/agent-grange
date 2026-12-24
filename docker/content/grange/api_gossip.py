@@ -8,10 +8,12 @@
 Checks, in order, before any field is used: the stale image (503, R5.16),
 the source address (403, R5.12 or R6.9), the size cap (413, R5.17), JSON and
 the group object (400, R5.39), proto (409, R5.11), a group this grange does
-not carry (409, with the groups it does carry, R5.11), the sender's super user
-key for the group (409, R5.34), the schema and caps (400, 413), in tailnet
-mode the identity check (403, R5.13), and last the signatures: every key
-entry, and every statement that would be taken (403, R5.41). Each refusal
+not carry (409, with the groups it does carry, R5.11; in tailnet mode a device
+without the tag is refused with 403 there and told nothing of the groups,
+R5.13), the sender's super user key for the group (409, R5.34), the schema and
+caps (400, 413), in tailnet mode the identity check (403, R5.13), and last the
+signatures: every key entry, and every statement that would be taken (403,
+R5.41). Each refusal
 kind is logged once per peer and counted in /health, and the counted ones are
 kept by reason and source for /v1/mesh (R5.25).
 
@@ -82,6 +84,15 @@ class GossipApp:
             self.core.on_refused(self.core.address_for_source(source), status, size, json_size(body), group)
         return status, body
 
+    def _malformed(self, source: str, status: int, message: str, size: int, group: str):
+        """A message about a group this grange carries that cannot be used.
+        No counter of /health is for it, and it is in the ledger of its
+        address all the same: the body read, and the refusal answered (R5.22)."""
+        body = {"error": message}
+        if self.core is not None:
+            self.core.on_refused(self.core.address_for_source(source), status, size, json_size(body), group)
+        return status, body
+
     def _note_refusal(self, counter: str, source: str, status: int, message: str) -> None:
         """R5.25: by reason and source, at most MAX_REFUSALS pairs; when a new
         pair would make more, the pair refused longest ago goes."""
@@ -135,10 +146,10 @@ class GossipApp:
         except ValidationError as e:
             if e.status == 413:
                 return self._refuse("caps", source_ip, 413, e.message, "overflow", len(raw), group)
-            return e.status, {"error": e.message}
+            return self._malformed(source_ip, e.status, e.message, len(raw), group)
         if msg.digest is not None and (msg.key_entries or msg.statements):
-            return 400, {"error": "a repair request carries the list of granges and a digest, and no key entries "
-                                  "or statements; this has both"}
+            return self._malformed(source_ip, 400, "a repair request carries the list of granges and a digest, and "
+                                   "no key entries or statements; this has both", len(raw), group)
         if self.identity is not None and not self.identity(source_ip):
             return self._refuse("identity", source_ip, 403, "source device does not carry the grange tag",
                                 "identity", len(raw), group)
@@ -208,6 +219,6 @@ def make_handler(app: GossipApp, fresh_cfg=None, fresh_state=None):
                 return
             self.send_error_json(405, "/v1/gossip accepts POST")
 
-        do_PUT = do_DELETE = do_GET
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = do_GET
 
     return GossipHandler

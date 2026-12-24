@@ -35,7 +35,7 @@ class JsonHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.close_connection = True
         self.end_headers()
-        if payload:
+        if payload and self.command != "HEAD":           # the answer to a HEAD has no body
             self.wfile.write(payload)
 
     def send_error_json(self, code: int, message: str, close: bool = False) -> None:

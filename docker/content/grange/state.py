@@ -281,6 +281,22 @@ class Store:
         if g.statements.pop(lead, None) is not None:
             self._move_cursor()
 
+    def _drop_expired(self, g: _Group, now_ms: int) -> None:
+        """R4.20: a statement is held while this grange's clock reads earlier
+        than its `expires_at`. This runs once a second, and before anything is
+        taken, so that a statement which comes after the one held has expired
+        is the first held of its lead agent, and so a change (R5.3)."""
+        for lead in [lead for lead, s in g.statements.items() if s.expires_at <= now_ms]:
+            del g.statements[lead]                            # the serials stay in `taken` (R4.19)
+            self._move_cursor()
+
+    @staticmethod
+    def _held(g: _Group, lead: str, now_ms: int) -> Optional[Statement]:
+        """The statement held of a lead agent, for a reader: none whose time
+        has come, whether or not it has been dropped yet. Reading drops nothing."""
+        stmt = g.statements.get(lead)
+        return stmt if stmt is not None and stmt.expires_at > now_ms else None
+
     def _take_key(self, g: _Group, entry: KeyEntry, source, events: list, put: bool = False) -> bool:
         """A verified key entry, put to this grange or come by gossip (R4.14).
         True if what is remembered changed. One that is put is taken when its
@@ -377,6 +393,7 @@ class Store:
                 raise Refusal(403, f"the signature does not check against the key of {stmt.lead_agent}, "
                                    f"serial {entry.key_serial}")
             now_ms = self.now_ms()
+            self._drop_expired(g, now_ms)
             when = self._too_old_or_far(stmt, now_ms)
             if when is not None:
                 raise Refusal(409, when)
@@ -405,6 +422,7 @@ class Store:
                 raise Refusal(403, f"the key entry for {entry.lead_agent} is not signed by this group's super user",
                               "key")
         now_ms = self.now_ms()
+        self._drop_expired(g, now_ms)
         entries, taken, accept = dict(g.key_entries), dict(g.taken), []
         for entry in msg.key_entries:                         # as they will stand once these are taken
             cur = entries.get(entry.lead_agent)
@@ -491,9 +509,7 @@ class Store:
                     gone.append(gid)
                 for gid in [gid for gid, (_, at, _why) in g.forget.items() if now - at > self.cfg.forget_s]:
                     del g.forget[gid]
-                for lead in [lead for lead, s in g.statements.items() if s.expires_at <= now_ms]:
-                    del g.statements[lead]                    # the serials stay in `taken` (R4.19)
-                    self._move_cursor()
+                self._drop_expired(g, now_ms)
             if (self.duplicate_id and self._last_foreign_at is not None
                     and now - self._last_foreign_at > self.cfg.forget_s):
                 self.duplicate_id = False
@@ -596,7 +612,7 @@ class Store:
         of it, as they would be sent. Not trimmed, and it changes nothing."""
         with self._lock:
             g = self._group(group)
-            entry, stmt = g.key_entries.get(lead), g.statements.get(lead)
+            entry, stmt = g.key_entries.get(lead), self._held(g, lead, self.now_ms())
             return self._message(g, self._granges(g), self._digest(g),
                                  () if entry is None else (entry,), () if stmt is None else (stmt,))
 
@@ -634,7 +650,7 @@ class Store:
 
     def statement(self, group: str, lead: str) -> Optional[Statement]:
         with self._lock:
-            return self._group(group).statements.get(lead)
+            return self._held(self._group(group), lead, self.now_ms())
 
     def picture(self) -> dict:
         with self._lock:
@@ -643,12 +659,14 @@ class Store:
     def _picture(self) -> dict:
         """The board (R5.5, R5.9): every group this grange carries, in order
         of name, and in each the lead agents it holds a statement of."""
-        groups = []
+        groups, now_ms = [], self.now_ms()
         for name in sorted(self._groups):
             g = self._groups[name]
             leads = []
             for lead in sorted(g.statements):
-                stmt, entry = g.statements[lead], g.key_entries.get(lead)
+                stmt, entry = self._held(g, lead, now_ms), g.key_entries.get(lead)
+                if stmt is None:
+                    continue                                  # its time has come; the next tick drops it
                 leads.append({"lead_agent": lead, "key_serial": stmt.key_serial,
                               "statement_serial": stmt.statement_serial, "expires_at": stmt.expires_at,
                               "key": None if entry is None else entry.to_json(),
@@ -673,7 +691,7 @@ class Store:
         forget map, and the lead agents a key entry is remembered for. Ages
         are as of this call."""
         with self._lock:
-            now = self._now()
+            now, now_ms = self._now(), self.now_ms()
             g = self._group(group)
             entries = {gid: {"incarnation": p.incarnation, "counter": p.counter,
                              "seen_age_s": round(now - p.seen_at, 1),
@@ -687,7 +705,7 @@ class Store:
             leads = []
             for lead in sorted(g.key_entries):
                 serial = g.key_entries[lead].key_serial
-                taken, stmt = g.taken.get(lead), g.statements.get(lead)
+                taken, stmt = g.taken.get(lead), self._held(g, lead, now_ms)
                 leads.append({"lead_agent": lead, "key_serial": serial,
                               "statement_serial": taken[1] if taken is not None and taken[0] == serial else 0,
                               "expires_at": None if stmt is None else stmt.expires_at,

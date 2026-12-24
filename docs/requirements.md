@@ -452,7 +452,9 @@ The whole entry, with the super user key it verifies against, is in
   the same entry, whatever the bytes of its signature, and changes nothing. Two
   entries with one serial and different keys are equally current, which the
   super user avoids by never giving a second key a serial that a first has had
-  (R8.16). Only a verified entry is remembered, so only the group's super user
+  (R8.16). A grange that is put such an entry takes it in place of the one it
+  remembers, and drops the statement it holds as it does for a higher serial,
+  since the key it now remembers did not sign it. Only a verified entry is remembered, so only the group's super user
   can raise the serial. At the design size that is 100 entries of about 5 KB
   each, half a megabyte. A grange that has just started remembers nothing and
   takes whichever entry reaches it first (R9.17); repair then brings it the
@@ -994,7 +996,10 @@ its own messages (R5.39).
   group this grange does not carry, counted as `rejected.group`. That refusal
   names the groups this grange does carry, as `groups`, a list of their names
   beside its `error` text (Don, 2026-12-23), so that the sender need not ask
-  again (R5.39).
+  again (R5.39). It names them to a grange only: in tag mode a device that does
+  not carry the grange tag is refused with 403 under R5.13 whatever group it
+  asks about, and is told nothing of the groups. A message with no `proto` at
+  all is one with another `proto`.
 - **R5.12** The gossip endpoint is bound only to the tailnet IPv4 address and
   answers only connections whose source is a tailnet address. Any other source
   is refused with 403.
@@ -2113,13 +2118,15 @@ lists is its concern (R5.4).
   is in the image, no grange runs it, and it talks to no password manager.
   - `make new-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
     ML-DSA-44 key pair for the lead agent, and then signs and puts as below. It
-    leaves two files in a directory of the id's own under the one given as
-    `OUT=`, by default `~/agent-grange-keys/<group>/<id>/`: `<id>-private.pem`,
-    the lead agent's private key, and `<id>-entry-<serial>.json`, the entry. It
-    never writes over a private key that is already there. Keys made with
-    release 1.1.0 lie one level up, in `~/agent-grange-keys/<id>/`; the super
-    user moves each under its group's directory, so that the tool sees the
-    serials already used.
+    leaves two files in the lead agent's own directory, `<OUT>/<group>/<id>/`,
+    where `OUT=` is `~/agent-grange-keys` unless another is given:
+    `<id>-private.pem`, the lead agent's private key, and
+    `<id>-entry-<serial>.json`, the entry. It never writes over a private key
+    that is already there. Keys made with release 1.1.0 lie one level up, in
+    `~/agent-grange-keys/<id>/`; the super user moves each under its group's
+    directory, so that the tool sees the serials already used. An entry file of
+    1.1.0 names its id as `grange` where one of 1.2.0 says `lead_agent`; its
+    signed text is the same, and the tool reads it as the same entry.
   - `make reload-key ID=<lead agent id> PRIVATE_KEY=<file>
     SUPERUSER_PRIVATE_KEY=<file>`. It makes no key. It reads the public half
     out of the lead agent's private key file, and then signs and puts as below.
@@ -2134,7 +2141,9 @@ lists is its concern (R5.4).
   - The group. `GROUP=<name>` says which group the entry is for. It may be left
     out when the local grange carries one group.
   - Signing and putting. The tool works out the serial. It is the one given as
-    `SERIAL=`. Otherwise the tool looks for the newest entry there is for that
+    `SERIAL=`, unless another key of that lead agent has had that serial, which
+    stops the tool before it makes or signs anything. Otherwise the tool looks
+    for the newest entry there is for that
     lead agent in that group: in what the local grange remembers (`lead_agents`
     in `/v1/mesh`, and the entry itself from `/v1/mesh/gossip`), and in the
     entry files already under `OUT=`, which count because a grange forgets on a
@@ -2195,7 +2204,8 @@ lists is its concern (R5.4).
   `tools/grange_statement.py`, run on a host with `openssl` 3.5 or later. It is
   given a group, a lead agent id, the serial and the file of that lead agent's
   private key, a list of agents as JSON, and how long the statement is to
-  stand. It builds the signed text of R4.15 with the next statement serial and
+  stand: 300 seconds unless told otherwise, and never more than the 72 hours of
+  R4.20. It builds the signed text of R4.15 with the next statement serial and
   an `expires_at` that far ahead by the machine's clock, has `openssl` sign it,
   and puts the statement to the local grange with `PUT /v1/statement`, saying
   what the grange answered. The next statement serial is one more than the one

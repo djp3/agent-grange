@@ -57,12 +57,15 @@ def _reject_constant(name: str):
 
 
 def decode_json(raw: bytes):
-    """Strict JSON: UTF-8, no NaN or Infinity."""
+    """Strict JSON: UTF-8, no NaN or Infinity. A body nested deeper than the
+    reader goes is refused like any other that cannot be read (R9.10)."""
     try:
         text = raw.decode("utf-8")
         return json.loads(text, parse_constant=_reject_constant)
     except ValidationError:
         raise
+    except RecursionError:
+        raise bad("body is not valid JSON: it is nested too deep to read") from None
     except (UnicodeDecodeError, ValueError) as e:
         raise bad(f"body is not valid JSON: {e}") from None
 

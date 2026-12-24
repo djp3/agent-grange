@@ -272,6 +272,6 @@ def make_handler(app: LocalApp):
                 return
             self._route(self.command)
 
-        do_DELETE = do_PATCH = _no_such_method
+        do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = _no_such_method
 
     return LocalHandler
