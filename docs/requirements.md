@@ -737,7 +737,7 @@ puts an agent on a board.
   grange the statement is put to does not matter. A refusal says which of these
   failed, in words and as a code (R5.42), and changes nothing. The route is on the local API, with no
   authentication (R9.9), and answers 503 while the image is stale (R5.16).
-- **R5.42** What a refusal says (Don, 2026-12-23). A refusal of `PUT
+- **R5.42** What a refusal says (Don, 2026-12-23, for the names as well). A refusal of `PUT
   /v1/statement` or of `PUT /v1/key` is a JSON object. `error` says in words
   what failed, for a person. `refusal_reason` says it as a code, for a program,
   and each number the refusal speaks of is a field of its own, so no program
@@ -2748,9 +2748,9 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 80 | a grange asked about a group it does not carry (Don, 2026-12-23) | answers 409 and names the groups it does carry; the sender does not ask that address about the group again until the grange is seen to have started again | 409 alone, with the address marked failed and tried again at every discovery refresh, so that two granges with different groups refuse each other every 30 seconds for good, and it shows in both counts and in the viewer as a fault |
 | 81 | two things known and left as they are (Don, 2026-12-23) | a grange that has just started takes an old statement that has not yet expired, for as long as the 72 hours of decision 71 allow; and every change of an agent's state is a new signed statement to every grange | a lower ceiling, or the serials kept across a restart, which grange has no disk for; the changes of a second or so bundled into one statement by whatever signs |
 | 82 | an entry made again for a key that has not changed (Don, 2026-12-23) | keeps its serial; a new serial is for a new key | the next serial every time, the first form of the tool, where a running lead agent's statements were refused until it signed with the new serial, since a statement names the serial of its key |
-| 83 | which peer a repair goes to (2026-12-23; found by a test while 1.2.0 was built, and awaiting Don's word) | any live peer, drawn uniformly, neighbours included | a live peer that is not a neighbour, the rule of releases 1.0.0 to 1.1.0: with exactly `FANOUT` + 2 granges live each grange has one such peer, and about one arrangement in seven left two sides that never exchanged a heartbeat and expired each other for good (R6.10) |
+| 83 | which peer a repair goes to (Don, 2026-12-23; found by a test while 1.2.0 was built) | any live peer, drawn uniformly, neighbours included | a live peer that is not a neighbour, the rule of releases 1.0.0 to 1.1.0: with exactly `FANOUT` + 2 granges live each grange has one such peer, and about one arrangement in seven left two sides that never exchanged a heartbeat and expired each other for good (R6.10) |
 | 84 | when the tag of a device is checked (Don, 2026-12-23) | before anything its request says is read, so a device without the tag gets the same 403 whatever it sends (R5.13) | after the `proto`, the group, the super user key, and the schema, as the code first had it, where the answers told such a device all four |
-| 85 | what a refused put says (Don, 2026-12-23) | the words as `error`, a code as `refusal_reason`, and each number as a field of its own (R5.42) | words alone, which the lead agent's program had to match to know what to do next |
+| 85 | what a refused put says (Don, 2026-12-23, and for the names) | the words as `error`, a code as `refusal_reason`, and each number as a field of its own (R5.42) | words alone, which the lead agent's program had to match to know what to do next |
 
 ## 12. Open items
 
@@ -3051,7 +3051,7 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   keeps the serial of a key that has not changed (R8.16, decision 82).
 - **2026-12-23** While 1.2.0 was built. Tests written from this text found what
   the text had wrong or unsaid: a repair goes to any live peer, since the first
-  rule let seven granges split (R6.10, decision 83, awaiting Don's word); the
+  rule let seven granges split (R6.10, decision 83); the
   tag is checked before a request is read (R5.13, decision 84); a refused put
   has a code and its numbers as fields (R5.42, decision 85); the worked
   examples of 4.3, 4.6, 5.5, and 5.6 corrected where their replays differed;
