@@ -2,7 +2,9 @@
 
 Status: approved by Don Patterson on 2026-12-03. Revised on 2026-12-23 for
 release 1.2.0, in which lead agents sign what a board shows; Don gave the
-go-ahead to build that revision the same day.
+go-ahead to build that revision the same day. Revised on 2026-12-26 for
+release 1.3.0, in which a super user can remove a lead agent's key; each choice
+in that revision is Don's, made that day.
 
 ## 1. Purpose
 
@@ -61,6 +63,7 @@ requests, and stores nothing on disk.
 | super user | the person whose key signs each lead agent's key; one for a group |
 | key entry | a lead agent's public key together with the signature of its group's super user over it (4.4) |
 | key serial | the number in a key entry that says which of a lead agent's key entries is the later (R4.14) |
+| removal | a key entry with `null` where the public key would be: the super user's signed word that a lead agent has no key from that serial on (R4.23) |
 | discovered peer | a device carrying the grange tag in the sidecar's peer list |
 | live peer | a discovered peer in a group's live set (R6.10): an unexpired entry, or an online hint, and no failed mark |
 | mesh | all granges that gossip one group with each other |
@@ -416,7 +419,7 @@ The whole entry, with the super user key it verifies against, is in
 | `signed.group` | the group the key is for |
 | `signed.lead_agent` | the lead agent the key is for (Don, 2026-12-23; `grange` up to release 1.1.0, when a key named a grange) |
 | `signed.key_serial` | the entry's serial: which of this lead agent's entries this is, a later one having a higher number (R4.14) |
-| `signed.public_key` | the lead agent's public key: `ml-dsa-44:` and the key's 1312 bytes in base64 |
+| `signed.public_key` | the lead agent's public key: `ml-dsa-44:` and the key's 1312 bytes in base64. `null` in a removal (R4.23) |
 | `sig` | the super user's ML-DSA-44 signature over the signed text (R4.10): 2420 bytes in base64 |
 
 - **R4.10** The signed text. The signature is over five lines of UTF-8, each
@@ -449,7 +452,9 @@ The whole entry, with the super user key it verifies against, is in
   rule for `GRANGE_ID` (section 7). `key_serial` is an integer from 1 to
   9007199254740991, the largest that every JSON reader keeps exact.
   `public_key` is `ml-dsa-44:` followed by the 1752 characters of base64 that
-  1312 bytes make. `sig` is the 3228 characters of base64 that 2420 bytes make.
+  1312 bytes make, or it is `null`, which makes the entry a removal (R4.23); the
+  field is there either way. `sig` is the 3228 characters of base64 that 2420
+  bytes make.
   Base64 here uses the standard alphabet with padding, in the one spelling that
   decoding and encoding again gives back. Any other field is dropped (R9.10).
   Being well formed says nothing about who signed the entry.
@@ -458,7 +463,8 @@ The whole entry, with the super user key it verifies against, is in
   grange has for the super user of the entry's group (`GRANGE_GROUPS`, section
   7). Every grange that carries a group has the same key for it (R5.34), so
   every one of them reaches the same answer. A grange with no super user key
-  for a group verifies nothing in it. Example: the entry in
+  for a group verifies nothing in it. A removal is verified in the same way,
+  over its own text (R4.23). Example: the entry in
   `docker/tests/statement_example.json` verifies against the super user key in
   that file. Change `alice-web` to `bob-docs` in the entry, its serial to 2, or
   one character of its key, and it no longer does.
@@ -473,7 +479,9 @@ The whole entry, with the super user key it verifies against, is in
   moves, and the lead agent is off this board until it signs with the new key.
   No entry is for a grange, so none has to be delivered to one. Every grange
   comes to remember every lead agent's entry, by that push and by repair
-  (R5.40). An entry with the serial and the public key of the one remembered is
+  (R5.40). A removal is an entry with no key, remembered as any other, and
+  taken only with a higher serial (R4.23). An entry with the serial and the
+  public key of the one remembered is
   the same entry, whatever the bytes of its signature, and changes nothing. Two
   entries with one serial and different keys are equally current, which the
   super user avoids by never giving a second key a serial that a first has had
@@ -491,6 +499,66 @@ The whole entry, with the super user key it verifies against, is in
   and puts it to his own grange. Within the 5 seconds of R6.14 every grange has
   taken it, and from then on each answers 409 to her first entry, serial 1,
   when it is put, and passes it over when it comes by gossip.
+- **R4.23** A removal (Don, 2026-12-26). A group's super user takes a lead
+  agent's key away by signing a removal: a key entry whose `public_key` is
+  `null`, with a serial higher than that of the entry it removes.
+
+  ```json
+  {
+    "signed": {
+      "format_version": 1,
+      "group": "default",
+      "lead_agent": "alice-web",
+      "key_serial": 2,
+      "public_key": null
+    },
+    "sig": "…"
+  }
+  ```
+
+  Its signed text is four lines of UTF-8, each ended by a line feed:
+  `agent-grange key removal v1`, then the group, the lead agent id, and the
+  serial, each written as R4.10 writes it. The first line is the removal's
+  own, so the signature of a removal is the signature of no entry with a key,
+  and the signature of an entry is that of no removal. For the removal above
+  the text is 48 bytes, and the removal is 3344 bytes as compact JSON:
+
+  ```
+  agent-grange key removal v1
+  default
+  alice-web
+  2
+  ```
+
+  In everything else a removal is a key entry. It is well formed and verified
+  as one (R4.11, R4.12). A grange remembers it as the newest entry of its lead
+  agent (R4.14). It is carried in `key_entries`, and its serial is the one
+  `lead_agent_digest` gives for the lead agent (R5.40). It counts as one lead
+  agent under the cap of R5.17. A grange takes a removal when its serial is
+  higher than that of the entry it remembers for the lead agent, or when it
+  remembers none, whether the removal is put to it (R5.43) or comes by gossip.
+  Taking it drops the statement held of that lead agent, moves the cursor when
+  there was one, and pushes the removal to all neighbours except the one it
+  came from, as taking a newer key does (R4.14). From then on the lead agent
+  has no key on that grange. No statement of it is verified (R4.17): one put
+  to the grange is refused (R5.1), and one that comes by gossip is passed over
+  (R5.41). The entry that was removed still verifies, and for as long as the
+  grange remembers the removal it is refused when put and passed over from
+  gossip, as any entry with a lower serial is. A removal bans nothing (Don,
+  2026-12-26): the super user gives the lead agent a key again, the same key
+  or another, by signing an entry with a serial higher still, and every grange
+  takes it in the removal's place. An entry with the serial of the removal and
+  a key is one of the two entries with one serial that R4.14 warns of, and the
+  tool of R8.16 never makes it. Example: Alice's lead agent `alice-web` has
+  the entry of 4.4, serial 1, and her machine is lost. Don signs a removal
+  with serial 2 and sends it to his own grange. Within the 5 seconds of R6.14
+  every grange remembers it, `alice-web` is on no board, and `/v1/mesh` lists
+  it with `key_serial` 2 and a `public_key_hash` of `null`. Whoever has the
+  machine puts a statement signed with the old key: 409, `key_removed`. They
+  put the entry of serial 1 again: 409, `key_serial_lower`. A week later Alice
+  has a new machine. Don makes her a new key, which the tool signs with serial
+  3, and every grange takes it; her lead agent signs with key serial 3 and is
+  back on the boards.
 
 ### 4.5 Statement
 
@@ -570,7 +638,8 @@ With ten agents named as these are it is 4214, and with none 3387.
 - **R4.17** A verified statement. A statement is verified when it is well
   formed, the grange remembers, in the statement's group, an entry for its
   `lead_agent` whose `key_serial` equals the statement's, and the signature
-  checks against that entry's `public_key` over the text of R4.15. `key_serial`
+  checks against that entry's `public_key` over the text of R4.15. A removal
+  has no key, so no statement is verified against one (R4.23). `key_serial`
   is in the statement so that a grange can tell a statement it cannot check
   yet, because the entry has not reached it, from one that fails. Example: the
   statement above verifies against the entry of 4.4. Change `busy` to `idle`,
@@ -746,7 +815,10 @@ puts an agent on a board.
   or 409. It remembers, in that group, an entry for the lead agent with the
   statement's `key_serial`, or 409: the refusal says which serial it remembers,
   or that it remembers none, so that the lead agent knows whether the entry has
-  to be put first or it has to sign with the newer key. The statement is
+  to be put first or it has to sign with the newer key. When what it remembers
+  for the lead agent is a removal (R4.23), that is 409 as well, with a code of
+  its own, whatever key serial the statement names: the lead agent has no key
+  until its super user signs one. The statement is
   verified (R4.17), or 403. It has not expired, and does not expire more than
   72 hours ahead (R4.20), or 409, and the refusal gives the statement's time
   and this grange's clock. It is newer than the newest this grange has taken
@@ -755,7 +827,7 @@ puts an agent on a board.
   failed, in words and as a code (R5.42), and changes nothing. The route is on the local API, with no
   authentication (R9.9), and answers 503 while the image is stale (R5.16).
 - **R5.42** What a refusal says (Don, 2026-12-23, for the names as well). A refusal of `PUT
-  /v1/statement` or of `PUT /v1/key` is a JSON object. `error` says in words
+  /v1/statement`, of `PUT /v1/key`, or of `DELETE /v1/key` is a JSON object. `error` says in words
   what failed, for a person. `refusal_reason` says it as a code, for a program,
   and each number the refusal speaks of is a field of its own, so no program
   has to read one out of the words. The words may change from one release to
@@ -765,20 +837,23 @@ puts an agent on a board.
   | status | `refusal_reason` | what failed | fields beside it |
   |---|---|---|---|
   | 413 | `body_too_large` | the body is over the limit for the route; it was not read | |
-  | 400 | `malformed` | the body is not JSON, comes with no length, or is not a well-formed statement or entry | |
+  | 400 | `malformed` | the body is not JSON, comes with no length, or is not a well-formed statement or entry; or it is a removal put with `PUT /v1/key`, or an entry with a key sent with `DELETE /v1/key` | |
   | 409 | `group_not_carried` | this grange does not carry the group | `groups`: the names of the groups it carries |
   | 409 | `group_without_superuser_key` | it carries the group with no super user key, so it takes nothing for it | |
   | 409 | `no_key_entry` | statement: it remembers no key entry for the lead agent | |
+  | 409 | `key_removed` | statement: what it remembers for the lead agent is a removal (R4.23) | `key_serial_remembered`: the removal's serial |
   | 409 | `key_serial_mismatch` | statement: it remembers an entry with another serial | `key_serial_remembered` |
   | 403 | `signature_invalid` | the signature does not check: a statement's against the lead agent's key, an entry's against the group's super user key | |
   | 409 | `expired` | statement: its time has passed by this grange's clock | `expires_at`, the statement's own; `grange_clock`, this grange's clock when it refused, in the same milliseconds |
   | 409 | `expires_too_far_ahead` | statement: it expires more than 72 hours ahead of this grange's clock | `expires_at`, `grange_clock` |
   | 409 | `not_newer` | statement: this grange has taken one as new or newer | `key_serial_taken`, `statement_serial_taken`: those of the newest it has taken |
   | 409 | `key_serial_lower` | entry: its serial is lower than the one remembered | `key_serial_remembered` |
-  | 409 | `too_many_lead_agents` | entry: it would be one lead agent more than the cap of R5.17 | `lead_agents_remembered` |
+  | 409 | `key_serial_not_higher` | removal: its serial is not higher than the one remembered, and it is not the removal remembered | `key_serial_remembered` |
+  | 409 | `too_many_lead_agents` | entry or removal: it would be one lead agent more than the cap of R5.17 | `lead_agents_remembered` |
 
-  The checks come in the order of R5.1 and R5.29, so a refusal names the first
-  that failed. The two views that take `group=` and `lead_agent=` (R5.19,
+  The checks come in the order of R5.1, R5.29, and R5.43, so a refusal names
+  the first that failed. The names `key_removed` and `key_serial_not_higher`
+  are Don's (2026-12-26). The two views that take `group=` and `lead_agent=` (R5.19,
   R5.36) refuse in the same form: `group_required` with `groups`, 400, when a
   grange that carries several groups is not told which; `group_not_carried`
   with `groups`, 404; and `malformed`, 400, for a name or an id that breaks the
@@ -898,7 +973,7 @@ says of its group is in one object, `group`. A repair request for the group
 
 ```json
 {
-  "proto": 3,
+  "proto": 4,
   "group": {
     "name": "default",
     "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
@@ -922,7 +997,7 @@ travels exactly as it was signed, with nothing added:
 
 ```json
 {
-  "proto": 3,
+  "proto": 4,
   "group": {
     "name": "default",
     "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
@@ -1068,7 +1143,9 @@ its own messages (R5.39).
   passed over, with no refusal and no count, because in a working mesh it has
   only come late: an entry or a statement that is not newer; a statement with a
   lower `key_serial` than the entry remembered, which a replaced key signed; a
-  statement whose `key_serial` this grange remembers no entry for yet; and a
+  statement whose `key_serial` this grange remembers no entry for yet; a
+  statement of a lead agent whose newest entry is a removal, which has no key
+  to be checked against (R4.23); and a
   statement that has expired, or expires too far ahead, by this grange's clock
   (R4.20). Whatever is passed over, an entry or a statement, is passed over
   before its signature is checked, so sending old ones costs a grange nothing,
@@ -1212,7 +1289,7 @@ none of them.
 
 ```json
 {
-  "grange": "djp3", "address": "100.64.0.5:7789", "proto": 3,
+  "grange": "djp3", "address": "100.64.0.5:7789", "proto": 4,
   "group": "default", "groups": ["default"],
   "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
   "incarnation": 1763323200123, "counter": 418, "cursor": 381,
@@ -1224,10 +1301,11 @@ none of them.
                 "recheck_seconds": 30.0, "polls": 135, "consecutive_unchanged_polls": 134},
   "local_api": {"long_polls": 1, "statements_put": 147, "last_put_age_s": 7.2},
   "lead_agents": [
-    {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12,
-     "expires_at": 1798034700000, "agents": 2},
-    {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 40,
-     "expires_at": null, "agents": null}
+    {"lead_agent": "alice-web", "key_serial": 1,
+     "public_key_hash": "sha256:ae13063781f37313185ce6770215bd0d293e925d6a6cfe0e9de626b8ce8e9e3d",
+     "statement_serial": 12, "expires_at": 1798034700000, "agents": 2},
+    {"lead_agent": "bob-docs", "key_serial": 2, "public_key_hash": "sha256:…",
+     "statement_serial": 40, "expires_at": null, "agents": null}
   ],
   "gossip": {
     "sent": {"push": 1630, "repair": 1359, "probe": 2}, "outstanding": 0,
@@ -1268,7 +1346,7 @@ none of them.
 | `group`, `groups` | the group this answer is about (R5.19), and every group this grange carries, in the order `GRANGE_GROUPS` gives them |
 | `incarnation`, `counter` | of this grange's own entry (4.2), the same in every group |
 | `group_superuser_public_key_hash` | what this grange sends under that name for this group (R5.34) |
-| `lead_agents` | one for each lead agent of this group whose key entry this grange remembers (R4.14), in order of id: `lead_agent`, the id; `key_serial`, the entry's serial; `statement_serial`, that of the newest statement this grange has taken under that key, and 0 when there is none (R4.19); `expires_at` and `agents`, when the statement it holds expires and how many agents that lists, both null when it holds none |
+| `lead_agents` | one for each lead agent of this group whose key entry this grange remembers (R4.14), in order of id: `lead_agent`, the id; `key_serial`, the entry's serial; `public_key_hash`, `sha256:` and the SHA-256 of the key's 1312 bytes in 64 hex digits, written as `group_superuser_public_key_hash` is (R5.34), and `null` when the entry is a removal (R4.23; the name is Don's, 2026-12-26); `statement_serial`, that of the newest statement this grange has taken under that key, and 0 when there is none (R4.19); `expires_at` and `agents`, when the statement it holds expires and how many agents that lists, both null when it holds none |
 | `cursor` | the board's cursor (R5.6) |
 | `uptime_s` | since this grange started |
 | `image` | `commit`: what the image was built from. `tag`: the kill-switch tag. `tag_commit`: the commit the tag last resolved to, null before the first poll. `verdict`: what the most recent poll found, `fresh`, `ahead`, or `unverifiable` (it could not tell, and the earlier state stands), and `unknown` before the first poll or with the check skipped |
@@ -1374,7 +1452,7 @@ the eleven granges are shown.
 
 ```json
 {
-  "proto": 3,
+  "proto": 4,
   "group": {
     "name": "default",
     "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
@@ -1405,6 +1483,9 @@ the eleven granges are shown.
     in a repair (R5.10). `key_entries` holds the key entry this grange
     remembers for `<id>`, and `lead_agent_statements` the statement it holds of
     it, each written whole, as it would be sent.
+  - A removal. When what this grange remembers for `<id>` is a removal
+    (R4.23), `key_entries` holds the removal, with `null` for its key, and
+    `lead_agent_statements` is empty.
   - Less than that held. When this grange remembers an entry for `<id>` and
     holds no statement of it, because none has come or the last has expired
     (R4.20), `lead_agent_statements` is empty. When it remembers no entry for
@@ -1666,7 +1747,8 @@ is stale (R5.16).
   grange remembers for the same lead agent (R4.14), or 409. It is for a lead
   agent this grange remembers an entry for, or there is room for one more
   under the cap of R5.17, or 409, which is counted as R5.17 says. Which lead agent the entry is for does not
-  matter. A refusal says which of these failed, in words and as a code (R5.42),
+  matter. A removal (R4.23) is not put here: it is refused with 400, and the
+  words name `DELETE /v1/key` (R5.43). A refusal says which of these failed, in words and as a code (R5.42),
   and changes nothing.
 - **R5.30** Taking it. Grange answers 204 and remembers the entry (R4.14). If
   its serial is higher than that of the entry remembered, or none was
@@ -1674,8 +1756,8 @@ is stale (R5.16).
   is pushed at once to all neighbours (R6.23). The same entry put again changes
   nothing here and is pushed again all the same, which is how the super user
   tries once more when a push may have been lost. A grange remembers one entry
-  for a lead agent, and a newer one replaces it. No route removes an entry
-  (R9.17).
+  for a lead agent, and a newer one replaces it. A key is taken away by a
+  removal, which has a route of its own (R5.43).
 - **R5.31** Not kept, and brought back. Entries are held in memory, like
   everything else a grange knows (R6.17). After a restart a grange remembers
   none. It asks for none by name: the digest in its first repair lists no lead
@@ -1687,7 +1769,38 @@ is stale (R5.16).
   board its `key`, the key entry its statement was checked against (R5.9). A
   lead agent with a key entry and no statement is not on the board. `/v1/mesh`
   lists every lead agent this grange remembers an entry for, with the entry's
-  serial (R5.20), and `/v1/mesh/gossip` gives one entry whole (R5.36).
+  serial and the hash of its key, which is `null` when the entry is a removal
+  (R5.20), and `/v1/mesh/gossip` gives one entry whole (R5.36), a removal
+  included.
+- **R5.43** Removing a key (Don, 2026-12-26).
+
+  `DELETE /v1/key`
+
+  The body is one removal (R4.23), for any lead agent of a group this grange
+  carries. The route is on the local API only, with no authentication (R9.9),
+  and answers 503 while the image is stale (R5.16). Grange takes the removal
+  only when all of these hold, and checks them in this order. The body is at
+  most 8 KiB, or it is refused with 413 before it is read. It is a well-formed
+  entry (R4.11) whose `public_key` is `null`, or 400: an entry with a key is
+  put with `PUT /v1/key`. This grange carries the removal's group, with a super
+  user key for it, or 409. It is verified (R4.12), or 403. Its serial is higher
+  than that of the entry this grange remembers for the lead agent, or it is the
+  removal this grange already remembers, or 409 with the serial remembered. It
+  is for a lead agent this grange remembers an entry for, or there is room for
+  one more under the cap of R5.17, or 409. Grange then answers 204. A removal
+  with a higher serial, or the first thing remembered for its lead agent,
+  takes the place of the entry: the statement held of that lead agent is
+  dropped, the cursor moves when there was one, and the removal is pushed at
+  once to all neighbours (R6.23). The removal already remembered changes
+  nothing and is pushed again all the same, as R5.30 says of an entry. A
+  grange that remembers nothing for the lead agent takes the removal too: it
+  cannot know that no other grange has the entry, and remembering the removal
+  is what keeps the entry out when it comes. A refusal says which check
+  failed, in words and as a code (R5.42), and changes nothing. Nothing that a
+  program on the machine can send takes a key away but what the group's super
+  user signed, and forgetting an entry on one grange would last only until
+  the next grange handed it back (R5.40). The removal is not kept across a
+  restart, and is brought back as an entry is (R5.31, R9.17).
 
 Example. Don is the super user of `default`, and every teammate's `.env` has
 his public key for it. He holds the entries and puts them all to his own
@@ -1721,6 +1834,19 @@ grange.
    statement that the first key signed, if the device has one that has not
    expired. Erin's board shows that statement until her grange's first repair
    brings entry 2, which drops it (R9.17).
+9. Alice's lead agent has put a statement signed with key 2, and every grange
+   holds it. Her machine is lost. Don signs a removal for `alice-web` with
+   serial 3 and sends it to his own grange with `DELETE /v1/key` (R5.43): 204,
+   and within the 5 seconds every grange remembers the removal and has dropped
+   the statement. `/v1/mesh` on each lists `alice-web` with `key_serial` 3 and
+   a `public_key_hash` of `null`. A statement signed with key 2 is put to
+   Bob's grange: 409, `key_removed`. Entry 2 is put to Bob's grange again: 409,
+   `key_serial_lower`. Sent in a message, both are passed over.
+10. Alice has a new machine. Don signs a new key for `alice-web` with serial 4
+    and puts the entry to his own grange: 204, and within the 5 seconds every
+    grange has taken it in the removal's place. Her lead agent's first
+    statement under it, with key serial 4, is on every board within 5 seconds
+    of being put (R4.23).
 
 ## 6. Behaviour
 
@@ -2223,11 +2349,12 @@ lists is its concern (R5.4).
   start every 2 seconds, so that grew without limit: about 400 MiB of
   kernel cache charged to the container after ten days, while the grange
   itself held 38 MiB.
-- **R8.16** The super user's tool. Two commands in `docker/`, on a super user's
-  machine: `make new-key` makes a lead agent's key and its entry, and `make
-  reload-key` makes a new entry for a key that already exists. Each puts the
-  entry to the local grange, from where gossip takes it to every grange of the
-  group (R5.30). They run `tools/grange_key.py` on the host, with the standard
+- **R8.16** The super user's tool. Three commands in `docker/`, on a super
+  user's machine: `make new-key` makes a lead agent's key and its entry, `make
+  reload-key` makes a new entry for a key that already exists, and `make
+  remove-key` makes a removal (R4.23). Each sends what it made to the local
+  grange, from where gossip takes it to every grange of the group (R5.30,
+  R5.43). They run `tools/grange_key.py` on the host, with the standard
   library and the `openssl` command, version 3.5 or later (R8.8). Nothing of it
   is in the image, no grange runs it, and it talks to no password manager.
   - `make new-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
@@ -2252,6 +2379,13 @@ lists is its concern (R5.4).
     with `REPLACE=1`, and with nothing else. It leaves the entry file in the
     same directory as `new-key` would, and writes over the one of that serial
     when there is one: an entry is no secret.
+  - `make remove-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>` (Don,
+    2026-12-26). It makes no key and reads none of the lead agent's. It signs
+    a removal for the lead agent and sends it to the local grange with `DELETE
+    /v1/key` (R5.43). It leaves one file in the lead agent's directory,
+    `<id>-removal-<serial>.json`, which is what the super user sends again when
+    every grange has forgotten the removal (R9.17). It deletes nothing: the
+    entry files stay, and so does a private key file that is there.
   - The group. `GROUP=<name>` says which group the entry is for. It may be left
     out when the local grange carries one group.
   - Signing and putting. The tool works out the serial. It is the one given as
@@ -2268,7 +2402,15 @@ lists is its concern (R5.4).
     signs would be refused until it signed with the new one. When that entry
     has another key, the key being signed is a new key, and the serial is one
     more. When there is no entry, the serial is 1. So a new serial is for a new
-    key, and for nothing else. An entry with the serial and the key of one a
+    key, and for nothing else but a removal and the key that follows one. A
+    removal counts as that lead agent's newest entry wherever the tool looks,
+    the removal files under `OUT=` included. When the newest is a removal,
+    `new-key` and `reload-key` give the next serial whichever key is signed,
+    which is how a lead agent is given a key again (R4.23). `remove-key` gives
+    the next serial after an entry with a key, and the removal's own serial
+    when the newest is already a removal, so that a removal made again is the
+    same removal. With no entry anywhere for the lead agent it stops, unless
+    `SERIAL=` says which serial the removal is to have. An entry with the serial and the key of one a
     grange remembers changes nothing there, and a grange that has forgotten it
     takes it (R4.14). Two entries with one serial and different keys are what
     R4.14 warns against, and the tool never makes them. The tool writes the
@@ -2280,7 +2422,9 @@ lists is its concern (R5.4).
     there, with nothing put, no entry written, and a key that `new-key` had
     just made removed. Otherwise it writes the entry file, puts the entry to
     the local grange with `PUT /v1/key`, and says what the grange answered and
-    which serial the grange now remembers for the lead agent.
+    which serial the grange now remembers for the lead agent. A removal goes
+    the same way: its signed text is that of R4.23, its file is the removal
+    file, and it is sent with `DELETE /v1/key`.
   - The files and the secrets. The directory must be outside the repository's
     checkout, wherever a link in its path leads, and it is made readable by its
     owner alone. One run for an id works in it at a time, and a second is
@@ -2313,7 +2457,14 @@ lists is its concern (R5.4).
     serial 1 again. His grange answers 204, and every grange takes it. The lead
     agent's statements, signed as before with key serial 1, are taken again,
     and nothing on Alice's machine had to change. Don deletes the file he was
-    sent.
+    sent. Later still Alice's machine is lost, and Don runs `make remove-key
+    ID=alice-web SUPERUSER_PRIVATE_KEY=~/keys/superuser-private.pem`. He is
+    asked for the super user key's passphrase, once. The tool finds serial 1
+    as the newest entry, signs a removal with serial 2, and writes
+    `alice-web-removal-2.json`; his grange answers 204, and within the 5
+    seconds every grange has dropped her statement. When she has a new
+    machine he runs `make new-key ID=alice-web` again, having moved the old
+    private key file away, and the new key is signed with serial 3.
 - **R8.17** A program that signs a list and puts it.
   `tools/grange_statement.py`, run on a host with `openssl` 3.5 or later. It is
   given a group, a lead agent id, the serial and the file of that lead agent's
@@ -2426,15 +2577,25 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   that whoever holds the private key of that group's super user signed that
   public key for that id in that group, and that is all that puts a statement
   in a group. Neither proves which grange or device it came through, and
-  nothing needs to. An entry cannot be withdrawn, but a later one replaces it:
+  nothing needs to. A signature cannot be taken back, but a later entry
+  replaces an earlier one:
   a grange that has taken an entry with a higher serial for a lead agent takes
   no older one, and drops the statement the older key signed (R4.14). The older
   entry still verifies. A grange that has just started remembers nothing, and
   takes the older entry, and with it a statement the older key signed that has
   not expired, from a device with the tag that reaches it first; its first
-  repair brings the newer entry, which drops them (R5.40). A lead agent is
-  removed the same way: its group's super user signs an entry for its id with
-  the next serial and a key that nobody holds. Neither a super user's public
+  repair brings the newer entry, which drops them (R5.40). A lead agent's key
+  is removed the same way (Don, 2026-12-26): its group's super user signs a
+  removal, an entry for its id with the next serial and no key (R4.23), and
+  sends it to any grange (R5.43). What keeps a removed key out is that granges
+  remember the removal, and they remember it only while they run (R6.17). A
+  grange that has just started takes the removed entry from whoever reaches it
+  first, as it takes any older one, until its first repair brings the
+  removal. And if every grange of a group has restarted since the removal,
+  none remembers it: the removed entry is then taken again from whoever puts
+  it, with what its key signs. The super user sends the removal again, from
+  the file the tool left (R8.16), as an entry is put again (R5.31); whoever
+  holds the removed key may be the faster of the two. Neither a super user's public
   key, nor an entry, nor a statement is a secret. Whoever holds the private key
   of a group's super user can give any lead agent of that group a new key, and
   that key's safety is the group's. It reaches no further: a key signed into
@@ -2510,7 +2671,17 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   `docker/tests/statement_example.json` (R4.10 to R4.12, R5.29); an entry with
   a higher serial taken, pushed on, and dropping the statement the older key
   signed, an older one refused when put and passed over from gossip, and the
-  same one changing nothing (R4.14, R5.30); a statement's signed text built
+  same one changing nothing (R4.14, R5.30); a removal's signed text built from
+  its fields and unlike an entry's, a removal well formed and verified, taken
+  with a higher serial and as the first thing remembered, dropping the
+  statement and pushed on, refused with a serial that is not higher, the same
+  one changing nothing, the removed entry refused when put and passed over
+  from gossip, a statement of the lead agent refused when put and passed over
+  from gossip with nothing else in the message refused, an entry with a
+  higher serial giving the lead agent a key again, each refusal of `DELETE
+  /v1/key` in its order, a removal put with `PUT /v1/key` and an entry with a
+  key sent with `DELETE /v1/key` refused, and `public_key_hash` in `/v1/mesh`
+  (R4.23, R5.20, R5.43); a statement's signed text built
   from its fields, the example statement of 4.5 checked as it is written in
   that file, and each change to it that R4.17 names failing (R4.15 to R4.17); a
   statement for another group than the object it sits in, and one put to a
@@ -2572,6 +2743,11 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   - an entry with a higher serial put to a grange takes the statement the first
     key signed off every board within 5 seconds, and the first entry put again
     is refused with 409 (R4.14);
+  - a removal sent to one grange takes the lead agent off every board within 5
+    seconds and is remembered by every grange, as `/v1/mesh` shows; a statement
+    the removed key signs and the removed entry are refused with 409 by a
+    grange the removal was not sent to; and an entry with a higher serial puts
+    the lead agent's next statement on every board (R4.23, R5.43);
   - a statement signed with a key that no super user signed, and one under a
     lead agent's id signed with another lead agent's key, are refused with 403
     and reach no board (R5.1);
@@ -2690,7 +2866,11 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   `GRANGE_SUPERUSER_PUBLIC_KEY` when that is empty; `new-key` refusing to write
   over a private key; an `OUT` inside the checkout refused, and one that leads
   there by a link; a second run for an id turned away while the first goes on;
-  `REPLACE` passed on for 1 alone; `.env` values with a comment after them, and
+  `REPLACE` passed on for 1 alone; `remove-key` giving a removal with the next
+  serial, verified by grange's own check and taken by an in-process grange,
+  which then holds no statement of the lead agent; `remove-key` run again
+  giving the same serial, and `new-key` and `reload-key` after it the next;
+  `remove-key` stopped when there is no entry anywhere and no `SERIAL`; `.env` values with a comment after them, and
   in quotes, read as compose reads them; the directory and the files written
   readable by their owner alone; and no passphrase or private key in what the
   tool prints. CI's hosts have an older `openssl`, so these run where the tool
@@ -2791,6 +2971,10 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 84 | when the tag of a device is checked (Don, 2026-12-23) | before anything its request says is read, so a device without the tag gets the same 403 whatever it sends (R5.13) | after the `proto`, the group, the super user key, and the schema, as the code first had it, where the answers told such a device all four |
 | 85 | what a refused put says (Don, 2026-12-23, and for the names) | the words as `error`, a code as `refusal_reason`, and each number as a field of its own (R5.42) | words alone, which the lead agent's program had to match to know what to do next |
 | 86 | how many granges a user runs (Don, 2026-12-26) | one, or as many as they want, each with an id of its own and on a machine of its own; a grange has no key, and what a user holds is a lead agent's private key (R3.1, R9.21) | one grange for each user, as R3.1 had it from the first text, when a grange's id was also the name its agents went under |
+| 87 | removing a lead agent's key (Don, 2026-12-26) | a removal: a key entry with no key and a higher serial, signed by the group's super user, carried by gossip, and remembered by every grange as that lead agent's newest entry. The removed entry is refused as older, and a later entry with a higher serial gives the lead agent a key again (R4.23) | forgetting the entry on one grange with no signature, which the next grange undoes within seconds and any program on the machine could ask for; retiring the id for good; remembering the removal for a set time and then taking the old entry again, or not remembering it at all; an entry with the next serial and a key that nobody holds, as R9.17 had it, which leaves the lead agent looking like any other |
+| 88 | how a removal is sent and written (Don, 2026-12-26) | `DELETE /v1/key` with the removal as its body (R5.43); `"public_key": null` in the signed fields; and `make remove-key`, which signs one and sends it (R8.16) | `PUT /v1/key` taking a removal as one more entry, and `PUT /v1/key/removal`; a field `key_removed` or `removed` in place of `public_key`; the route alone, with the command left for later |
+| 89 | the names a removal brings (Don, 2026-12-26) | `public_key_hash` for each lead agent in `/v1/mesh`, `null` after a removal (R5.20); the refusal codes `key_removed` for a statement and `key_serial_not_higher` for a removal (R5.42) | `key_removed` or `has_public_key` as a true or false field in `/v1/mesh`; `no_key_entry` and `key_serial_lower`, the codes there were, used for these too |
+| 90 | the release and the protocol number (Don, 2026-12-26) | release 1.3.0, with `proto` 4, so that granges of two releases refuse each other with 409 and count it (R5.11) | `proto` left at 3, where a grange of 1.2.0 refuses a message with a removal in it as malformed |
 
 ## 12. Open items
 
@@ -3110,3 +3294,18 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   key a user holds. Section 1 and the term `agent` say that farm reports Codex
   sessions as well as Claude Code's. Decision 86. No requirement is new, and
   nothing in the code changes.
+- **2026-12-26, removing a lead agent's key.** For release 1.3.0. Don asked
+  for a way to remove a signed key, and each choice is his, made that day in
+  answer to questions (decisions 87 to 90). A removal is a key entry with
+  `null` for its key and a higher serial, signed by the group's super user,
+  with a signed text of its own (R4.23). It is sent with `DELETE /v1/key`
+  (R5.43), spreads and is remembered as any entry is, drops the lead agent's
+  statement, and bans nothing: a later entry with a higher serial gives the
+  lead agent a key again. `/v1/mesh` gives `public_key_hash` for each lead
+  agent, `null` for a removed one (R5.20). Two refusal codes are new,
+  `key_removed` and `key_serial_not_higher` (R5.42). `make remove-key` signs a
+  removal and sends it (R8.16). `proto` becomes 4. New R4.23 and R5.43. Changed
+  R4.11, R4.12, R4.14, R4.17, R5.1, R5.29, R5.30, R5.33, R5.36, R5.41, R5.42,
+  R8.16, R9.17, R10.1, R10.2, and R10.8, and the term `removal`. R9.17 no
+  longer says that an entry cannot be withdrawn, and says what a removal does
+  not survive: every grange of the group restarting.
