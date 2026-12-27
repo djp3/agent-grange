@@ -17,6 +17,8 @@ Rules implemented here:
          statement the older key signed
   R4.17  a statement is checked against the entry with its key serial
   R4.19  the newer statement, and the serials of the newest taken
+  R4.23  a removal: a key entry with no key, taken with a higher serial, after
+         which the lead agent has no key here
   R4.20  a statement is dropped when it expires, and none is taken that has
          expired or expires more than 72 hours ahead
   R5.1   what is taken through PUT /v1/statement, in order
@@ -27,6 +29,7 @@ Rules implemented here:
   R5.17  the caps, and trimming to them
   R5.29  what is taken through PUT /v1/key, in order
   R5.36  what gossip carries about one lead agent, for the local API
+  R5.43  what is taken through DELETE /v1/key, in order
   R5.40  the digest of lead agents, and what a requester lacks
   R5.41  what in a message refuses the whole of it, and what is passed over
   R6.4-7 expiry, leaving, the forget map, restart by a greater incarnation
@@ -59,12 +62,14 @@ GROUP_REQUIRED = "group_required"
 GROUP_NOT_CARRIED = "group_not_carried"
 GROUP_WITHOUT_SUPERUSER_KEY = "group_without_superuser_key"
 NO_KEY_ENTRY = "no_key_entry"
+KEY_REMOVED = "key_removed"
 KEY_SERIAL_MISMATCH = "key_serial_mismatch"
 SIGNATURE_INVALID = "signature_invalid"
 EXPIRED = "expired"
 EXPIRES_TOO_FAR_AHEAD = "expires_too_far_ahead"
 NOT_NEWER = "not_newer"
 KEY_SERIAL_LOWER = "key_serial_lower"
+KEY_SERIAL_NOT_HIGHER = "key_serial_not_higher"
 TOO_MANY_LEAD_AGENTS = "too_many_lead_agents"
 
 
@@ -119,7 +124,7 @@ class _Group:
         self.name = name
         self.peers: dict = {}             # grange id -> _Peer, for every grange but this one
         self.forget: dict = {}            # grange id -> ((incarnation, counter), removed_at, why)
-        self.key_entries: dict = {}       # lead agent id -> the newest KeyEntry taken (R4.14)
+        self.key_entries: dict = {}       # lead agent id -> the newest KeyEntry taken (R4.14), a removal or not
         self.statements: dict = {}        # lead agent id -> the Statement held (R4.19)
         self.taken: dict = {}             # lead agent id -> (key_serial, statement_serial), newest taken
         self.overflow = 0                 # ids ignored beyond the caps
@@ -355,7 +360,12 @@ class Store:
         """A verified key entry, put to this grange or come by gossip (R4.14).
         True if what is remembered changed. One that is put is taken when its
         serial is not lower; one from gossip when it is higher, or the first.
-        A higher serial drops the statement the older key signed."""
+        A higher serial drops the statement the older key signed. A removal
+        is an entry with no key and goes the same way (R4.23), and gives way
+        only to a higher serial: remove_key() has already turned away a
+        removal whose serial is not higher, and put_key() an entry with the
+        serial of a removal remembered, so two entries with one serial taken
+        here as the one put last both have a key (R4.14)."""
         lead = entry.lead_agent
         remembered = g.key_entries.get(lead)
         if remembered is None:
@@ -389,6 +399,9 @@ class Store:
         """PUT /v1/key (R5.29, R5.30): the checks in their order, then the
         entry taken. Refusal if one fails. True if what is remembered changed."""
         events: list = []
+        if entry.removed:
+            raise Refusal(400, "this is a removal: it has null for its public key, and is sent with DELETE /v1/key",
+                          reason=MALFORMED)
         with self._lock:
             key = self._key_for_a_put(entry.group, "key entry")
             if not entry.verified_by(key):
@@ -400,7 +413,36 @@ class Store:
                 raise Refusal(409, f"the entry has serial {entry.key_serial}, and this grange remembers serial "
                                    f"{remembered.key_serial} for {entry.lead_agent}",
                               reason=KEY_SERIAL_LOWER, key_serial_remembered=remembered.key_serial)
+            if remembered is not None and remembered.removed and entry.key_serial == remembered.key_serial:
+                raise Refusal(409, f"the entry has serial {entry.key_serial}, the serial of the removal this grange "
+                                   f"remembers for {entry.lead_agent}; a key after a removal needs a higher one",
+                              reason=KEY_SERIAL_NOT_HIGHER, key_serial_remembered=remembered.key_serial)
             changed = self._take_key(g, entry, None, events, put=True)
+        self._dispatch(events)
+        return changed
+
+    def remove_key(self, removal: KeyEntry) -> bool:
+        """DELETE /v1/key (R5.43): the checks in their order, then the removal
+        taken in the place of the entry. Refusal if one fails. True if what is
+        remembered changed. The removal already remembered is pushed again and
+        changes nothing."""
+        events: list = []
+        if not removal.removed:
+            raise Refusal(400, "this is no removal: it has a public key, and an entry with one is put with "
+                               "PUT /v1/key", reason=MALFORMED)
+        with self._lock:
+            key = self._key_for_a_put(removal.group, "removal")
+            if not removal.verified_by(key):
+                raise Refusal(403, "the removal is not signed by that group's super user", reason=SIGNATURE_INVALID)
+            g = self._group(removal.group)
+            self._drop_expired(g, self.now_ms())
+            remembered = g.key_entries.get(removal.lead_agent)
+            if remembered is not None and removal.key_serial <= remembered.key_serial and not (
+                    remembered.removed and removal.key_serial == remembered.key_serial):
+                raise Refusal(409, f"the removal has serial {removal.key_serial}, and this grange remembers serial "
+                                   f"{remembered.key_serial} for {removal.lead_agent}; a removal needs a higher one",
+                              reason=KEY_SERIAL_NOT_HIGHER, key_serial_remembered=remembered.key_serial)
+            changed = self._take_key(g, removal, None, events, put=True)
         self._dispatch(events)
         return changed
 
@@ -453,6 +495,10 @@ class Store:
             if entry is None:
                 raise Refusal(409, f"this grange remembers no key entry for {stmt.lead_agent} in {stmt.group}; "
                                    f"the entry has to be put first", reason=NO_KEY_ENTRY)
+            if entry.removed:
+                raise Refusal(409, f"the key of {stmt.lead_agent} in {stmt.group} was removed, with serial "
+                                   f"{entry.key_serial}; its group's super user has to sign it a key again",
+                              reason=KEY_REMOVED, key_serial_remembered=entry.key_serial)
             if entry.key_serial != stmt.key_serial:
                 raise Refusal(409, f"the statement names key serial {stmt.key_serial}, and this grange remembers "
                                    f"key serial {entry.key_serial} for {stmt.lead_agent}",
@@ -504,8 +550,8 @@ class Store:
             if newest is not None and stmt.version() <= newest:
                 continue                                      # not newer: passed over before any check
             entry = entries.get(stmt.lead_agent)
-            if entry is None or entry.key_serial != stmt.key_serial:
-                continue                                      # a replaced key, or an entry not here yet
+            if entry is None or entry.removed or entry.key_serial != stmt.key_serial:
+                continue                                      # a replaced key, a removed one, or an entry not here yet
             if self._too_old_or_far(stmt, now_ms) is not None:
                 continue
             if not stmt.verified_by(entry):
@@ -778,6 +824,7 @@ class Store:
                 serial = g.key_entries[lead].key_serial
                 taken, stmt = g.taken.get(lead), self._held(g, lead, now_ms)
                 leads.append({"lead_agent": lead, "key_serial": serial,
+                              "public_key_hash": g.key_entries[lead].public_key_hash(),
                               "statement_serial": taken[1] if taken is not None and taken[0] == serial else 0,
                               "expires_at": None if stmt is None else stmt.expires_at,
                               "agents": None if stmt is None else len(stmt.agents)})

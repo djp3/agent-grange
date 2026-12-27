@@ -75,6 +75,13 @@ class Signer:
         return KeyEntry(group=group, lead_agent=lead_agent, key_serial=key_serial, public_key=public_key,
                         sig=self.sign(text))
 
+    def removal(self, lead_agent: str, group: str = "default", key_serial: int = 2) -> KeyEntry:
+        """A removal of `lead_agent`'s key (R4.23), signed by this key as its
+        group's super user: a key entry with no key, over a text of its own."""
+        text = keys.removal_text(keys.FORMAT_VERSION, group, lead_agent, key_serial)
+        return KeyEntry(group=group, lead_agent=lead_agent, key_serial=key_serial, public_key=None,
+                        sig=self.sign(text))
+
     def statement(self, lead_agent: str, statement_serial: int, expires_at: int, agents=(), group: str = "default",
                   key_serial: int = 1) -> Statement:
         """A statement signed by this key as the lead agent's own."""
@@ -94,11 +101,20 @@ class Lead:
         self.signer = Signer()
         self.entry = superuser.entry(lead_agent, group, self.signer.public, key_serial)
         self.serial = 0
+        self.newest = key_serial              # the serial of the newest entry signed for it, a removal or not
+
+    def removal(self) -> KeyEntry:
+        """A removal of this lead agent's key, with the next key serial
+        (R4.23). The lead agent keeps its key pair, and what it signs goes on
+        naming the serial that key had."""
+        self.newest += 1
+        return self.superuser.removal(self.id, self.group, self.newest)
 
     def new_key(self) -> KeyEntry:
         """A new key pair, and its entry with the next key serial."""
         self.signer = Signer()
-        self.key_serial += 1
+        self.newest += 1
+        self.key_serial = self.newest
         self.serial = 0
         self.entry = self.superuser.entry(self.id, self.group, self.signer.public, self.key_serial)
         return self.entry

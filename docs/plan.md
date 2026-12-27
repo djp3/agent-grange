@@ -666,6 +666,30 @@ the records, and `farm_stale` they speak of are what this phase replaces.
    each lead agent's key and hands it over, and farm, frolic, and grange-viz
    move to the new routes together.
 
+## Phase 12: release 1.3.0, removing a lead agent's key
+
+On the branch `remove-key`, started on 2026-12-26 from release 1.2.0 and the
+documentation commits after it. Don asked for a way to remove a signed key and
+answered each question of design that day (decisions 87 to 90). `proto` is 4,
+so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
+1.2.0 does: the tag moves and every grange of a group moves with it.
+
+1. The requirement text: R4.23, a removal, and R5.43, `DELETE /v1/key`, with
+   the changes they bring to R4.11 to R4.17, section 5.1, R5.42, 5.5, 5.6,
+   R8.16, R9.17, and section 10, and two more steps in the example of 5.6.
+2. The core: `keys.py` (the signed text of a removal), `model.py` (a key entry
+   whose key may be null), `state.py` (a removal taken with a higher serial,
+   the statement dropped, a statement of a removed lead agent refused or
+   passed over, `public_key_hash` in the view), `api_local.py`
+   (`DELETE /v1/key`), `config.py` (`proto` 4).
+3. The unit tests: `test_removal.py`, the replay of 5.6 with its ten steps,
+   and the tests that named `proto` 3 or the old row of `lead_agents`.
+4. The tool: `make remove-key`, and the serial after a removal (R8.16).
+5. The plain driver's scenario for a removal, and both drivers on `proto` 4.
+6. The READMEs.
+7. Rollout, with Don present, as step 7 of phase 11. A lead agent such as farm
+   reads the new code `key_removed`, and grange-viz reads `public_key_hash`.
+
 ## External dependencies
 
 | who | needs to do | by phase |
@@ -732,6 +756,8 @@ the records, and `farm_stale` they speak of are what this phase replaces.
 | R5.39 to R5.41, R5.11 as changed: groups, one a message; the digest of lead agents; the order of merging | 11 | `test_config.py`, `test_api_gossip.py`, `test_gossip.py`, the second-group scenario of the plain driver |
 | R6.23, R10.5 as changed: what is pushed on and what repair carries | 11 | `test_gossip.py`, `test_mesh.py`, `make test-sim` |
 | R8.16 as changed, R8.17, R10.8: the two tools | 11 | `test_grange_key.py`, `test_grange_statement.py` on a host with `openssl` 3.5; the plain driver, inside the image |
+| R4.23, R5.43, and R4.11 to R4.17, R5.1, R5.29 to R5.33, R5.36, R5.41, R5.42 as changed: a removal of a lead agent's key | 12 | `test_removal.py`, `test_api_local.py`, replay of 5.6, the removal scenario of the plain driver |
+| R8.16 as changed, R10.8: `make remove-key` | 12 | `test_grange_key.py` on a host with `openssl` 3.5; the plain driver, inside the image |
 
 ## Risks and how the plan handles them
 

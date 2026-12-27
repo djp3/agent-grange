@@ -22,7 +22,7 @@ replace = dataclasses.replace
 
 # The repair request of 5.3, as the requirements write it.
 REPAIR_REQUEST = {
-    "proto": 3,
+    "proto": 4,
     "group": {
         "name": "default",
         "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
@@ -47,7 +47,7 @@ def message_json(**fields) -> dict:
     group = {"name": "default", "group_superuser_public_key_hash": None, "sending_grange": "alice",
              "granges": {}, "key_entries": [], "lead_agent_statements": []}
     group.update(fields)
-    return {"proto": 3, "group": group}
+    return {"proto": 4, "group": group}
 
 
 def changed(original: dict, **fields) -> dict:
@@ -95,7 +95,7 @@ class JsonTest(Checks):
         """R9.10: a body that is not valid JSON is refused with 400. A body may
         be 1 MiB (R5.1, R5.17), and all of it may be opening brackets."""
         for raw in (b"[" * 400_000, b'{"a":' * 200_000, b"[" * 400_000 + b"]" * 400_000,
-                    b'{"proto":3,"group":{"name":"default","granges":' + b"[" * 400_000):
+                    b'{"proto":4,"group":{"name":"default","granges":' + b"[" * 400_000):
             try:
                 decode_json(raw)
             except ValidationError as e:
@@ -236,7 +236,8 @@ class KeyEntryTest(Checks):
         cases += [changed(ENTRY, key_serial=n) for n in (0, -1, "1", True, 1.0, 1.5, None, [1], 9007199254740992,
                                                          1 << 63, 10 ** 30)]
         cases += [changed(ENTRY, public_key=k) for k in (key[:-1], key + "A", key.replace("ml-dsa-44", "ed25519"),
-                                                         key[len("ml-dsa-44:"):], None, 5, "x" * 1762, "", sig)]
+                                                         key[len("ml-dsa-44:"):], 5, "x" * 1762, "", sig, False, 0,
+                                                         "null", [None])]       # null itself is a removal (R4.23)
         cases += [{**ENTRY, "sig": s} for s in (sig[:-1], sig + "=", sig[:-4], "", None, 7, key, [sig])]
         # the names this form had in release 1.1.0, when a key named a grange
         cases += [{"signed": {"format_version": 1, "group": "default", "grange": "alice-web", "key_serial": 1,
@@ -616,7 +617,7 @@ class GossipMessageTest(Checks):
 
     def test_the_repair_request_of_5_3(self):
         msg = parse_gossip(REPAIR_REQUEST)
-        self.assertEqual((msg.proto, msg.group, msg.sender), (3, "default", "alice"))
+        self.assertEqual((msg.proto, msg.group, msg.sender), (4, "default", "alice"))
         self.assertEqual(msg.superuser_hash, SUPERUSER_HASH)
         self.assertEqual(msg.granges, {"alice": GrangeEntry(1763323200123, 418, False),
                                        "djp3": GrangeEntry(1763300000000, 77, False)})
@@ -652,10 +653,10 @@ class GossipMessageTest(Checks):
 
     def test_a_message_built_here_is_written_the_same_way(self):
         entry, stmt = parse_key_entry(ENTRY), parse_statement(STATEMENT)
-        msg = GossipMessage(proto=3, group="default", sender="djp3", granges={"djp3": GrangeEntry(1763323200123, 418)},
+        msg = GossipMessage(proto=4, group="default", sender="djp3", granges={"djp3": GrangeEntry(1763323200123, 418)},
                             digest={"alice-web": (1, 12)}, key_entries=(entry,), statements=(stmt,),
                             superuser_hash=SUPERUSER_HASH)
-        self.assertEqual(msg.to_json(), {"proto": 3, "group": {
+        self.assertEqual(msg.to_json(), {"proto": 4, "group": {
             "name": "default", "group_superuser_public_key_hash": SUPERUSER_HASH, "sending_grange": "djp3",
             "granges": {"djp3": [1763323200123, 418, False]}, "lead_agent_digest": {"alice-web": [1, 12]},
             "key_entries": [ENTRY], "lead_agent_statements": [STATEMENT]}})
@@ -679,18 +680,18 @@ class GossipMessageTest(Checks):
     def test_a_message_without_its_group_object_is_400(self):
         """R5.39: a single group object, and not a name or a list of them."""
         group = message_json()["group"]
-        for body in ({"proto": 3}, {"proto": 3, "group": "default"}, {"proto": 3, "group": None},
-                     {"proto": 3, "group": [group]}, {"proto": 3, "groups": [group]}, {"proto": 3, "group": 7},
-                     {"proto": 3, "group": []},
+        for body in ({"proto": 4}, {"proto": 4, "group": "default"}, {"proto": 4, "group": None},
+                     {"proto": 4, "group": [group]}, {"proto": 4, "groups": [group]}, {"proto": 4, "group": 7},
+                     {"proto": 4, "group": []},
                      # the form of release 1.1.0, with the group's name at the top
-                     {"proto": 3, "group": "default", "superuser_public_key_hash": None, "from": "alice",
+                     {"proto": 4, "group": "default", "superuser_public_key_hash": None, "from": "alice",
                       "records": [], "key_entries": []},
-                     {"proto": 3, **group}):
+                     {"proto": 4, **group}):
             self.refused(parse_gossip, body)
 
     def test_a_body_that_is_no_object_is_400(self):
         """R9.10."""
-        for body in ([], None, "x", 3, True, [message_json()], [["proto", 3]]):
+        for body in ([], None, "x", 3, True, [message_json()], [["proto", 4]]):
             self.refused(parse_gossip, body)
 
     def test_a_group_object_that_lacks_a_field_is_400(self):
@@ -803,7 +804,7 @@ class GossipMessageTest(Checks):
         """R5.17: 100 lead agents with 10 agents each, a statement of 4214
         bytes and a key entry of about 5.1 KB: about 932,000 bytes, inside the 1 MiB."""
         entry, stmt = parse_key_entry(ENTRY), parse_statement(EXAMPLE["statement_with_ten_agents"])
-        answer = GossipMessage(proto=3, group="default", sender="bob", granges={}, digest={},
+        answer = GossipMessage(proto=4, group="default", sender="bob", granges={}, digest={},
                                key_entries=(entry,) * 100, statements=(stmt,) * 100, superuser_hash=SUPERUSER_HASH)
         size = len(encode_json(answer.to_json()))
         self.assertLess(abs(size - 932_000), 1_000)
@@ -855,20 +856,20 @@ class GossipHeaderTest(Checks):
     its `proto`, the name of its group, and the hash its sender gives."""
 
     def test_the_header_of_a_message(self):
-        self.assertEqual(gossip_header(REPAIR_REQUEST), (3, "default", SUPERUSER_HASH))
-        self.assertEqual(gossip_header(message_json(name="staging")), (3, "staging", None))
+        self.assertEqual(gossip_header(REPAIR_REQUEST), (4, "default", SUPERUSER_HASH))
+        self.assertEqual(gossip_header(message_json(name="staging")), (4, "staging", None))
 
     def test_another_proto_is_told_whatever_the_rest_holds(self):
         """R5.11: so that a message in another form is answered 409 and not 400."""
-        for body in ({"proto": 2, "group": "default", "from": "alice", "records": []}, {"proto": 4},
+        for body in ({"proto": 2, "group": "default", "from": "alice", "records": []}, {"proto": 3},
                      {"proto": 2, "group": {"name": "Not An Id"}}, {"proto": 1, "group": []}):
             self.assertEqual(gossip_header(body)[0], body["proto"])
 
     def test_a_message_of_this_proto_needs_its_group_object_and_a_name_that_is_an_id(self):
         """R5.39, R5.28."""
-        for body in ([], "x", {"proto": 3}, {"proto": 3, "group": "default"}, {"proto": 3, "group": []},
-                     {"proto": 3, "group": {}}, {"proto": 3, "group": {"name": "Default"}},
-                     {"proto": 3, "group": {"name": None}}, {"proto": 3, "group": {"name": "bob\x1b[2J"}}):
+        for body in ([], "x", {"proto": 4}, {"proto": 4, "group": "default"}, {"proto": 4, "group": []},
+                     {"proto": 4, "group": {}}, {"proto": 4, "group": {"name": "Default"}},
+                     {"proto": 4, "group": {"name": None}}, {"proto": 4, "group": {"name": "bob\x1b[2J"}}):
             self.refused(gossip_header, body)
 
 

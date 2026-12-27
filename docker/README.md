@@ -72,6 +72,7 @@ make test-plain    # five granges on a plain Docker network, scripted, several m
 make test-headscale  # a local headscale, three sidecar and grange pairs, an untagged device
 make new-key       # for a super user: a lead agent's key pair and its signed entry (below)
 make reload-key    # for a super user: an entry again, from a private key file
+make remove-key    # for a super user: a removal of a lead agent's key
 ```
 
 Use `make`, not `docker compose` directly: compose cannot run `git`, so the
@@ -114,13 +115,14 @@ A grange that carries several groups needs `?group=<name>` on `/v1/mesh` and
   statement expires at, and the complete list of its agents as
   `{"github_account", "agent_name", "state"}`, all of it signed with the lead
   agent's private key (requirements section 4.5). The grange answers 204, or
-  refuses: 409 when it has no key entry for that lead agent and key serial, 403
+  refuses: 409 when it has no key entry for that lead agent and key serial, or
+  when the lead agent's key has been removed, 403
   when the signature does not check, 409 when the statement has expired, is
   more than 72 hours ahead, or is no newer than the one held. A lead agent puts
   to any grange of its group, and signs again before its statement expires to
   stay on the boards. When it stops, its agents leave every board at
   `expires_at`. A refusal has the words as `error`, a code as
-  `refusal_reason` (`not_newer`, `expired`, `no_key_entry`, and so on), and
+  `refusal_reason` (`not_newer`, `expired`, `no_key_entry`, `key_removed`, and so on), and
   the numbers it speaks of as fields, such as `statement_serial_taken`
   (requirements R5.42). Grange relays the three fields of an agent and nothing else
   (R4.4).
@@ -133,7 +135,8 @@ A grange that carries several groups needs `?group=<name>` on `/v1/mesh` and
     a neighbour, when the last exchange with it worked or failed and why, how
     much went each way, and the entry held for it. Also the granges that
     expired or left, who was refused, and the lead agents a key entry is
-    remembered for. Agents appear as a count only.
+    remembered for, each with the hash of its key, which is `null` once the
+    key has been removed. Agents appear as a count only.
   - `GET /v1/mesh/gossip?lead_agent=<id>`: what this grange holds for one lead
     agent, as one gossip message: the group, the whole list of granges, and
     that lead agent's key entry and statement, each whole. Asking changes
@@ -158,6 +161,17 @@ A grange that carries several groups needs `?group=<name>` on `/v1/mesh` and
   new key takes the statement the old one signed off the boards (R4.14). Keys
   and signatures are ML-DSA-44 (FIPS 204), a post-quantum signature scheme;
   the tailnet's encryption is not post-quantum (R9.18).
+- **A removal** is sent with `DELETE /v1/key`: a key entry with `null` for its
+  key and a higher serial than the entry it removes, signed by the group's
+  super user (requirements R4.23, R5.43). Gossip carries it as it carries an
+  entry, and every grange remembers it as that lead agent's newest entry: the
+  lead agent's statement leaves every board, what its key signs is refused
+  with `key_removed`, and the entry that was removed is refused as older.
+  Nothing is banned. An entry with a higher serial, and only a higher one,
+  still gives the lead agent a key again. `/v1/mesh` lists each lead agent with `public_key_hash`, the
+  hash of its key, which is `null` once the key is removed. A removal with no
+  signature is not possible: nothing a program on the machine sends takes a
+  key away but what the super user signed.
 - All of these use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
   published, and nothing but the grange reaches into the sidecar (R9.14): a
   program that wants to know what the sidecar reports reads `/v1/tailnet`.
@@ -167,13 +181,14 @@ A grange that carries several groups needs `?group=<name>` on `/v1/mesh` and
 Each group has one super user, who makes a key pair for each lead agent, signs
 an entry for the public key, and gets the private key and its passphrase to the
 lead agent's user over a channel trusted with secrets (requirements R8.16,
-R9.19). Nobody else needs these two commands, and they are run on the super
+R9.19). Nobody else needs these three commands, and they are run on the super
 user's own machine, beside a running grange whose `.env` has the group's super
 user key.
 
 ```bash
 make new-key ID=alice-web SUPERUSER_PRIVATE_KEY=<your private key file>
 make reload-key ID=alice-web PRIVATE_KEY=<its private key file> SUPERUSER_PRIVATE_KEY=<your private key file>
+make remove-key ID=alice-web SUPERUSER_PRIVATE_KEY=<your private key file>
 ```
 
 - `make new-key` makes a key pair for the lead agent, signs an entry for it,
@@ -186,10 +201,25 @@ make reload-key ID=alice-web PRIVATE_KEY=<its private key file> SUPERUSER_PRIVAT
   brought back when no grange remembers it, and the private key is all you need
   to have kept. If the grange remembers another key for that lead agent it
   stops; `REPLACE=1` says the change is meant.
+- `make remove-key` takes a lead agent's key away. It makes no key and reads
+  none of the lead agent's: it signs a removal with the next serial and sends
+  it to this grange, and gossip carries it to every grange of the group. It
+  writes `<id>-removal-<serial>.json` beside the entry files and deletes
+  nothing. Run again, it signs the same removal, which is what to do when
+  every grange of the group has restarted and none remembers it. To give the
+  lead agent a key again, run `make new-key` or `make reload-key`: the tool
+  gives the next serial after the removal.
 - The serial is 1 for a lead agent's first entry. An entry made again for a key
   that has not changed keeps its serial, because a lead agent names its key's
-  serial in every statement. A new key gets the next serial. `SERIAL=<n>` gives
-  one in place of that.
+  serial in every statement. A new key gets the next serial, and so does a
+  removal, and the key that follows one. `SERIAL=<n>` gives one in place of
+  that.
+- The tool works the serial out from what this grange remembers and from the
+  files under `OUT=`, so this grange has to be in touch with the rest of the
+  group. If it has had no exchange with another grange of the group in the
+  last 30 seconds, the tool waits up to 15 seconds for one, and then stops
+  with nothing made or signed. Run it again once the grange is back in touch,
+  or give `SERIAL=<n>`, higher than any serial the lead agent has had.
 - `GROUP=<name>` says which group the entry is for. It may be left out when the
   grange carries one group.
 - `openssl` asks for every passphrase at the terminal: a new one, twice, for a

@@ -32,7 +32,7 @@ from grange.state import Store
 from grange.stats import Stats
 from grange.ticker import Ticker
 
-from helpers import agent, board, listed, make_store
+from helpers import agent, board, lead_rows, listed, make_store
 from keysupport import EXAMPLE, Lead, Signer, needs_openssl
 
 KEY = EXAMPLE["group_superuser_public_key"]
@@ -55,19 +55,26 @@ REFUSALS = {
     "group_not_carried": (409, ("groups",)),
     "group_without_superuser_key": (409, ()),
     "no_key_entry": (409, ()),
+    "key_removed": (409, ("key_serial_remembered",)),
     "key_serial_mismatch": (409, ("key_serial_remembered",)),
     "signature_invalid": (403, ()),
     "expired": (409, ("expires_at", "grange_clock")),
     "expires_too_far_ahead": (409, ("expires_at", "grange_clock")),
     "not_newer": (409, ("key_serial_taken", "statement_serial_taken")),
     "key_serial_lower": (409, ("key_serial_remembered",)),
+    "key_serial_not_higher": (409, ("key_serial_remembered",)),
     "too_many_lead_agents": (409, ("lead_agents_remembered",)),
 }
-# The rows the table marks as a statement's alone, and as an entry's alone.
-STATEMENT_ONLY = {"no_key_entry", "key_serial_mismatch", "expired", "expires_too_far_ahead", "not_newer"}
-ENTRY_ONLY = {"key_serial_lower", "too_many_lead_agents"}
-STATEMENT_CODES = set(REFUSALS) - ENTRY_ONLY
-ENTRY_CODES = set(REFUSALS) - STATEMENT_ONLY
+# The rows the table marks as a statement's alone, as an entry's alone, as a removal's alone (R5.43),
+# and as an entry's or a removal's.
+STATEMENT_ONLY = {"no_key_entry", "key_removed", "key_serial_mismatch", "expired", "expires_too_far_ahead",
+                  "not_newer"}
+ENTRY_ONLY = {"key_serial_lower"}
+REMOVAL_ONLY: set = set()
+ENTRY_OR_REMOVAL = {"key_serial_not_higher", "too_many_lead_agents"}
+STATEMENT_CODES = set(REFUSALS) - ENTRY_ONLY - REMOVAL_ONLY - ENTRY_OR_REMOVAL
+ENTRY_CODES = set(REFUSALS) - STATEMENT_ONLY - REMOVAL_ONLY
+REMOVAL_CODES = set(REFUSALS) - STATEMENT_ONLY - ENTRY_ONLY
 BEFORE_ANY_CHECK = {"body_too_large", "malformed"}      # answered by the route before LocalApp is asked
 
 # The example of R5.42, as it is written there: statement 14 put when the grange has taken 15.
@@ -365,7 +372,7 @@ class Signed(Local):
         self.assertEqual(self.put_key((lead or self.lead).entry), (204, None))
 
     def lead_agents(self, group="default") -> list:
-        return self.app.mesh(group)["lead_agents"]
+        return lead_rows(self.app.mesh(group)["lead_agents"])
 
 
 class PutStatementTest(Signed):
@@ -937,9 +944,11 @@ class WhatARefusalSaysTest(Signed):
         self.known()
         self.put_statement(self.statement(serial=5))
         self.put_key(self.boss.entry("bob-docs", key_serial=3))
+        self.assertEqual(self.app.remove_key(self.boss.removal("dave-ops", key_serial=1).to_json()), (204, None))
         statements = (self.lead.signer.statement("alice-web", 6, self.later(), [], group="other"),
                       self.lead.signer.statement("alice-web", 6, self.later(), [], group="scratch"),
                       Lead(self.boss, "carol").statement(self.later(), []),
+                      Lead(self.boss, "dave-ops").statement(self.later(), []),       # its key was removed (R4.23)
                       self.lead.signer.statement("alice-web", 6, self.later(), [], key_serial=2),
                       self.outsider.statement("alice-web", 6, self.later(), []),
                       self.lead.statement(now, [], serial=6),
@@ -948,14 +957,18 @@ class WhatARefusalSaysTest(Signed):
         seen = {self.assert_in_the_table(self.put_statement(stmt)) for stmt in statements}
         self.assertEqual(seen, STATEMENT_CODES - BEFORE_ANY_CHECK)
         entries = (self.boss.entry("alice-web", group="other"), self.boss.entry("alice-web", group="scratch"),
-                   self.outsider.entry("alice-web"), self.boss.entry("bob-docs", key_serial=2))
+                   self.outsider.entry("alice-web"), self.boss.entry("bob-docs", key_serial=2),
+                   self.boss.entry("dave-ops", key_serial=1))                # the serial of its removal (R4.23)
         seen = {self.assert_in_the_table(self.put_key(entry)) for entry in entries}
         self.assertEqual(seen, ENTRY_CODES - BEFORE_ANY_CHECK - {"too_many_lead_agents"})    # that one has its own test
 
     def test_the_table_has_a_row_for_each_route(self):
-        """R5.42: five rows are a statement's alone, two an entry's alone, and five are for both."""
-        self.assertEqual((len(REFUSALS), len(STATEMENT_ONLY), len(ENTRY_ONLY)), (12, 5, 2))
-        self.assertEqual((len(STATEMENT_CODES), len(ENTRY_CODES), len(STATEMENT_CODES & ENTRY_CODES)), (10, 7, 5))
+        """R5.42: six rows are a statement's alone, one an entry's alone, none a
+        removal's alone, two an entry's or a removal's, and five are for all three."""
+        self.assertEqual((len(REFUSALS), len(STATEMENT_ONLY), len(ENTRY_ONLY), len(REMOVAL_ONLY),
+                          len(ENTRY_OR_REMOVAL)), (14, 6, 1, 0, 2))
+        self.assertEqual((len(STATEMENT_CODES), len(ENTRY_CODES), len(REMOVAL_CODES),
+                          len(STATEMENT_CODES & ENTRY_CODES & REMOVAL_CODES)), (11, 8, 7, 5))
         self.assertEqual({status for status, _ in REFUSALS.values()}, {400, 403, 409, 413})
 
 
@@ -969,7 +982,7 @@ class TheRequirementsTest(unittest.TestCase):
         self.section = text[start:text.index("- **R5.2**", start)]
 
     def test_the_table(self):
-        rows, statement_only, entry_only = {}, set(), set()
+        rows, statement_only, entry_only, removal_only, entry_or_removal = {}, set(), set(), set(), set()
         for line in self.section.splitlines():
             cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
             if len(cells) == 4 and cells[0].isdigit():
@@ -979,8 +992,13 @@ class TheRequirementsTest(unittest.TestCase):
                     statement_only.add(code)
                 if cells[2].startswith("entry:"):
                     entry_only.add(code)
+                if cells[2].startswith("removal:"):
+                    removal_only.add(code)
+                if cells[2].startswith("entry or removal:"):
+                    entry_or_removal.add(code)
         self.assertEqual(rows, REFUSALS)
-        self.assertEqual((statement_only, entry_only), (STATEMENT_ONLY, ENTRY_ONLY))
+        self.assertEqual((statement_only, entry_only, removal_only, entry_or_removal),
+                         (STATEMENT_ONLY, ENTRY_ONLY, REMOVAL_ONLY, ENTRY_OR_REMOVAL))
 
     def test_the_example(self):
         printed = re.search(r"```json\n(.*?)```", self.section, re.S).group(1)
@@ -1111,7 +1129,7 @@ class GossipViewTest(Signed):
                                                       agent("acme-web-pr-102 review", "waiting", "alice")])
         self.put_statement(self.held)
         self.put_statement(self.statement(self.bob, serial=40, seconds=5))
-        push = {"proto": 3, "group": {"name": "default", "sending_grange": "alice",
+        push = {"proto": 4, "group": {"name": "default", "sending_grange": "alice",
                                       "group_superuser_public_key_hash": keys.key_hash(self.boss.public),
                                       "granges": {"alice": [1763322000047, 535, False],
                                                   "bob": [1763321990310, 541, False]},
@@ -1145,7 +1163,7 @@ class GossipViewTest(Signed):
     def test_what_this_grange_puts_on_every_message_for_the_group(self):
         """R5.36: `proto`, `name`, the hash, and `sending_grange`."""
         group = self.ask("alice-web")["group"]
-        self.assertEqual(self.ask("alice-web")["proto"], 3)
+        self.assertEqual(self.ask("alice-web")["proto"], 4)
         self.assertEqual((group["name"], group["sending_grange"]), ("default", "djp3"))
         self.assertEqual(group["group_superuser_public_key_hash"], keys.key_hash(self.boss.public))
 
@@ -1267,7 +1285,7 @@ class MeshFields:
         json.loads(encode_json(mesh))                           # it can be sent
         self.assertIsInstance(mesh["grange"], str)
         self.assertIsInstance(mesh["address"], str)
-        self.assertEqual(mesh["proto"], 3)
+        self.assertEqual(mesh["proto"], 4)
         self.assertIsInstance(mesh["group"], str)
         self.assertIsInstance(mesh["groups"], list)
         self.assertTrue(all(isinstance(name, str) for name in mesh["groups"]))
@@ -1293,7 +1311,9 @@ class MeshFields:
 
         self.assertIsInstance(mesh["lead_agents"], list)
         for row in mesh["lead_agents"]:
-            self.assertEqual(sorted(row), ["agents", "expires_at", "key_serial", "lead_agent", "statement_serial"])
+            self.assertEqual(sorted(row), ["agents", "expires_at", "key_serial", "lead_agent", "public_key_hash",
+                                           "statement_serial"])
+            self.assertTrue(row["public_key_hash"] is None or keys.is_key_hash(row["public_key_hash"]))
             self.assertIsInstance(row["lead_agent"], str)
             self.assertTrue(is_int(row["key_serial"]) and row["key_serial"] >= 1)
             self.assertTrue(is_int(row["statement_serial"]) and row["statement_serial"] >= 0)
@@ -1510,7 +1530,7 @@ class MeshWithACoreTest(Local, MeshFields):
     def post(self, granges: dict, source: str = ALICE_IP, sender: str = "alice", **fields) -> tuple:
         group = {"name": "default", "group_superuser_public_key_hash": KEY_HASH, "sending_grange": sender,
                  "granges": granges, "key_entries": [], "lead_agent_statements": [], **fields}
-        return self.gossip_app.handle(source, encode_json({"proto": 3, "group": group}))
+        return self.gossip_app.handle(source, encode_json({"proto": 4, "group": group}))
 
     def peer(self, address: str, group: str = "default") -> dict:
         return {p["address"]: p for p in self.app.mesh(group)["peers"]}[address]
@@ -1643,7 +1663,7 @@ class MeshLeadAgentsTest(Signed, MeshFields):
         self.store.expire()
         mesh = self.app.mesh("default")
         self.check_mesh(mesh)
-        self.assertEqual(mesh["lead_agents"], [
+        self.assertEqual(lead_rows(mesh["lead_agents"]), [
             {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12, "expires_at": held.expires_at,
              "agents": 2},
             {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 40, "expires_at": None, "agents": None},
@@ -1697,7 +1717,7 @@ class HealthTest(Local):
                                     allow_source=lambda ip: ip.startswith("100.64."),
                                     identity=lambda ip: ip != STRANGER_IP)
 
-    def post(self, name="default", source=ALICE_IP, proto=3, **fields) -> tuple:
+    def post(self, name="default", source=ALICE_IP, proto=4, **fields) -> tuple:
         cfg = self.store.cfg
         key_hash = cfg.superuser_hash(name) if cfg.carries(name) else None
         group = {"name": name, "group_superuser_public_key_hash": key_hash, "sending_grange": "alice",
@@ -1777,7 +1797,7 @@ class HealthCountsSignaturesTest(Signed):
             group = {"name": "default", "group_superuser_public_key_hash": keys.key_hash(self.boss.public),
                      "sending_grange": "alice", "granges": {}, "key_entries": [e.to_json() for e in entries],
                      "lead_agent_statements": [s.to_json() for s in statements]}
-            return gossip_app.handle(ALICE_IP, encode_json({"proto": 3, "group": group}))[0]
+            return gossip_app.handle(ALICE_IP, encode_json({"proto": 4, "group": group}))[0]
 
         self.assertEqual(post([self.outsider.entry("bob-docs")]), 403)
         self.assertEqual(self.app.health()["rejected"], {**NO_REJECTIONS, "key": 1})
@@ -1936,7 +1956,7 @@ class HttpRoutesTest(Http):
     def test_a_method_a_route_does_not_accept_is_405(self):
         """R5.19 for the views, and the same for the rest."""
         for method, path in (("GET", "/v1/statement"), ("POST", "/v1/statement"), ("DELETE", "/v1/statement"),
-                             ("GET", "/v1/key"), ("POST", "/v1/key"), ("DELETE", "/v1/key"),
+                             ("GET", "/v1/key"), ("POST", "/v1/key"), ("PATCH", "/v1/key"),
                              ("PUT", "/v1/agents"), ("POST", "/v1/agents"), ("DELETE", "/v1/agents"),
                              ("PUT", "/health"), ("POST", "/version"),
                              ("PUT", "/v1/mesh"), ("POST", "/v1/mesh"), ("DELETE", "/v1/mesh"),
@@ -1996,7 +2016,7 @@ class HttpRoutesTest(Http):
         for method, path in (("GET", "/nope"), ("PUT", "/v1/farm"), ("PUT", "/v1/statements"), ("GET", "/v1/keys")):
             self.assert_error_alone(self.request(method, path, {} if method == "PUT" else None), 404)
         for method, path in (("GET", "/v1/statement"), ("POST", "/v1/statement"), ("DELETE", "/v1/statement"),
-                             ("GET", "/v1/key"), ("POST", "/v1/key"), ("DELETE", "/v1/key"),
+                             ("GET", "/v1/key"), ("POST", "/v1/key"), ("PATCH", "/v1/key"),
                              ("PUT", "/v1/agents"), ("PUT", "/v1/mesh"), ("POST", "/v1/mesh/gossip"),
                              ("PUT", "/health"), ("GET", "/v1/tailnet/ping")):
             self.assert_error_alone(self.request(method, path, {} if method in ("PUT", "POST") else None), 405)
@@ -2167,7 +2187,7 @@ class HttpRefusalsTest(Http):
                          (204, None))
 
     def test_each_row_of_the_table_for_a_statement(self):
-        """Ten rows, each with its status, its code, and its fields, and none of an entry's."""
+        """Eleven rows, each with its status, its code, and its fields, and none of an entry's."""
         signer, now = self.lead.signer, self.store.now_ms()
         seen = set()
 
@@ -2186,6 +2206,10 @@ class HttpRefusalsTest(Http):
         refused(put(signer.statement("alice-web", 1, self.later(), [], group="scratch")),
                 "group_without_superuser_key")
         refused(put(self.lead.statement(self.later(), [], serial=1)), "no_key_entry")
+        self.assertEqual(self.request("DELETE", "/v1/key", self.boss.removal("carol-api", key_serial=3).to_json()),
+                         (204, None))
+        refused(put(Lead(self.boss, "carol-api").statement(self.later(), [])), "key_removed",
+                key_serial_remembered=3)
         self.assertEqual(self.put("/v1/key", self.boss.entry("alice-web", public_key=signer.public,
                                                              key_serial=41).to_json()), (204, None))
         refused(put(self.lead.statement(self.later(), [], serial=1)), "key_serial_mismatch", key_serial_remembered=41)
@@ -2200,7 +2224,7 @@ class HttpRefusalsTest(Http):
         self.assertEqual(seen, STATEMENT_CODES)
 
     def test_each_row_of_the_table_for_an_entry(self):
-        """Seven rows, and none of a statement's. The cap of R5.17 is reached through LocalApp, to save a
+        """Eight rows, and none of a statement's. The cap of R5.17 is reached through LocalApp, to save a
         thousand requests, and the entry beyond it is put over HTTP."""
         key = self.lead.signer.public
         seen = set()
@@ -2222,6 +2246,9 @@ class HttpRefusalsTest(Http):
         self.assertEqual(put(self.boss.entry("alice-web", public_key=key, key_serial=7)), (204, None))
         refused(put(self.boss.entry("alice-web", public_key=key, key_serial=6)), "key_serial_lower",
                 key_serial_remembered=7)
+        self.assertEqual(self.app.remove_key(self.boss.removal("alice-web", key_serial=8).to_json()), (204, None))
+        refused(put(self.boss.entry("alice-web", public_key=key, key_serial=8)), "key_serial_not_higher",
+                key_serial_remembered=8)                                  # the serial of the removal (R4.23)
         for i in range(999):
             self.assertEqual(self.app.put_key(self.boss.entry(f"lead-{i:04d}", public_key=key).to_json()),
                              (204, None))

@@ -1,4 +1,4 @@
-"""The super user's tool (R8.16, R10.8): `make new-key` and `make reload-key`.
+"""The super user's tool (R8.16, R10.8): `make new-key`, `make reload-key`, and `make remove-key`.
 
 These run where the tool is used: on a host with the `openssl` command at 3.5
 or later. The image does not hold the tool, and CI's hosts have an older
@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -24,7 +25,7 @@ from grange.model import parse_key_entry
 
 import toolsupport
 from toolsupport import (AGENTS, ENCRYPTED, PASSPHRASES, REPO, TOOLS, ToolCase, at_a_terminal, checks, inside, key_text,
-                         mode, openssl)
+                         mode, openssl, removal_text)
 
 grange_key = toolsupport.grange_key
 LARGEST_SERIAL = 9007199254740991                                      # R4.11
@@ -625,16 +626,21 @@ class KeyToolTest(ToolCase):
             return "--replace" in passed("reload-key", *settings)
         self.assertEqual([replace(), replace("REPLACE=0"), replace("REPLACE="), replace("REPLACE=no"),
                           replace("REPLACE=true"), replace("REPLACE=1")], [False, False, False, False, False, True])
-        for target in ("new-key", "reload-key"):
+        for target in ("new-key", "reload-key", "remove-key"):
             plain = passed(target)
             self.assertIn(f"{target} --id=\"alice-web\"", " ".join(plain))
             self.assertFalse([word for word in plain if word.startswith("--group")])
             self.assertIn('--group="staging"', passed(target, "GROUP=staging"))
         self.assertNotIn("--replace", passed("new-key", "REPLACE=1"))
+        removing = passed("remove-key", "REPLACE=1", "SERIAL=4", "OUT=/elsewhere")
+        self.assertEqual([word for word in removing if word.startswith(("--replace", "--private-key"))], [])
+        self.assertTrue({'--serial="4"', '--out="/elsewhere"'} <= set(removing), removing)
         makefile = (TOOLS.parent / "Makefile").read_text()             # and what it says above them names them all
         above = makefile[:makefile.index("\nKEY_TOOL")]
-        new_key, _, reload_key = above[above.rindex("#   make new-key "):].partition("#   make reload-key ")
-        for said, settings in ((new_key, ()), (reload_key, ("PRIVATE_KEY", "REPLACE"))):
+        new_key, _, rest = above[above.rindex("#   make new-key "):].partition("#   make reload-key ")
+        reload_key, _, remove_key = rest.partition("#   make remove-key ")
+        self.assertNotIn("PRIVATE_KEY=<file> SUPERUSER", remove_key)   # it reads no key of the lead agent's
+        for said, settings in ((new_key, ()), (reload_key, ("PRIVATE_KEY", "REPLACE")), (remove_key, ())):
             for setting in ("ID", "SUPERUSER_PRIVATE_KEY", "GROUP", "OUT", "SERIAL", *settings):
                 self.assertRegex(said, rf"(?:^|[ \[]){setting}=", setting)
 
@@ -782,6 +788,310 @@ class KeyToolTest(ToolCase):
             self.assertEqual((done.returncode, len(done.stderr.splitlines())), (code, lines), done.stdout + done.stderr)
         self.assertEqual((self.remembered(), self.puts), ([("alice-web", 1)], ["/v1/key"]))
         self.assertTrue(parse_key_entry(self.entry("alice-web", 1)).verified_by(self.superuser_public))
+
+
+@toolsupport.needs_the_host
+class RemoveKeyTest(ToolCase):
+    """`make remove-key` (R8.16): a removal of a lead agent's key (R4.23), signed with the super user's key
+    and sent to the local grange with `DELETE /v1/key` (R5.43)."""
+
+    def with_a_key(self, lead: str = "alice-web") -> tuple:
+        """The lead agent has a key and a statement on the board: (its private key file, its entry)."""
+        self.assertEqual(self.key_tool("new-key", lead)[0], 0)
+        private = self.private(lead)
+        self.assertEqual(self.put_statement(self.signed(private, lead, 12, AGENTS)), 204)
+        self.assertIn(lead, self.board())
+        return private, parse_key_entry(self.entry(lead, 1))
+
+    def test_it_signs_a_removal_with_the_next_serial_and_the_grange_takes_it(self):
+        private, entry = self.with_a_key()
+        kept = private.read_bytes()
+        cursor = self.store.cursor
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.files("alice-web"),                                  # it deletes nothing
+                         ["alice-web-entry-1.json", "alice-web-private.pem", "alice-web-removal-2.json"])
+        written = self.removal("alice-web", 2)
+        self.assertEqual(sorted(written), ["sig", "signed"])
+        self.assertEqual(written["signed"], {"format_version": 1, "group": "default", "lead_agent": "alice-web",
+                                             "key_serial": 2, "public_key": None})
+        removal = parse_key_entry(written)                                         # well formed (R4.11)
+        self.assertTrue(removal.removed)
+        self.assertTrue(removal.verified_by(self.superuser_public))                # grange's own check (R4.12)
+        self.assertFalse(removal.verified_by(self.another_public))
+        self.assertTrue(checks(self.superuser_public, removal.sig, removal_text("default", "alice-web", 2)))
+        self.assertFalse(checks(self.superuser_public, removal.sig,
+                                key_text("default", "alice-web", 2, entry.public_key)))
+        self.assertEqual((self.removals, self.puts), (["/v1/key"], ["/v1/key", "/v1/statement"]))
+        self.assertEqual(self.store.key_entry("default", "alice-web"), removal)
+        self.assertEqual((self.board(), self.remembered()), ({}, [("alice-web", 2)]))
+        self.assertGreater(self.store.cursor, cursor)
+        self.assertIsNone(self.listed("alice-web")["public_key_hash"])
+        self.assertIn("204", printed)                                              # what the grange answered,
+        self.assertRegex(printed, r"remembers.*\bserial 2\b.*no key")              # and what it now remembers
+        self.assertEqual(self.put_statement(self.signed(private, "alice-web", 13, AGENTS)), 409)   # `key_removed`
+        self.assertEqual(self.ask("PUT", "/v1/key", self.entry("alice-web", 1))[0], 409)          # the removed entry
+        self.assertEqual(private.read_bytes(), kept)                               # the key file was not touched
+        for secret in (*PASSPHRASES.values(), "PRIVATE KEY", *inside(private), *inside(self.superuser)):
+            self.assertNotIn(secret, printed)
+
+    def test_it_makes_no_key_and_reads_none_of_the_lead_agents(self):
+        """openssl signs once and checks once, and nothing else."""
+        self.with_a_key()
+        self.watch_openssl()
+        self.assertEqual(self.key_tool("remove-key", "alice-web")[0], 0)
+        did = self.openssl_did()
+        self.assertEqual([what for what in did if what != "version"], ["-sign", "-verify"])
+
+    def test_run_again_it_signs_the_same_removal(self):
+        """A removal made again keeps its serial, so sending it again changes nothing where it is remembered,
+        and a grange that has forgotten it takes it (R9.17)."""
+        self.with_a_key()
+        self.assertEqual(self.key_tool("remove-key", "alice-web")[0], 0)
+        cursor = self.store.cursor
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered(), self.store.cursor), (0, [("alice-web", 2)], cursor), printed)
+        self.assertEqual(self.files("alice-web"),
+                         ["alice-web-entry-1.json", "alice-web-private.pem", "alice-web-removal-2.json"])
+        self.assertEqual(self.removals, ["/v1/key"] * 2)
+        self.start()                                                               # every grange has restarted
+        self.assertEqual(self.ask("PUT", "/v1/key", self.entry("alice-web", 1))[0], 204)   # and the old entry is back
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 2)]), printed)
+        self.assertIsNone(self.listed("alice-web")["public_key_hash"])
+
+    def test_after_a_removal_a_key_gets_the_next_serial_whichever_key_it_is(self):
+        """R4.23, R8.16: that is how a lead agent is given a key again. The same key, signed again, has serial
+        3, and a new one after the next removal has serial 5."""
+        private, entry = self.with_a_key()
+        self.assertEqual(self.key_tool("remove-key", "alice-web")[0], 0)
+        brought = self.dir / "brought-back.pem"
+        shutil.copy(private, brought)
+        code, printed = self.key_tool("reload-key", "alice-web", "--private-key", brought)    # no REPLACE needed
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 3)]), printed)
+        again = parse_key_entry(self.entry("alice-web", 3))
+        self.assertEqual(again.public_key, entry.public_key)
+        self.assertIsNotNone(self.listed("alice-web")["public_key_hash"])
+        self.assertEqual(self.put_statement(self.signed(brought, "alice-web", 1, AGENTS, key_serial=1)), 409)
+        self.assertEqual(self.put_statement(self.signed(brought, "alice-web", 1, AGENTS, key_serial=3)), 204)
+        self.assertIn("alice-web", self.board())
+        self.assertEqual(self.key_tool("remove-key", "alice-web")[0], 0)
+        self.assertEqual((self.remembered(), self.board()), ([("alice-web", 4)], {}))
+        private.rename(self.dir / "handed-over.pem")
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 5)]), printed)
+        self.assertNotEqual(parse_key_entry(self.entry("alice-web", 5)).public_key, entry.public_key)
+
+    def test_the_removal_files_count_when_the_grange_has_forgotten(self):
+        """The serial is worked out from the files as well, since a grange forgets on a restart."""
+        private, _ = self.with_a_key()
+        self.assertEqual(self.key_tool("remove-key", "alice-web")[0], 0)
+        self.start()
+        code, printed = self.key_tool("reload-key", "alice-web", "--private-key", private)
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 3)]), printed)
+
+    def test_with_no_entry_anywhere_it_stops_unless_the_serial_is_given(self):
+        code, printed = self.key_tool("remove-key", "bob-docs")
+        self.assertStopped(code, printed)
+        self.assertIn("SERIAL=", printed)
+        self.assertEqual((self.tree(), self.removals, self.remembered()), ([], [], []))
+        code, printed = self.key_tool("remove-key", "bob-docs", "--serial", "4")
+        self.assertEqual((code, self.tree(), self.remembered()),
+                         (0, ["default/bob-docs/bob-docs-removal-4.json"], [("bob-docs", 4)]), printed)
+        self.assertTrue(parse_key_entry(self.removal("bob-docs", 4)).verified_by(self.superuser_public))
+
+    def test_what_the_grange_alone_remembers_is_enough(self):
+        """With no file here: the serial after the one the local grange remembers."""
+        self.with_a_key()
+        shutil.rmtree(self.lead_dir("alice-web"))
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.files("alice-web"), self.remembered()),
+                         (0, ["alice-web-removal-2.json"], [("alice-web", 2)]), printed)
+
+    def test_a_serial_that_an_entry_has_had_is_not_given_to_a_removal_nor_a_removals_to_a_key(self):
+        """R4.14: two entries must not share a serial."""
+        private, _ = self.with_a_key()
+        code, printed = self.key_tool("remove-key", "alice-web", "--serial", "1")
+        self.assertStopped(code, printed)
+        self.assertEqual((self.removals, self.remembered()), ([], [("alice-web", 1)]))
+        self.assertEqual(self.key_tool("remove-key", "alice-web", "--serial", "7")[0], 0)
+        self.assertEqual(self.remembered(), [("alice-web", 7)])
+        code, printed = self.key_tool("reload-key", "alice-web", "--private-key", private, "--serial", "7")
+        self.assertStopped(code, printed)
+        self.assertEqual(self.remembered(), [("alice-web", 7)])
+
+    def test_a_serial_that_is_not_higher_is_refused_by_the_grange_and_said(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web", "--serial", "9")[0], 0)
+        shutil.rmtree(self.lead_dir("alice-web"))                                  # only the grange knows of 9
+        code, printed = self.key_tool("remove-key", "alice-web", "--serial", "3")
+        self.assertEqual(code, 1, printed)
+        self.assertIn("409", printed)
+        self.assertEqual(self.remembered(), [("alice-web", 9)])
+        self.assertIsNotNone(self.listed("alice-web")["public_key_hash"])
+
+    def test_a_super_user_key_that_is_not_the_one_in_env_stops_it_with_nothing_sent(self):
+        self.with_a_key()
+        code, printed = self.key_tool("remove-key", "alice-web", superuser=self.another)
+        self.assertStopped(code, printed)
+        self.assertIn("does not check", printed)
+        self.assertEqual((self.removals, self.remembered()), ([], [("alice-web", 1)]))
+        self.assertEqual(self.files("alice-web"), ["alice-web-entry-1.json", "alice-web-private.pem"])
+        self.assertIn("alice-web", self.board())
+
+    def test_a_removal_in_a_second_group_is_signed_by_that_groups_super_user(self):
+        self.two_groups()
+        self.assertEqual(self.key_tool("new-key", "alice-web", "--group", "default")[0], 0)
+        self.assertEqual(self.key_tool("new-key", "alice-web", "--group", "staging", superuser=self.another)[0], 0)
+        code, printed = self.key_tool("remove-key", "alice-web")                   # several groups, and none named
+        self.assertStopped(code, printed)
+        self.assertIn("GROUP=", printed)
+        code, printed = self.key_tool("remove-key", "alice-web", "--group", "staging", superuser=self.another)
+        self.assertEqual(code, 0, printed)
+        self.assertEqual((self.remembered("default"), self.remembered("staging")),
+                         ([("alice-web", 1)], [("alice-web", 2)]))
+        removal = parse_key_entry(self.removal("alice-web", 2, group="staging"))
+        self.assertEqual((removal.group, removal.verified_by(self.another_public),
+                          removal.verified_by(self.superuser_public)), ("staging", True, False))
+        self.assertIsNone(self.listed("alice-web", "staging")["public_key_hash"])
+        self.assertIsNotNone(self.listed("alice-web", "default")["public_key_hash"])
+
+    def test_a_grange_that_does_not_answer(self):
+        """The removal is written, and running the command again sends it when the grange is there."""
+        self.with_a_key()
+        entry = self.entry("alice-web", 1)
+        self.stop()
+        code, printed = self.key_tool("remove-key", "alice-web", "--serial", "2")
+        self.assertEqual(code, 1, printed)
+        self.assertIn("did not answer", printed)
+        self.assertIn("make remove-key", printed)
+        self.assertIn("alice-web-removal-2.json", self.files("alice-web"))
+        self.start()
+        self.assertEqual(self.ask("PUT", "/v1/key", entry)[0], 204)
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered(), self.removals), (0, [("alice-web", 2)], ["/v1/key"]), printed)
+
+    def test_no_put_writes_the_removal_and_sends_nothing(self):
+        self.with_a_key()
+        code, printed = self.key_tool("remove-key", "alice-web", "--no-put")
+        self.assertEqual((code, self.removals, self.remembered()), (0, [], [("alice-web", 1)]), printed)
+        self.assertEqual(self.ask("DELETE", "/v1/key", self.removal("alice-web", 2))[0], 204)   # for whoever sends it
+        self.assertEqual(self.remembered(), [("alice-web", 2)])
+
+    def test_what_it_is_told_is_checked_before_anything_is_signed(self):
+        for lead in ("Alice", "", "alice.web", "a" * 57):
+            code, printed = self.key_tool("remove-key", lead)
+            self.assertStopped(code, printed)
+            self.assertIn("lead agent id", printed)
+        code, printed = self.key_tool("remove-key", "alice-web", superuser=self.dir / "nowhere.pem")
+        self.assertStopped(code, printed)
+        self.assertIn("SUPERUSER_PRIVATE_KEY", printed)
+        self.assertEqual((self.out.exists(), self.removals), (False, []))
+
+    def test_at_a_terminal_openssl_asks_for_the_super_user_keys_passphrase_alone(self):
+        """The example of R8.16: he is asked for the super user key's passphrase, once."""
+        self.with_a_key()
+        code, shown, asked = at_a_terminal(
+            [sys.executable, TOOLS / "grange_key.py", "remove-key", "--id=alice-web", "--env-file", self.env,
+             "--superuser-private-key", self.superuser, "--grange-url", self.url, "--out", self.out, "--wait", "0"],
+            [PASSPHRASES["GK_SUPERUSER"]], self.dir)
+        self.assertEqual((code, asked, self.remembered()), (0, 1, [("alice-web", 2)]), shown)
+        for secret in (*PASSPHRASES.values(), "PRIVATE KEY", *inside(self.superuser)):
+            self.assertNotIn(secret, shown)
+
+
+@toolsupport.needs_the_host
+class HeardFromTheGroupTest(ToolCase):
+    """R8.16, decision 91: what the local grange remembers counts only when it has had a successful exchange
+    about the group in the last 30 seconds, or no peer may carry the group. Otherwise the tool waits up to 15
+    seconds for an exchange, and then stops before it makes or signs anything, unless SERIAL= is given. The
+    grange here is in touch with one peer that carries the group until a test says otherwise, and the wait is
+    made short."""
+
+    def setUp(self):
+        super().setUp()
+        self.view = toolsupport.GroupView(last_ok_age_s=1.0)
+        self.start(group_view=self.view)
+        for name, value in (("GROUP_WAIT_SECONDS", 1.0), ("GROUP_POLL_SECONDS", 0.05)):
+            patcher = mock.patch.object(grange_key, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_grange_in_touch_with_the_group_is_counted_on_without_a_wait(self):
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 1)]), printed)
+        self.view.last_ok_age_s = 30.0                                  # the last 30 seconds, the 30th included
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 2)]), printed)
+        self.assertNotIn("waiting", printed)
+
+    def test_a_removal_from_a_grange_cut_off_from_the_group_is_not_signed(self):
+        """The example of R8.16: Don's grange has been off the tailnet for an hour and remembers serial 1. The
+        removal would get serial 2, which another machine may already have given a key, so nothing is signed."""
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = 3600.0
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertIn("waiting up to", printed)
+        self.assertIn("3600 seconds ago", printed)
+        self.assertIn("SERIAL=", printed)
+        self.assertEqual(self.files("alice-web"), ["alice-web-entry-1.json", "alice-web-private.pem"])
+        self.assertEqual((self.removals, self.remembered()), ([], [("alice-web", 1)]))
+
+    def test_an_exchange_older_than_30_seconds_is_not_enough(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = 31.0
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertEqual((self.removals, self.remembered()), ([], [("alice-web", 1)]))
+
+    def test_no_key_is_made_while_the_grange_has_not_heard_from_the_group_since_it_started(self):
+        self.view.last_ok_age_s = None
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertIn("since it started", printed)
+        self.assertEqual((self.tree(), self.puts, self.remembered()), ([], [], []))
+
+    def test_reload_key_waits_for_the_group_too(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = None
+        code, printed = self.key_tool("reload-key", "alice-web", "--private-key", self.private("alice-web"))
+        self.assertStopped(code, printed)
+        self.assertEqual(self.puts, ["/v1/key"])                       # the first put, and no second
+
+    def test_it_goes_on_once_the_grange_hears_from_the_group(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = None
+        heard = threading.Timer(0.2, setattr, (self.view, "last_ok_age_s", 0.1))
+        heard.start()
+        self.addCleanup(heard.cancel)
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 2)]), printed)
+        self.assertIn("waiting up to", printed)
+        self.assertIn("going on", printed)
+
+    def test_with_no_peer_that_may_carry_the_group_there_is_no_one_to_hear_from(self):
+        self.view.last_ok_age_s = None
+        self.view.carries = [False, False]                              # both said they carry other groups
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 1)]), printed)
+        self.view.carries = []                                          # alone on the tailnet
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 2)]), printed)
+        self.assertNotIn("waiting", printed)
+        self.view.carries = [False, None]                               # one not yet known
+        code, printed = self.key_tool("new-key", "bob-docs")
+        self.assertStopped(code, printed)
+        self.assertEqual(self.remembered(), [("alice-web", 2)])
+
+    def test_with_the_serial_given_it_does_not_wait(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = None
+        with mock.patch.object(grange_key, "GROUP_WAIT_SECONDS", 60.0):
+            started = time.monotonic()
+            code, printed = self.key_tool("remove-key", "alice-web", "--serial", "5")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 5)]), printed)
+        self.assertNotIn("waiting", printed)
 
 
 if __name__ == "__main__":

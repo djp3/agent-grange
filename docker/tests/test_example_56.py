@@ -1,7 +1,7 @@
 """Replay of the example at the end of requirements section 5.6, "Key entry to grange, localhost" (R10.1).
 
 Don is the super user of `default`, and every teammate's `.env` has his public key for it. The granges are
-real Stores, and the keys are real ML-DSA-44 keys made for the run. Each of the eight steps is asserted as
+real Stores, and the keys are real ML-DSA-44 keys made for the run. Each of the ten steps is asserted as
 the text gives it: 204 or the refusal, what every grange remembers, and what is on the boards. The text gives
 no times of day; the replay starts at 10:00:00 UTC on 2026-12-23.
 
@@ -14,7 +14,7 @@ import unittest
 from grange.model import GrangeEntry
 from grange.state import KEY, LOCAL, Refusal
 
-from helpers import GROUP, agent, board, listed
+from helpers import GROUP, agent, board, lead_rows, listed
 from keysupport import Lead, Signer, needs_openssl
 from test_example_46 import DEVICE, Mesh, clock, from_device, status
 
@@ -39,8 +39,8 @@ class WorkedExampleTest(unittest.TestCase):
             fn(*args)
         return caught.exception
 
-    def test_the_eight_steps(self):
-        """5.6, example: steps 1 to 8."""
+    def test_the_ten_steps(self):
+        """5.6, example: steps 1 to 10."""
         don = Signer()
         env = ((GROUP, don.public),)
         m = Mesh(clock("10:00:00"))
@@ -60,7 +60,7 @@ class WorkedExampleTest(unittest.TestCase):
         self.assertEqual(m.cursors(), cursors)                      # no board changes yet
         for store in m.stores():
             self.assertEqual(board(store), {})
-            self.assertEqual(store.mesh_view(GROUP)["lead_agents"],                 # `/v1/mesh` on each grange
+            self.assertEqual(lead_rows(store.mesh_view(GROUP)["lead_agents"]),                 # `/v1/mesh` on each grange
                              [{"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 0,
                                "expires_at": None, "agents": None}])
 
@@ -151,6 +151,49 @@ class WorkedExampleTest(unittest.TestCase):
         self.assertEqual(board(erin), {})                           # which drops it
         self.assertGreater(erin.cursor, cursor)
         self.assertEqual([board(store) for store in m.stores()], [{}] * 5)
+
+        # ---- 9. A statement signed with key 2 is on every board; the machine is lost; a removal ----
+        m.to("10:08:00")
+        under_two = alice_web.statement(alice.now_ms() + FIVE_MINUTES_MS,
+                                        [agent("acme-web-pr-98 fix tests", "busy", "alice")])
+        self.assertEqual((under_two.key_serial, status(alice.put_statement, under_two)), (2, 204))
+        self.within(m, 5, lambda: all("alice-web" in board(store) for store in m.stores()))
+        m.to("10:09:00")
+        removal = alice_web.removal()                               # Don signs a removal with serial 3
+        self.assertEqual((removal.key_serial, removal.public_key), (3, None))
+        cursors = m.cursors()
+        self.assertEqual(status(djp3.remove_key, removal), 204)     # `DELETE /v1/key`, to his own grange
+        self.within(m, 5, lambda: all(store.key_entry(GROUP, "alice-web") == removal for store in m.stores()))
+        for store, cursor in zip(m.stores(), cursors):
+            self.assertEqual(board(store), {})                      # and has dropped the statement
+            self.assertGreater(store.cursor, cursor)
+            self.assertEqual(store.mesh_view(GROUP)["lead_agents"],                 # `/v1/mesh` on each
+                             [{"lead_agent": "alice-web", "key_serial": 3, "public_key_hash": None,
+                               "statement_serial": 0, "expires_at": None, "agents": None}])
+        before = m.snapshot()
+        late = alice_web.statement(bob.now_ms() + FIVE_MINUTES_MS, [agent("acme-web-pr-98 fix tests", "idle", "alice")])
+        refused = self.refusal(bob.put_statement, late)             # a statement signed with key 2, to Bob's grange
+        self.assertEqual((refused.status, refused.reason, refused.detail),
+                         (409, "key_removed", {"key_serial_remembered": 3}))
+        refused = self.refusal(bob.put_key, second)                 # entry 2, to Bob's grange again
+        self.assertEqual((refused.status, refused.reason, refused.detail),
+                         (409, "key_serial_lower", {"key_serial_remembered": 3}))
+        bob.take_push(from_device(entries=[second], statements=[late]), DEVICE)     # sent in a message: passed over
+        self.assertEqual(m.snapshot(), before)
+
+        # ---- 10. A new machine, and a new key with serial 4 ----------------------------------------
+        m.to("10:10:00")
+        fourth = alice_web.new_key()
+        self.assertEqual(fourth.key_serial, 4)
+        self.assertEqual(status(djp3.put_key, fourth), 204)
+        self.within(m, 5, lambda: all(store.key_entry(GROUP, "alice-web") == fourth for store in m.stores()))
+        back = alice_web.statement(alice.now_ms() + FIVE_MINUTES_MS,
+                                   [agent("acme-web-pr-98 fix tests", "busy", "alice")])
+        self.assertEqual((back.key_serial, back.statement_serial, status(alice.put_statement, back)), (4, 1, 204))
+        self.within(m, 5, lambda: all("alice-web" in board(store) for store in m.stores()))
+        for store in m.stores():
+            shown = board(store)["alice-web"]
+            self.assertEqual((shown["key_serial"], shown["statement_serial"], shown["key"]), (4, 1, fourth.to_json()))
 
 
 if __name__ == "__main__":

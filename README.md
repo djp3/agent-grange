@@ -57,6 +57,7 @@ On `127.0.0.1:7788` (the default port) in JSON.
 | Route | Who calls it | What it is |
 |---|---|---|
 | `PUT /v1/key` | a super user | registration for a lead agent's public key, signed by the super-user |
+| `DELETE /v1/key` | a super user | removal of a lead agent's public key, signed by the super-user |
 | `PUT /v1/statement` | a lead agent | the status of it's agents, signed by the lead-agent |
 | `GET /v1/agents` | agent-frolic | each group and its agents statuses; can be long-polled |
 | `GET /v1/mesh` | agent-grange-viz | data for the dashboard of what this grange knows of one group's mesh |

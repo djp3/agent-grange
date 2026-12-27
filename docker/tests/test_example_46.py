@@ -61,7 +61,7 @@ def status(fn, *args) -> int:
 
 def from_device(statements=(), entries=(), granges=None, group: str = DEFAULT) -> GossipMessage:
     """A push as the device of step 6 sends it, under a grange id of its own."""
-    return GossipMessage(proto=3, group=group, sender="erin", granges=dict(granges or {}),
+    return GossipMessage(proto=4, group=group, sender="erin", granges=dict(granges or {}),
                          key_entries=tuple(entries), statements=tuple(statements))
 
 

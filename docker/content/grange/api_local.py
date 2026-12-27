@@ -2,6 +2,7 @@
 
   PUT /v1/statement  a lead agent's signed list of its agents; 204 (R5.1 to R5.4)
   PUT /v1/key        a key entry for a lead agent, signed by its group's super user; 204 (R5.29 to R5.31)
+  DELETE /v1/key     a removal of a lead agent's key, signed the same way; 204 (R5.43)
   GET /v1/agents     the whole merged picture, long-polled (R5.5 to R5.9)
   GET /health        freshness plus the mesh summary (R5.14)
   GET /version       the baked git metadata (R5.15)
@@ -29,7 +30,7 @@ from .model import HASH_FIELD, ValidationError, decode_json, parse_key_entry, pa
 from .state import BODY_TOO_LARGE, GROUP_NOT_CARRIED, GROUP_REQUIRED, MALFORMED, Refusal
 from .tailnet import NoSidecar
 
-ROUTES = {"/v1/statement": ("PUT",), "/v1/key": ("PUT",), "/v1/agents": ("GET",), "/health": ("GET",),
+ROUTES = {"/v1/statement": ("PUT",), "/v1/key": ("PUT", "DELETE"), "/v1/agents": ("GET",), "/health": ("GET",),
           "/version": ("GET",), "/v1/mesh": ("GET",), "/v1/mesh/gossip": ("GET",), "/v1/tailnet": ("GET",),
           "/v1/tailnet/ping": ("POST",)}
 MAX_PING_BODY_BYTES = 1 << 16          # the ping takes no body; one this small is read and dropped
@@ -122,8 +123,12 @@ class LocalApp:
     def put_key(self, value) -> tuple:
         """PUT /v1/key: (status, the refusal's body of R5.42 or None). The
         checks come in the order R5.29 gives them; a body that is not a
-        well-formed entry is a ValidationError before any of them."""
+        well-formed entry is a ValidationError before any of them, and so is
+        a removal, which has a route of its own (R5.43)."""
         entry = parse_key_entry(value, "body")
+        if entry.removed:
+            raise ValidationError(400, "body.signed.public_key is null, which makes this a removal: a removal is "
+                                       "sent with DELETE /v1/key")
         try:
             changed = self.store.put_key(entry)
         except Refusal as refusal:
@@ -131,6 +136,23 @@ class LocalApp:
         if changed:
             self.store.log(f"key: an entry for {entry.lead_agent} in {entry.group}, serial {entry.key_serial}, "
                            f"remembered")
+        return 204, None
+
+    def remove_key(self, value) -> tuple:
+        """DELETE /v1/key: (status, the refusal's body of R5.42 or None), with
+        the checks in the order R5.43 gives them. An entry with a key is no
+        removal, and is a ValidationError as a body that is not well formed is."""
+        removal = parse_key_entry(value, "body")
+        if not removal.removed:
+            raise ValidationError(400, "body.signed.public_key is a key, so this is no removal: an entry with a "
+                                       "key is put with PUT /v1/key")
+        try:
+            changed = self.store.remove_key(removal)
+        except Refusal as refusal:
+            return refusal.status, refusal.body()
+        if changed:
+            self.store.log(f"key: the key of {removal.lead_agent} in {removal.group} removed, serial "
+                           f"{removal.key_serial}")
         return 204, None
 
     def put_statement(self, value) -> tuple:
@@ -256,6 +278,12 @@ def make_handler(app: LocalApp):
                                       close=e.status == 413)
             self.send_json(status, refusal)
 
+        def do_DELETE(self):
+            if self.refuse_if_stale():
+                return
+            if self._route("DELETE") == "/v1/key":
+                return self._put(MAX_KEY_BODY_BYTES, app.remove_key)
+
         def do_POST(self):
             if self.refuse_if_stale():
                 return
@@ -275,6 +303,6 @@ def make_handler(app: LocalApp):
                 return
             self._route(self.command)
 
-        do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = _no_such_method
+        do_PATCH = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = _no_such_method
 
     return LocalHandler

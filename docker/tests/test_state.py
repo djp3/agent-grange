@@ -19,10 +19,10 @@ from grange.clock import FakeClock
 from grange.model import INT_LIMIT, GossipMessage, GrangeEntry, json_size, parse_gossip
 from grange.state import GRANGE, KEY, LOCAL, STATEMENT, Refusal
 
-from helpers import GROUP, agent, board, listed, make_store, push, repair
+from helpers import GROUP, agent, board, lead_rows, listed, make_store, push, repair
 from keysupport import EXAMPLE, Lead, Signer, needs_openssl
 
-PROTO = 3                         # 5.3
+PROTO = 4                         # 5.3
 EXPIRE_SECONDS = 60               # section 7
 FORGET_SECONDS = 600              # section 7
 HOURS_72_MS = 259_200_000         # R4.20: 259,200 seconds
@@ -739,7 +739,7 @@ class KeyEntryTest(StoreCase):
         self.assertEqual(board(self.s), {})
         self.assertGreater(self.s.cursor, cursor)
         self.assertEqual(self.s.repair_request(GROUP).digest, {"alice-web": (1, 0)})
-        self.assertEqual(self.s.mesh_view(GROUP)["lead_agents"], [
+        self.assertEqual(lead_rows(self.s.mesh_view(GROUP)["lead_agents"]), [
             {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 0, "expires_at": None, "agents": None}])
         late = first_key.statement("alice-web", 16, self.soon(), two_agents(), key_serial=1)
         with self.unchanged(self.s):                                # the first key no longer checks here
@@ -1471,7 +1471,7 @@ class StatementExpiryTest(StoreCase):
         cursor = self.s.cursor
         self.assertEqual(board(self.s), {})
         self.assertIsNone(self.s.statement(GROUP, "alice-web"))
-        self.assertEqual(self.s.mesh_view(GROUP)["lead_agents"], [
+        self.assertEqual(lead_rows(self.s.mesh_view(GROUP)["lead_agents"]), [
             {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12, "expires_at": None, "agents": None}])
         view = self.s.gossip_view(GROUP, "alice-web")
         self.assertEqual((view.key_entries, view.statements), ((self.lead.entry,), ()))
@@ -2490,7 +2490,7 @@ class MeshViewLeadAgentsTest(StoreCase):
         nulls once the statement has expired, as `bob-docs` is in the example of 5.5."""
         self.s.put_key(self.bob_docs.entry)
         self.s.put_key(self.alice_web.entry)
-        self.assertEqual(self.s.mesh_view(GROUP)["lead_agents"], [
+        self.assertEqual(lead_rows(self.s.mesh_view(GROUP)["lead_agents"]), [
             {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 0, "expires_at": None, "agents": None},
             {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 0, "expires_at": None, "agents": None}])
         soon = self.s.now_ms() + FIVE_MINUTES_MS
@@ -2498,7 +2498,7 @@ class MeshViewLeadAgentsTest(StoreCase):
         self.s.put_statement(self.bob_docs.statement(self.s.now_ms() + 60_000, two_agents()[:1], serial=40))
         self.clock.advance(60)
         self.s.expire()
-        self.assertEqual(self.s.mesh_view(GROUP)["lead_agents"], [
+        self.assertEqual(lead_rows(self.s.mesh_view(GROUP)["lead_agents"]), [
             {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12, "expires_at": soon, "agents": 2},
             {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 40, "expires_at": None, "agents": None}])
 
@@ -2507,7 +2507,7 @@ class MeshViewLeadAgentsTest(StoreCase):
         self.s.put_key(self.alice_web.entry)
         self.s.put_statement(self.alice_web.statement(self.s.now_ms() + FIVE_MINUTES_MS, two_agents(), serial=12))
         self.s.put_key(self.alice_web.new_key())
-        self.assertEqual(self.s.mesh_view(GROUP)["lead_agents"], [
+        self.assertEqual(lead_rows(self.s.mesh_view(GROUP)["lead_agents"]), [
             {"lead_agent": "alice-web", "key_serial": 2, "statement_serial": 0, "expires_at": None, "agents": None}])
 
     def test_a_request_held_open_on_the_cursor_is_counted_while_it_waits(self):
