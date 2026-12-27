@@ -1,9 +1,10 @@
 # agent-grange
 
-The communication plane for three programs: **agent-farm**, which watches each
-developer's Claude Code sessions; **agent-frolic**, the team's board of pull
-requests; and **agent-grange-viz**, a dashboard of the mesh itself. Each
-developer runs one grange. A lead agent, such as farm, signs a statement of its
+The communication plane for three programs:
+**agent-farm**, which watches each developer's Claude Code sessions;
+**agent-frolic**, the team's board of pull requests; 
+**agent-grange-viz**, a dashboard of the mesh itself. 
+Each developer runs one grange. A lead agent, such as farm, signs a statement of its
 agents and puts it to any grange of its group. Granges check the signature,
 gossip the statement to each other over a Tailscale tailnet run by headscale,
 serve the merged picture to frolic, and show grange-viz how the mesh and its
