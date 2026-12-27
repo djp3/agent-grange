@@ -707,16 +707,21 @@ design was put to him in the requirement text, and he approved it the same day
    digest, taking and removing), `gossip.py` and `api_gossip.py`
    (`read_only_agent_digest`, repair, push), the views, and `config.py`
    (`proto` 5). No caller changes yet.
-3. Signed calls: the check of a call's signature in front of every route of
-   `api_local.py`, the table of R5.47, the refusals of R5.42, one group to an
-   answer, and the health check on loopback. The tools sign their calls:
-   `grange_key.py` with `READ_ONLY=1`, `grange_statement.py`, the new
-   `grange_call.py`, and both drivers.
+3. Signed calls: `calls.py` (the six headers, the check in the order of R5.46,
+   the table of R5.47), in front of every route of `api_local.py`, with the
+   refusals of R5.42, one group to an answer, and the health check answered
+   unsigned by the loopback listener alone (`server.py`). The tools sign their
+   calls: `grange_key.py` with `READ_ONLY=1`, which reads the grange once so
+   that three signatures are enough, `grange_statement.py`, the new
+   `grange_call.py` in place of `query_server.py`, and both drivers, which
+   have `grange_call.py` sign inside the image and send the call themselves.
 4. The opened port: `GRANGE_PUBLISH_ADDRESS` in the compose file, in the check
    of R8.1, and in `.env.example`.
-5. The unit tests of R10.9, the replays of 4.6, 5.6, and 5.7, the plain
-   driver's scenario, and the check by hand of the opened port on both
-   runtimes.
+5. The unit tests of R10.9 (`test_signed_calls.py`, `test_read_only_agents.py`,
+   `test_grange_call.py`, and the files that were there brought up to signed
+   calls and `proto` 5), the replays of 4.6, 5.6, and 5.7, the plain driver's
+   two scenarios, the headscale driver's check of an unsigned call, and the
+   check by hand of the opened port on both runtimes.
 6. The READMEs.
 7. Rollout, with Don present. Every program that calls a grange changes first:
    farm signs its calls, and frolic, grange-viz, and HQ each sign with a

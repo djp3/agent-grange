@@ -10,6 +10,7 @@ the resume gap of R6.22 are constants, not keys.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -71,7 +72,8 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class Config:
     grange_id: str
-    port: int = 7788                    # GRANGE_PORT: published on the host's loopback
+    port: int = 7788                    # GRANGE_PORT: published on the host, on `publish_address`
+    publish_address: str = "127.0.0.1"  # GRANGE_PUBLISH_ADDRESS: the host's address compose publishes it on (R8.18)
     gossip_port: int = 7789             # GRANGE_GOSSIP_PORT
     # GRANGE_GROUPS, or GRANGE_GROUP with GRANGE_SUPERUSER_PUBLIC_KEY (R5.39): ((name, key), ...), in
     # the order given. The key is the group's super user's public key as text, or "" for none.
@@ -152,6 +154,8 @@ class Config:
                 raise ConfigError(f"GRANGE_GROUP={name!r} is invalid: {ID_RULE}")
             key = get("GRANGE_SUPERUSER_PUBLIC_KEY")
             kw["groups"] = ((name, parse_superuser_key(key) if key else ""),)
+        if get("GRANGE_PUBLISH_ADDRESS"):
+            kw["publish_address"] = parse_publish_address(get("GRANGE_PUBLISH_ADDRESS"))
         if get("TS_TAG"):
             kw["ts_tag"] = _parse_name("TS_TAG", get("TS_TAG"))
         if get("GRANGE_PEERS"):
@@ -173,6 +177,18 @@ ID_RULE = "use 1 to 56 lowercase letters, digits, or hyphens, not starting or en
 def check_grange_id(gid: str) -> None:
     if not is_grange_id(gid):
         raise ConfigError(f"GRANGE_ID={gid!r} is invalid: {ID_RULE}")
+
+
+def parse_publish_address(raw: str) -> str:
+    """GRANGE_PUBLISH_ADDRESS (R8.18): an IPv4 address in the usual four
+    numbers, which compose publishes GRANGE_PORT on. Compose reads the value
+    itself, so the grange holds it only to refuse what is not one: a name, an
+    IPv6 address, or anything with a port or a mask on it."""
+    try:
+        return str(ipaddress.IPv4Address(raw))
+    except ValueError:
+        raise ConfigError(f"GRANGE_PUBLISH_ADDRESS={raw!r} is not an IPv4 address: use 127.0.0.1, another IPv4 "
+                          f"address of this machine, or 0.0.0.0 for all of them") from None
 
 
 def parse_superuser_key(raw: str, where: str = "GRANGE_SUPERUSER_PUBLIC_KEY") -> str:

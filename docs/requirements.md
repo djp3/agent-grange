@@ -2859,7 +2859,17 @@ private key comes from. Its entry file has the middle three (R8.16).
     asked again: the tool signs no second call, writes the entry file, and
     says that the entry was not put. A grange that refuses the first call
     stops the tool before it makes or signs anything else, with the grange's
-    refusal said.
+    refusal said. The call that reads is the first thing signed, since the
+    tool can ask a grange nothing without it. So where this rule has the tool
+    stop before it makes or signs anything, that call is the one thing it has
+    signed: no key is made, and no entry or removal signed. A passphrase
+    mistyped at that first signature stops the tool with nothing made and
+    nothing sent. Before each of its prompts the tool prints a line that says
+    which call `openssl` is about to sign. The time of signing is written
+    into a call before `openssl` asks (R5.45), and a grange takes the call
+    for 60 seconds from then (R5.46). A passphrase that took more than 30
+    seconds to give has used that up, so the tool signs the call again, and
+    asks again, up to three times.
   - The group. `GROUP=<name>` says which group the entry is for. It may be left
     out when the local grange carries one group, which the tool reads from
     `docker/.env`, since a call cannot be signed before its group is known
@@ -2972,7 +2982,11 @@ private key comes from. Its entry file has the middle three (R8.16).
   an `expires_at` that far ahead by the machine's clock, has `openssl` sign it,
   and puts the statement to the local grange with `PUT /v1/statement`, saying
   what the grange answered. Its two calls, the one that reads the serial and the
-  put, are signed with the lead agent's key, as the statement is (R5.44). The
+  put, are signed with the lead agent's key, as the statement is (R5.44). A
+  call names its key's serial. Told none, the program signs its first call
+  under 1, and a grange that remembers another says which in its refusal
+  (R5.46), so the program signs again under that one. Told both serials, it
+  has nothing to read, and the put is its one call. The
   next statement serial is one more than the one
   the local grange has taken for the lead agent (`lead_agents` in `/v1/mesh`),
   or the time in milliseconds when the grange has taken none, so that a grange
@@ -2988,7 +3002,9 @@ private key comes from. Its entry file has the middle three (R8.16).
   grange, as up to release 1.3.0. Set to another IPv4 address of the machine,
   it lets whatever can reach that address reach the grange, and `0.0.0.0` is
   every address the machine has. The check of R8.1 refuses a value that is not
-  an IPv4 address, and Docker refuses one the machine does not have. Nothing
+  an IPv4 address, an IPv6 address among them; compose itself turns away one
+  that is no address at all, before anything starts; and Docker refuses an
+  address the machine does not have. Nothing
   else changes when the port is opened. The grange listens where it did (6.1
   step 4), every call is signed as it was (R3.13), and no route is added or
   taken away. What an opened port does not give is in R9.22: the answers are
@@ -2999,9 +3015,14 @@ private key comes from. Its entry file has the middle three (R8.16).
   with `openssl` 3.5 or later. It is given a grange's address, a group, the
   kind of key, the id and the key serial when the key is a lead agent's or a
   read-only agent's, the private key file, a method, a path, and a body when
-  there is one. It builds the signed text of R5.45, has `openssl` sign it,
+  there is one. The entry file that came with the key (R8.16) says the group,
+  the kind, the id, and the key serial, so the program takes that file in
+  place of the four; it signs nothing under a removal. It builds the signed
+  text of R5.45, has `openssl` sign it,
   sends the call with its headers (R5.44), and prints the status and the
-  answer. It takes the passphrase from wherever `openssl` is told to read it,
+  answer. Told to send nothing, it prints the headers, for a program that
+  sends the call itself. It takes the passphrase from wherever `openssl` is
+  told to read it,
   and keeps none (R8.17). It is how a person reads a grange from a terminal,
   which `curl` alone did up to release 1.3.0; it is what the drivers of the
   tests sign with (R10.9); and it is a worked example for whoever writes the
@@ -3501,10 +3522,17 @@ for that reason.
   - The replay of the example of 5.7, step by step, and of 4.6 and 5.6 as they
     now stand.
   - The plain driver (R10.2) signs every call it makes, with the super user key
-    it made for the run, and has one more scenario: a read-only agent's key is
-    made, its call is answered by every grange within the 5 seconds of R6.14,
-    its put is refused, and after its removal its call is refused by every
-    grange. The driver of R10.3 signs its calls the same way.
+    it made for the run, and has two more scenarios. In one a read-only agent's
+    key is made, its call is answered by every grange within the 5 seconds of
+    R6.14, its put is refused, and after its removal its call is refused by
+    every grange. In the other an unsigned call is refused by every grange
+    whatever it asks, `/health` through the published port included, while
+    each container's own health check still finds its grange healthy (R5.48).
+    The driver of R10.3 signs its calls the same way, and makes the same check
+    of an unsigned call through a port that a sidecar publishes. A driver has
+    `tools/grange_call.py` sign inside the image and sends the call itself,
+    and sends one signed call again for up to 30 seconds, to any grange of the
+    group, which R5.46 allows.
   - The compose file is checked for one published port, on the address
     `GRANGE_PUBLISH_ADDRESS` gives and on `127.0.0.1` when that is unset
     (R9.14), and the check of R8.1 for refusing a value that is not an IPv4
