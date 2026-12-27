@@ -10,7 +10,8 @@ agent-grange ("grange") is the communication plane. Initially it serves three
 existing programs:
 
 - **agent-farm** ("farm") runs on each developer's machine and watches that
-  machine's Claude Code sessions.
+  machine's Claude Code and Codex sessions. It reports the ones its user
+  picks.
 - **agent-frolic** ("frolic") is a board of open GitHub pull requests. It wants
   to show which agents are working on which pull request, under which human.
 - **agent-grange-viz** ("grange-viz") is a dashboard/visualization of the
@@ -46,12 +47,12 @@ requests, and stores nothing on disk.
 
 | term | meaning |
 |---|---|
-| grange | one instance of this service; one per user, on that user's machine |
-| grange id | a short name set in that machine's `.env`; stable across restarts |
+| grange | one instance of this service, on a machine its user runs. A user runs one, or as many as they want (R3.1) |
+| grange id | a short name for one grange, set in its `.env`; stable across restarts, and no two granges share one |
 | group | a mesh by name: the granges that carry it, its super user, and the lead agents whose key entries name it (R5.39). A grange may carry several |
 | lead agent | the agent that speaks for a set of agents: it holds a private key and signs the list of them. Grange cannot tell what kind of program holds the key, and does not need to |
 | lead agent id | the name of a lead agent, under the rule for `GRANGE_ID` (section 7) |
-| agent | one Claude Code session as its lead agent reports it |
+| agent | one session of a coding agent, Claude Code or Codex today, as its lead agent reports it |
 | statement | a lead agent's list of its agents, with its signature over it (4.5) |
 | statement serial | the number in a statement that says which of a lead agent's statements is the later (R4.19) |
 | incarnation | a number chosen once per grange start; separates restarts |
@@ -87,9 +88,17 @@ requests, and stores nothing on disk.
                                   ▼
 ```
 
-- **R3.1** One grange per user, running on that user's machine. The design size
-  is 100 granges carrying 100 lead agents in one group. Typical load is up to
-  about 10 agents per lead agent.
+- **R3.1** A user runs one grange, or as many as they want (Don, 2026-12-26),
+  each on a machine that user runs and each with a grange id of its own
+  (section 7). Two granges with one id is a mistake, and R4.8 says what comes
+  of it. One machine runs one grange, since the compose project's name is
+  fixed (R3.9). A grange has no key and speaks for no one (R3.11, R3.12), so
+  another grange needs nothing signed and nothing from the super user: it is
+  joined as the first was (R8.4). What a user holds is the private key of a
+  lead agent (R9.21), and nothing ties that lead agent to one of the user's
+  granges. The design size is 100 granges carrying 100 lead agents in one
+  group, however many users run them. Typical load is up to about 10 agents
+  per lead agent.
 - **R3.2** A grange is one docker compose project with two containers: a
   Tailscale client sidecar and the grange itself. The grange container shares
   the sidecar's network namespace. A one-shot configuration check runs before
@@ -2128,6 +2137,9 @@ lists is its concern (R5.4).
 - **R8.4** A developer who has never joined needs only: clone, copy
   `.env.example` to `.env`, fill in `GRANGE_ID`, `TS_AUTHKEY`, `HEADSCALE_URL`,
   and the group's super user key, which is public (section 7), run `make up`.
+  A developer's second grange, or tenth, is joined the same way on another
+  machine, with a `GRANGE_ID` that no other grange has (R3.1). No key is made
+  for it.
 - **R8.5** Build-time git metadata and the freshness check are unchanged,
   except for the tag name in R3.9.
 - **R8.6** Supported runtimes for v1 are Docker Desktop for Mac and Docker
@@ -2453,7 +2465,10 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   the tool of R8.16, and gets the private key to the lead agent's user over a
   secure side channel (Don, 2026-12-23); what channel is outside this repo. The
   user is the person who runs that lead agent, and keeps the key in a password
-  manager (Don, 2026-12-23). A private key the tool makes has a passphrase
+  manager (Don, 2026-12-23). Apart from a super user's own, that is the only
+  private key a user holds for the mesh, one for each lead agent they run (Don,
+  2026-12-26): a grange has none, so a user with several granges holds no more
+  keys for that (R3.1). A private key the tool makes has a passphrase
   (R8.16), and the user needs that as well. A lead agent signs at every change
   in its agents, a change of `state` included, and again before each statement
   expires (R4.20), with no person there. So it is handed its key when it starts
@@ -2775,6 +2790,7 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 83 | which peer a repair goes to (Don, 2026-12-23; found by a test while 1.2.0 was built) | any live peer, drawn uniformly, neighbours included | a live peer that is not a neighbour, the rule of releases 1.0.0 to 1.1.0: with exactly `FANOUT` + 2 granges live each grange has one such peer, and about one arrangement in seven left two sides that never exchanged a heartbeat and expired each other for good (R6.10) |
 | 84 | when the tag of a device is checked (Don, 2026-12-23) | before anything its request says is read, so a device without the tag gets the same 403 whatever it sends (R5.13) | after the `proto`, the group, the super user key, and the schema, as the code first had it, where the answers told such a device all four |
 | 85 | what a refused put says (Don, 2026-12-23, and for the names) | the words as `error`, a code as `refusal_reason`, and each number as a field of its own (R5.42) | words alone, which the lead agent's program had to match to know what to do next |
+| 86 | how many granges a user runs (Don, 2026-12-26) | one, or as many as they want, each with an id of its own and on a machine of its own; a grange has no key, and what a user holds is a lead agent's private key (R3.1, R9.21) | one grange for each user, as R3.1 had it from the first text, when a grange's id was also the name its agents went under |
 
 ## 12. Open items
 
@@ -3084,3 +3100,13 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   which ledger a request refused early is in (R5.22); the harness drivers sign
   inside the image (R8.8, R10.2); and the measured traffic set against the
   budget of R6.15 as an open item.
+- **2026-12-26, any number of granges for a user.** Don, that day: "each
+  developer can run as many granges as they want, but only has a key for a lead
+  agent." R3.1 said one grange for each user, which held while a grange's id
+  was the name its agents went under. Since 1.2.0 a key names a lead agent and
+  a grange speaks for no one (R3.12), so the count of a user's granges decides
+  nothing. R3.1 is written again, with the terms `grange` and `grange id`; R8.4
+  says how another grange is joined, with no key; and R9.21 says which private
+  key a user holds. Section 1 and the term `agent` say that farm reports Codex
+  sessions as well as Claude Code's. Decision 86. No requirement is new, and
+  nothing in the code changes.
