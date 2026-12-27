@@ -2010,7 +2010,8 @@ route answers 503 while the image is stale (R5.16).
   than that of the entry this grange remembers for the lead agent, or it is the
   removal this grange already remembers, or 409 with the serial remembered. It
   is for a lead agent this grange remembers an entry for, or there is room for
-  one more under the cap of R5.17, or 409. Grange then answers 204. A removal
+  one more under the cap of R5.17, or 409, which is counted as R5.17 says.
+  Grange then answers 204. A removal
   with a higher serial, or the first thing remembered for its lead agent,
   takes the place of the entry: the statement held of that lead agent is
   dropped, the cursor moves when there was one, and the removal is pushed at
@@ -3021,7 +3022,8 @@ private key comes from. Its entry file has the middle three (R8.16).
   grange, as up to release 1.3.0. Set to another IPv4 address of the machine,
   it lets whatever can reach that address reach the grange, and `0.0.0.0` is
   every address the machine has. The check of R8.1 refuses a value that is not
-  an IPv4 address, an IPv6 address among them; compose itself turns away one
+  an IPv4 address, an IPv6 address among them, and one written with a leading
+  zero, which some programs read as octal; compose itself turns away one
   that is no address at all, before anything starts; and Docker refuses an
   address the machine does not have. Nothing
   else changes when the port is opened. The grange listens where it did (6.1
