@@ -74,6 +74,13 @@ def signed_text(version: int, group: str, lead_agent: str, serial: int, key: str
     return f"agent-grange key v{version}\n{group}\n{lead_agent}\n{serial:d}\n{key}\n".encode("utf-8")
 
 
+def removal_text(version: int, group: str, lead_agent: str, serial: int) -> bytes:
+    """R4.23: four lines, the first of them a removal's own, so that the
+    signature of a removal is that of no entry with a key, and the other way
+    round. The group, the id, and the serial are written as in an entry's text."""
+    return f"agent-grange key removal v{version}\n{group}\n{lead_agent}\n{serial:d}\n".encode("utf-8")
+
+
 def statement_text(version: int, group: str, lead_agent: str, key_serial: int, statement_serial: int,
                    expires_at: int, agents) -> bytes:
     """R4.15: six lines, then one for each agent in the order of the list:

@@ -41,7 +41,7 @@ from grange.stats import Stats
 from grange.tailnet import NoSidecar
 from grange.ticker import Ticker
 
-from helpers import GROUP, board, listed, make_store
+from helpers import GROUP, board, lead_rows, listed, make_store
 from keysupport import EXAMPLE, Lead, Signer, agent, needs_openssl
 from sim.harness import DOWN, WALL0, Sim
 from test_gossip import ALICE, FRANK, IVAN, OWN, STAGING, TWELVE, Rig, host, ip
@@ -93,8 +93,8 @@ MESH = {
     "freshness": {"last_polled": Null(STR), "last_summary": STR, "recheck_seconds": NUM, "polls": INT,
                   "consecutive_unchanged_polls": INT},
     "local_api": {"long_polls": INT, "statements_put": INT, "last_put_age_s": Null(NUM)},
-    "lead_agents": [{"lead_agent": STR, "key_serial": INT, "statement_serial": INT, "expires_at": Null(INT),
-                     "agents": Null(INT)}],
+    "lead_agents": [{"lead_agent": STR, "key_serial": INT, "public_key_hash": Null(STR), "statement_serial": INT,
+                     "expires_at": Null(INT), "agents": Null(INT)}],
     "gossip": {"sent": SENT, "outstanding": INT, "neighbours": [STR], "discovered": INT, "live": INT,
                "last_ok_age_s": Null(NUM), "discovery_age_s": Null(NUM), "resumes": INT, "corrections": INT},
     "duplicate_id": BOOL, "duplicate_source": Null(STR),
@@ -296,7 +296,7 @@ class MeshTableTest(unittest.TestCase):
         mesh = rig.mesh()
         self.assertEqual(mismatches(mesh, MESH), [])
         self.assertEqual((mesh["grange"], mesh["address"], mesh["proto"], mesh["group"], mesh["groups"]),
-                         ("djp3", OWN, 3, GROUP, [GROUP]))
+                         ("djp3", OWN, 4, GROUP, [GROUP]))
         self.assertIsNone(mesh["group_superuser_public_key_hash"])           # it has no super user key (R5.34)
         self.assertEqual((mesh["incarnation"], mesh["counter"], mesh["cursor"], mesh["uptime_s"]),
                          (rig.store.incarnation, 1, 1, 0.0))
@@ -474,7 +474,7 @@ class LeadAgentsAndPutsTest(unittest.TestCase):
                        agent("acme-web-pr-102 review", "waiting-on-review", account="octo-alice")]
 
     def lead_agents(self) -> list:
-        return self.rig.mesh()["lead_agents"]
+        return lead_rows(self.rig.mesh()["lead_agents"])
 
     def put(self, lead, agents, seconds=300, serial=None):
         stmt = lead.statement(self.rig.store.now_ms() + seconds * 1000, agents, serial)
@@ -1073,9 +1073,9 @@ class GossipViewTest(unittest.TestCase):
         group = self.view("alice-web")["group"]
         self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([self.alice.entry.to_json()], []))
         self.assertEqual(group["lead_agent_digest"]["alice-web"], [1, 12])   # the serials are kept (R4.19)
-        self.assertEqual(self.rig.mesh()["lead_agents"][0], {"lead_agent": "alice-web", "key_serial": 1,
-                                                             "statement_serial": 12, "expires_at": None,
-                                                             "agents": None})
+        self.assertEqual(lead_rows(self.rig.mesh()["lead_agents"])[0],
+                         {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12, "expires_at": None,
+                          "agents": None})
         self.assertEqual(board(self.rig.store), {})
         self.assertEqual(self.rig.store.cursor, cursor)
         self.rig.clock.advance(0.5)
@@ -1090,7 +1090,7 @@ class GossipViewTest(unittest.TestCase):
         for lead in ("alice-web", "bob-docs", "carol-api"):
             answer = self.view(lead)
             group = answer["group"]
-            self.assertEqual(answer["proto"], 3)
+            self.assertEqual(answer["proto"], 4)
             self.assertEqual((group["name"], group["sending_grange"]), (GROUP, "djp3"))
             self.assertEqual(group["group_superuser_public_key_hash"], keys.key_hash(self.boss.public))
             self.assertEqual(group["granges"], request["granges"])
@@ -1130,9 +1130,12 @@ class GossipViewTest(unittest.TestCase):
         self.assertEqual(group["lead_agent_statements"], [EXAMPLE["statement"]])
         self.assertEqual(group["lead_agent_digest"], {"alice-web": [1, 12]})
         self.assertEqual(group["group_superuser_public_key_hash"], EXAMPLE["group_superuser_public_key_hash"])
-        self.assertEqual(rig.mesh()["lead_agents"], [{"lead_agent": "alice-web", "key_serial": 1,
-                                                      "statement_serial": 12, "expires_at": 1798034700000,
-                                                      "agents": 2}])
+        self.assertEqual(lead_rows(rig.mesh()["lead_agents"]),
+                         [{"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12,
+                           "expires_at": 1798034700000, "agents": 2}])
+        # the hash of that key is the one the `/v1/mesh` example of 5.5 prints for `alice-web` (R5.20)
+        self.assertEqual(rig.mesh()["lead_agents"][0]["public_key_hash"],
+                         "sha256:ae13063781f37313185ce6770215bd0d293e925d6a6cfe0e9de626b8ce8e9e3d")
         self.assertIsNotNone(parse_key_entry(group["key_entries"][0]))
         self.assertIsNotNone(parse_statement(group["lead_agent_statements"][0]))
 
@@ -1378,7 +1381,7 @@ class ExamplesTest(unittest.TestCase):
     def test_the_answer_fits_the_table(self):
         self.assertEqual(mismatches(self.mesh, MESH), [])
         self.assertEqual((self.mesh["grange"], self.mesh["address"], self.mesh["proto"], self.mesh["group"],
-                          self.mesh["groups"]), ("djp3", "100.64.0.5:7789", 3, "default", ["default"]))
+                          self.mesh["groups"]), ("djp3", "100.64.0.5:7789", 4, "default", ["default"]))
         self.assertEqual(self.mesh["uptime_s"], 4063.5)
         self.assertEqual(len(self.mesh["peers"]), 11)                        # eleven peers
         self.assertEqual([p["address"] for p in self.mesh["peers"]], sorted(ip(i) for i in range(1, 13) if i != 5))
@@ -1388,10 +1391,15 @@ class ExamplesTest(unittest.TestCase):
 
     def test_the_lead_agents_are_those_of_the_answer_shown(self):
         self.assertLessEqual(abs(self.clock_at_put - (self.EXPIRES_AT - 300_000)), 1)    # it was 14:00:00
-        self.assertEqual(self.mesh["lead_agents"], [
+        self.assertEqual(lead_rows(self.mesh["lead_agents"]), [
             {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12, "expires_at": 1798034700000,
              "agents": 2},
             {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 40, "expires_at": None, "agents": None}])
+        # each with the hash of its key, written as the hash of the super user's key is (R5.20)
+        self.assertEqual([row["public_key_hash"] for row in self.mesh["lead_agents"]],
+                         [keys.key_hash(self.alice_web.entry.public_key), keys.key_hash(self.bob_docs.entry.public_key)])
+        for row in self.mesh["lead_agents"]:
+            self.assertTrue(keys.is_key_hash(row["public_key_hash"]))
         self.assertEqual(self.mesh["local_api"], {"long_polls": 0, "statements_put": 1, "last_put_age_s": 7.2})
 
     def test_the_repairs_sent_are_five_at_startup_and_one_every_three_seconds(self):
@@ -1521,7 +1529,7 @@ class ExamplesTest(unittest.TestCase):
         status, answer = self.local.gossip("lead_agent=alice-web")
         self.assertEqual((status, mismatches(answer, GOSSIP)), (200, []))
         group = answer["group"]
-        self.assertEqual((answer["proto"], group["name"], group["sending_grange"]), (3, "default", "djp3"))
+        self.assertEqual((answer["proto"], group["name"], group["sending_grange"]), (4, "default", "djp3"))
         self.assertEqual(group["key_entries"], [self.alice_web.entry.to_json()])
         self.assertEqual(group["lead_agent_statements"], [self.twelve.to_json()])
         self.assertEqual(group["lead_agent_statements"][0]["signed"]["agents"], [

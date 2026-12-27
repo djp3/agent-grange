@@ -111,7 +111,8 @@ class OneLeadAgentTest(unittest.TestCase):
         for n in self.nodes:
             self.assertEqual(n.board(), set())
             self.assertEqual(n.store.mesh_view(GROUP)["lead_agents"],
-                             [{"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 0,
+                             [{"lead_agent": "alice-web", "key_serial": 1,
+                               "public_key_hash": self.lead.entry.public_key_hash(), "statement_serial": 0,
                                "expires_at": None, "agents": None}])
 
     # ------------------------------------------------------------------ statement

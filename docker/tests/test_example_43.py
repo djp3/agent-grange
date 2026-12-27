@@ -247,7 +247,7 @@ def entry_view(m: Mesh, addr: str, gid: str = "djp3") -> dict:
 
 def offer(m: Mesh, addr: str, entry: GrangeEntry, source: str) -> None:
     """A copy of Don's entry that reaches the grange at `addr` from somewhere else."""
-    m.nodes[addr].store.take_push(GossipMessage(proto=3, group=GROUP, sender="carol", granges={"djp3": entry}),
+    m.nodes[addr].store.take_push(GossipMessage(proto=4, group=GROUP, sender="carol", granges={"djp3": entry}),
                                   source=source)
     m.flush()
 

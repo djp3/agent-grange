@@ -66,6 +66,13 @@ def board(store: Store, group: str = GROUP) -> dict:
     return {}
 
 
+def lead_rows(rows) -> list:
+    """`lead_agents` of /v1/mesh without `public_key_hash`, for a test that is
+    about the other fields: the hash differs with every key a test makes.
+    What the hash is, and that a removal has none, has tests of its own (R5.20)."""
+    return [{name: value for name, value in row.items() if name != "public_key_hash"} for row in rows]
+
+
 def listed(store: Store, group: str = GROUP) -> set:
     """The ids of the other granges in a group's list."""
     return store.grange_ids(group)

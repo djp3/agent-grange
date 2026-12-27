@@ -323,9 +323,9 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual((config.MAX_STATEMENT_BODY_BYTES, config.MAX_KEY_BODY_BYTES), (1 << 20, 8 * 1024))
         self.assertEqual(config.WAIT_MAX_SECONDS, 30.0)
 
-    def test_the_protocol_version_is_3(self):
-        """5.3: `proto` 3 is the form with one group object."""
-        self.assertEqual(config.PROTO, 3)
+    def test_the_protocol_version_is_4(self):
+        """5.3, R4.23: `proto` 4 is the form in which a key entry may be a removal."""
+        self.assertEqual(config.PROTO, 4)
 
     def test_no_limit_is_read_from_the_environment(self):
         env = {"MAX_GROUPS": "99", "MAX_AGENTS": "1", "MAX_REFUSALS": "1", "MAX_GOSSIP_BYTES": "1",

@@ -76,7 +76,7 @@ class Endpoint(unittest.TestCase):
         group = {"name": name, "group_superuser_public_key_hash": key_hash, "sending_grange": sender,
                  "granges": {}, "key_entries": [], "lead_agent_statements": []}
         group.update(fields)
-        return {"proto": 3, "group": group}
+        return {"proto": 4, "group": group}
 
     def post(self, body, source=ALICE_IP) -> tuple:
         return self.app.handle(source, body if isinstance(body, bytes) else encode_json(body))
@@ -143,14 +143,14 @@ class SourceSizeAndShapeTest(Endpoint):
 
     def test_a_body_that_is_not_json_is_400(self):
         """R9.10. No counter of R5.14 is for it."""
-        for raw in (b"", b"{", b"\xff", b"NaN", b"[1,]", b'{"proto": 3, "group": {"name": Infinity}}', b"proto=3"):
+        for raw in (b"", b"{", b"\xff", b"NaN", b"[1,]", b'{"proto": 4, "group": {"name": Infinity}}', b"proto=3"):
             self.refused(raw, 400)
         self.counted()
         self.nothing_merged()
 
     def test_a_body_nested_too_deep_to_read_is_400(self):
         """R9.10, within the 1 MiB of R5.17: answered 400 like any body that is not valid JSON."""
-        for raw in (b"[" * 400_000, b'{"proto":3,"group":{"name":"default","granges":' + b"[" * 400_000):
+        for raw in (b"[" * 400_000, b'{"proto":4,"group":{"name":"default","granges":' + b"[" * 400_000):
             try:
                 status, _ = self.post(raw)
             except RecursionError as e:
@@ -162,9 +162,9 @@ class SourceSizeAndShapeTest(Endpoint):
     def test_a_message_with_no_group_object_is_400(self):
         """R5.39: one group object, and not a name or a list of them."""
         group = self.message(granges={"alice": [1763323200123, 418, False]})["group"]
-        for body in ({"proto": 3}, {"proto": 3, "group": "default"}, {"proto": 3, "group": None},
-                     {"proto": 3, "group": [group]}, {"proto": 3, "groups": [group]}, {"proto": 3, **group},
-                     {"proto": 3, "group": "default", "superuser_public_key_hash": KEY_HASH, "from": "alice",
+        for body in ({"proto": 4}, {"proto": 4, "group": "default"}, {"proto": 4, "group": None},
+                     {"proto": 4, "group": [group]}, {"proto": 4, "groups": [group]}, {"proto": 4, **group},
+                     {"proto": 4, "group": "default", "superuser_public_key_hash": KEY_HASH, "from": "alice",
                       "records": [], "key_entries": []}):
             self.refused(body, 400)
         for body in ([], [self.message()], "default", 3, None):
@@ -187,7 +187,7 @@ class ProtoGroupAndSuperUserTest(Endpoint):
 
     def test_another_proto_is_409(self):
         """R5.11, counted as `proto`."""
-        for proto in (2, 4, 1, 0, 30):
+        for proto in (2, 3, 1, 0, 30):
             body = self.message(granges={"alice": [1763323200123, 418, False]})
             body["proto"] = proto
             self.refused(body, 409, "proto")
@@ -199,18 +199,18 @@ class ProtoGroupAndSuperUserTest(Endpoint):
         for proto in (2, 0, 30, 999_999):
             body = self.message()
             body["proto"] = proto
-            self.assertEqual(self.refused(body, 409, "proto")["error"], f"proto {proto}, this grange speaks 3")
+            self.assertEqual(self.refused(body, 409, "proto")["error"], f"proto {proto}, this grange speaks 4")
 
     def test_the_refusal_repeats_nothing_else_a_sender_put_as_its_proto(self):
         """R5.11: a sender may put anything there, of any length. None of it is in the answer, the log,
         or the refusal list of R5.25, which keeps the words of a refusal for each source."""
         long_text = "A" * 900_000
         shown = set()
-        for proto in (long_text, "\x1b[2J", "3", 2.5, 1_000_000, -1, 10 ** 400, True, [long_text], {"x": long_text}):
+        for proto in (long_text, "\x1b[2J", "4", 2.5, 1_000_000, -1, 10 ** 400, True, [long_text], {"x": long_text}):
             body = self.message()
             body["proto"] = proto
             shown.add(self.refused(body, 409, "proto")["error"])
-        self.assertEqual(shown, {"proto something that is not a protocol number, this grange speaks 3"})
+        self.assertEqual(shown, {"proto something that is not a protocol number, this grange speaks 4"})
         kept = [row["note"] for row in self.app.refusals()] + self.lines
         self.assertTrue(kept)
         for text in kept:
@@ -386,7 +386,7 @@ class CapsSchemaAndIdentityTest(Endpoint):
         no_proto = self.message(granges=good)
         del no_proto["proto"]
         sent = (self.message(granges=good), self.message(granges=good, lead_agent_digest={}),
-                b"", b"{", b"NaN", [], {"proto": 3}, {"proto": 3, "group": "default"}, other_proto, no_proto,
+                b"", b"{", b"NaN", [], {"proto": 4}, {"proto": 4, "group": "default"}, other_proto, no_proto,
                 self.message(name="other"), self.message(name="Not A Name"),
                 self.message(group_superuser_public_key_hash=None),
                 self.message(group_superuser_public_key_hash=keys.key_hash(OTHER_KEY)),
@@ -441,7 +441,7 @@ class OrderOfChecksTest(Endpoint):
             ("the size, before the tag", STRANGER_IP, b"{" * (MIB + 1), 413, "overflow"),
             ("the size, before JSON", ALICE_IP, b"{" * (MIB + 1), 413, "overflow"),
             ("the tag, before JSON", STRANGER_IP, b"{", 403, "identity"),
-            ("the tag, before the group object", STRANGER_IP, {"proto": 3}, 403, "identity"),
+            ("the tag, before the group object", STRANGER_IP, {"proto": 4}, 403, "identity"),
             ("the tag, before proto", STRANGER_IP, old_form, 403, "identity"),
             ("the tag, before the group carried", STRANGER_IP, self.message(name="other"), 403, "identity"),
             ("the tag, before the super user key", STRANGER_IP,
@@ -456,7 +456,7 @@ class OrderOfChecksTest(Endpoint):
             ("proto, before the group object", ALICE_IP, {"proto": 2}, 409, "proto"),
             ("proto, before the group carried", ALICE_IP, old_form, 409, "proto"),
             ("the group object, before anything in it", ALICE_IP,
-             {"proto": 3, "name": "other", "granges": too_many}, 400, None),
+             {"proto": 4, "name": "other", "granges": too_many}, 400, None),
             ("the group carried, before the super user key", ALICE_IP,
              self.message(name="other", group_superuser_public_key_hash=other_hash), 409, "group"),
             ("the group carried, before the caps", ALICE_IP, self.message(name="other", granges=too_many), 409,
@@ -744,7 +744,7 @@ class RepairTest(Signed):
         self.assertEqual(sorted(answer["group"]), ["granges", "group_superuser_public_key_hash", "key_entries",
                                                    "lead_agent_digest", "lead_agent_statements", "name",
                                                    "sending_grange"])
-        self.assertEqual((msg.proto, msg.group, msg.sender), (3, "default", "djp3"))
+        self.assertEqual((msg.proto, msg.group, msg.sender), (4, "default", "djp3"))
         self.assertEqual(msg.superuser_hash, keys.key_hash(self.boss.public))
         self.assertEqual(msg.granges, {"djp3": self.store.own_entry(),                 # its own entry included
                                        "alice": GrangeEntry(1763323200123, 418, False),
@@ -890,7 +890,7 @@ class RefusalListTest(Endpoint):
 
     def test_a_refusal_that_no_counter_is_for_is_not_listed(self):
         """R5.25 lists what is counted under `rejected`; a malformed body is counted under nothing."""
-        for body in (b"{", {"proto": 3}, self.message(sending_grange="Not An Id"),
+        for body in (b"{", {"proto": 4}, self.message(sending_grange="Not An Id"),
                      self.message(lead_agent_digest={}, key_entries=[ENTRY])):
             self.assertEqual(self.post(body)[0], 400)
         self.assertEqual(self.app.refusals(), [])
@@ -1099,15 +1099,15 @@ class LedgersOfTwoGroupsTest(Endpoint):
 
     def test_a_body_that_is_not_json_is_in_the_ledger_of_every_group(self):
         """R5.22 with R9.10: 400, though no counter of R5.14 is for it."""
-        for raw in (b"{", b"", b"NaN", b'{"proto": 3, "group": {"name": "staging"'):
+        for raw in (b"{", b"", b"NaN", b'{"proto": 4, "group": {"name": "staging"'):
             with self.subTest(raw):
                 self.refuse(raw, 400, ("default", "staging"))
         self.counted()
 
     def test_a_message_with_no_group_object_to_read_is_in_the_ledger_of_every_group(self):
         """R5.22 with R5.39: 400. No group was read, so it is about none of them more than another."""
-        for body in ({"proto": 3}, {"proto": 3, "group": "staging"}, {"proto": 3, "group": [{"name": "staging"}]},
-                     {"proto": 3, "group": {"sending_grange": "alice"}}, {"proto": 3, "group": {"name": "Not A Name"}},
+        for body in ({"proto": 4}, {"proto": 4, "group": "staging"}, {"proto": 4, "group": [{"name": "staging"}]},
+                     {"proto": 4, "group": {"sending_grange": "alice"}}, {"proto": 4, "group": {"name": "Not A Name"}},
                      []):
             with self.subTest(repr(body)):
                 self.refuse(body, 400, ("default", "staging"))
@@ -1180,7 +1180,7 @@ class Http(unittest.TestCase):
         group = {"name": "default", "group_superuser_public_key_hash": KEY_HASH, "sending_grange": "alice",
                  "granges": {"alice": [1763323200123, 418, False]}, "key_entries": [], "lead_agent_statements": []}
         group.update(fields)
-        return {"proto": 3, "group": group}
+        return {"proto": 4, "group": group}
 
     def post(self, body=None, raw=None, declare=None) -> tuple:
         """POST /v1/gossip. With `declare`, that many bytes are declared and none is sent."""
@@ -1411,7 +1411,7 @@ class ParseReplyTest(unittest.TestCase):
                  "sending_grange": "alice", "granges": {"alice": [1763323200123, 418, False]},
                  "lead_agent_digest": {"alice-web": [1, 12]}, "key_entries": [], "lead_agent_statements": []}
         group.update(fields)
-        return {"proto": 3, "group": group}
+        return {"proto": 4, "group": group}
 
     def parsed(self, body, group="default"):
         return parse_reply(body if isinstance(body, bytes) else encode_json(body), self.cfg, group)
@@ -1445,7 +1445,7 @@ class ParseReplyTest(unittest.TestCase):
 
     def test_an_answer_with_another_proto_is_not_used(self):
         """R5.11, on the requester's side."""
-        for proto in (2, 4, "3", None):
+        for proto in (2, 3, "4", None):
             body = self.answer()
             body["proto"] = proto
             self.assertIsNone(self.parsed(body), proto)
@@ -1483,7 +1483,7 @@ class ParseReplyTest(unittest.TestCase):
                      self.answer(key_entries=[{**ENTRY, "sig": ""}]), self.answer(key_entries=[elsewhere]),
                      self.answer(lead_agent_statements=[stated_elsewhere]), self.answer(granges=[]),
                      self.answer(granges={"alice": [1, 1]}), self.answer(lead_agent_digest={"alice-web": [1]}),
-                     self.answer(lead_agent_digest=[]), missing, {"proto": 3}, {"proto": 3, "group": "default"}):
+                     self.answer(lead_agent_digest=[]), missing, {"proto": 4}, {"proto": 4, "group": "default"}):
             self.assertIsNone(self.parsed(body))
 
     def test_an_answer_over_a_cap_is_not_used(self):

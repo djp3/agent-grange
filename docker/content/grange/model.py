@@ -185,13 +185,23 @@ def same_agents(a, b) -> bool:
 @dataclass(frozen=True)
 class KeyEntry:
     """A lead agent's public key with the signature of its group's super user
-    over it (4.4). The fields are named as the JSON names them."""
+    over it (4.4). The fields are named as the JSON names them. With no key
+    it is a removal (R4.23): the super user's word that the lead agent has no
+    key from this serial on."""
     group: str
     lead_agent: str
     key_serial: int
-    public_key: str
+    public_key: Optional[str]           # None in a removal
     sig: str
     format_version: int = keys.FORMAT_VERSION
+
+    @property
+    def removed(self) -> bool:
+        return self.public_key is None
+
+    def public_key_hash(self) -> Optional[str]:
+        """What /v1/mesh shows of the key (R5.20): its hash, or None for a removal."""
+        return None if self.public_key is None else keys.key_hash(self.public_key)
 
     def to_json(self) -> dict:
         return {"signed": {"format_version": self.format_version, "group": self.group,
@@ -200,10 +210,13 @@ class KeyEntry:
                 "sig": self.sig}
 
     def signed_text(self) -> bytes:
+        if self.public_key is None:
+            return keys.removal_text(self.format_version, self.group, self.lead_agent, self.key_serial)
         return keys.signed_text(self.format_version, self.group, self.lead_agent, self.key_serial, self.public_key)
 
     def verified_by(self, superuser_key: str) -> bool:
-        """R4.12. With no super user key for the group nothing is verified."""
+        """R4.12. With no super user key for the group nothing is verified. A
+        removal is verified over its own text (R4.23)."""
         if not superuser_key:
             return False
         return keys.verify(keys.key_bytes(superuser_key), keys.sig_bytes(self.sig), self.signed_text())
@@ -229,13 +242,15 @@ def _signed(value, what: str, names: tuple) -> tuple:
 
 def parse_key_entry(value, what: str = "key") -> KeyEntry:
     """A well-formed entry (R4.11), or 400. The two long strings are held to
-    their one length each, and a refusal repeats neither of them."""
+    their one length each, and a refusal repeats neither of them. `public_key`
+    is a key, or null in a removal (R4.23); the field is there either way."""
     signed, sig = _signed(value, what, ("format_version", "group", "lead_agent", "key_serial", "public_key"))
     group = _id(signed["group"], f"{what}.signed.group")
     lead = _id(signed["lead_agent"], f"{what}.signed.lead_agent")
     serial = _serial(signed["key_serial"], f"{what}.signed.key_serial")
-    if keys.key_bytes(signed["public_key"]) is None:
-        raise bad(f"{what}.signed.public_key is not a key: {keys.KEY_PREFIX} and {keys.KEY_BYTES} bytes in base64")
+    if signed["public_key"] is not None and keys.key_bytes(signed["public_key"]) is None:
+        raise bad(f"{what}.signed.public_key is not a key: {keys.KEY_PREFIX} and {keys.KEY_BYTES} bytes in base64, "
+                  f"or null in a removal")
     return KeyEntry(group=group, lead_agent=lead, key_serial=serial, public_key=signed["public_key"], sig=sig)
 
 
@@ -270,9 +285,10 @@ class Statement:
 
     def verified_by(self, entry: KeyEntry) -> bool:
         """R4.17: the signature checks against the key of the entry with this
-        statement's key serial, for this lead agent in this group."""
-        if (entry is None or entry.key_serial != self.key_serial or entry.lead_agent != self.lead_agent
-                or entry.group != self.group):
+        statement's key serial, for this lead agent in this group. A removal
+        has no key, and verifies nothing (R4.23)."""
+        if (entry is None or entry.public_key is None or entry.key_serial != self.key_serial
+                or entry.lead_agent != self.lead_agent or entry.group != self.group):
             return False
         return keys.verify(keys.key_bytes(entry.public_key), keys.sig_bytes(self.sig), self.signed_text())
 

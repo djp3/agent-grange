@@ -19,7 +19,7 @@ from typing import Optional
 from . import keys
 
 # ------------------------------------------------------------- protocol constants
-PROTO = 3                       # 3: a message holds one group object, with statements in it (R5.39)
+PROTO = 4                       # 4: a key entry may be a removal, with null for its key (R4.23)
 
 MAX_STRING_BYTES = 256          # R4.3: every string of an agent
 MAX_AGENTS = 200                # R4.3: agents in one statement
