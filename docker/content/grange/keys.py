@@ -1,6 +1,7 @@
 """The super user's key and key entries (4.4, R5.34): how a key, a signature,
-and the hash of a key are written, the text a signature covers, and the check
-of an ML-DSA-44 signature (FIPS 204).
+and the hash of a key are written, the text a signature covers, whether it is
+a key entry's, a statement's, or a call's (R5.45), and the check of an
+ML-DSA-44 signature (FIPS 204).
 
 The check is done by the OpenSSL library the image's Python is built on,
 reached through ctypes; nothing is installed for it (R8.2). Nothing here signs:
@@ -22,6 +23,15 @@ KEY_BYTES = 1312
 SIG_BYTES = 2420
 FORMAT_VERSION = 1                      # R4.10: the form of the signed text
 SERIAL_LIMIT = 1 << 53                  # R4.11: a serial is below this, so every JSON reader keeps it exact
+
+# The kinds of key there are (R5.44), as a call's `Grange-Signer-Kind` writes them. The first two
+# are also the name of the id in a key entry of that kind (R4.11, R4.24).
+LEAD_AGENT = "lead_agent"
+READ_ONLY_AGENT = "read_only_agent"
+SUPERUSER = "superuser"
+AGENT_KINDS = (LEAD_AGENT, READ_ONLY_AGENT)             # the kinds a key entry is signed for
+SIGNER_KINDS = (LEAD_AGENT, READ_ONLY_AGENT, SUPERUSER)
+_ENTRY_WORDS = {LEAD_AGENT: "key", READ_ONLY_AGENT: "read-only key"}   # in the first line of an entry's text
 
 _HASH_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -65,20 +75,23 @@ def is_key_hash(text) -> bool:
     return isinstance(text, str) and _HASH_RE.fullmatch(text) is not None
 
 
-def signed_text(version: int, group: str, lead_agent: str, serial: int, key: str) -> bytes:
+def signed_text(version: int, group: str, agent_id: str, serial: int, key: str, kind: str = LEAD_AGENT) -> bytes:
     """R4.10: five lines, built from the fields and never taken from the JSON
     as it arrived. No field can hold a line feed. `serial` is an int, so it is
-    written in decimal digits with no sign and no leading zero. The text is the
-    one release 1.1.0 signed, with a lead agent id on the line that held a
-    grange id."""
-    return f"agent-grange key v{version}\n{group}\n{lead_agent}\n{serial:d}\n{key}\n".encode("utf-8")
+    written in decimal digits with no sign and no leading zero. For a lead
+    agent the text is the one release 1.1.0 signed, with a lead agent id on
+    the line that held a grange id. A read-only agent's entry has a first line
+    of its own (R4.24), so the signature of the one kind is that of no entry
+    of the other."""
+    return f"agent-grange {_ENTRY_WORDS[kind]} v{version}\n{group}\n{agent_id}\n{serial:d}\n{key}\n".encode("utf-8")
 
 
-def removal_text(version: int, group: str, lead_agent: str, serial: int) -> bytes:
+def removal_text(version: int, group: str, agent_id: str, serial: int, kind: str = LEAD_AGENT) -> bytes:
     """R4.23: four lines, the first of them a removal's own, so that the
     signature of a removal is that of no entry with a key, and the other way
-    round. The group, the id, and the serial are written as in an entry's text."""
-    return f"agent-grange key removal v{version}\n{group}\n{lead_agent}\n{serial:d}\n".encode("utf-8")
+    round. The group, the id, and the serial are written as in an entry's
+    text, and a read-only agent's removal has its own first line too (R4.24)."""
+    return f"agent-grange {_ENTRY_WORDS[kind]} removal v{version}\n{group}\n{agent_id}\n{serial:d}\n".encode("utf-8")
 
 
 def statement_text(version: int, group: str, lead_agent: str, key_serial: int, statement_serial: int,
@@ -93,6 +106,25 @@ def statement_text(version: int, group: str, lead_agent: str, key_serial: int, s
     for agent in agents:
         rows.append(" ".join(base64.b64encode(field.encode("utf-8")).decode("ascii") for field in agent))
     return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def call_text(group: str, kind: str, agent_id: Optional[str], key_serial: Optional[int], signed_at: int,
+              method: str, target, body: bytes) -> bytes:
+    """R5.45: what the signature of a call covers. Lines of UTF-8, each ended
+    by a line feed: the call's own first line; the group; the kind of key; for
+    a lead agent's key or a read-only agent's the id and then the key serial,
+    and for a super user's neither; the time of signing; the method; the
+    request target exactly as the request line has it; and the SHA-256 of the
+    body in hexadecimal, which for no body is that of nothing. Nine lines, or
+    seven for a super user's key. A caller builds it from what it is about to
+    send, and a grange from what arrived: `target` is text, or the bytes of
+    the request line, which go in as they are."""
+    rows = ["agent-grange call v1", group, kind]
+    if kind != SUPERUSER:
+        rows += [agent_id, f"{key_serial:d}"]
+    rows += [f"{signed_at:d}", method]
+    target = target if isinstance(target, bytes) else target.encode("utf-8")
+    return ("\n".join(rows) + "\n").encode("utf-8") + target + b"\n" + hashlib.sha256(body).hexdigest().encode() + b"\n"
 
 
 # ---------------------------------------------------------------------- OpenSSL

@@ -1,21 +1,27 @@
 """The local API, on loopback and the container's bridge address (5.1, 5.2, 5.4).
 
   PUT /v1/statement  a lead agent's signed list of its agents; 204 (R5.1 to R5.4)
-  PUT /v1/key        a key entry for a lead agent, signed by its group's super user; 204 (R5.29 to R5.31)
-  DELETE /v1/key     a removal of a lead agent's key, signed the same way; 204 (R5.43)
-  GET /v1/agents     the whole merged picture, long-polled (R5.5 to R5.9)
+  PUT /v1/key        a key entry for a lead agent or a read-only agent, signed by its group's super user; 204
+                     (R5.29 to R5.31)
+  DELETE /v1/key     a removal of such a key, signed the same way; 204 (R5.43)
+  GET /v1/agents     the board of one group, long-polled (R5.5 to R5.9)
   GET /health        freshness plus the mesh summary (R5.14)
   GET /version       the baked git metadata (R5.15)
 
 For grange-viz (5.5):
 
   GET /v1/mesh            what this grange knows itself of one group, from memory (R5.20 to R5.25)
-  GET /v1/mesh/gossip     what it holds of one lead agent, as gossip carries it (R5.36)
+  GET /v1/mesh/gossip     what it holds of one lead agent or one read-only agent, as gossip carries it (R5.36)
   GET /v1/tailnet         what the sidecar reports, relayed (R5.26)
   POST /v1/tailnet/ping   one ping, on demand (R5.27)
 
-The two mesh routes are each about one group, named by `group=` (R5.19).
-Every route answers 503 while the image is stale (R5.16, R5.19).
+Every call is signed (5.7). After the 503 of a stale image (R5.16) and the 413
+of a body over 1 MiB, the call's signature is checked before anything else it
+says is looked at (R5.46), and a call that fails is answered 401 whatever it
+asked. Only then come 404 and 405, what the signer's key may ask (R5.47), and
+what the route itself asks. A call is answered for the group it is signed for,
+and for no other. The one call answered unsigned is `GET /health` on the
+container's loopback address, which the grange's own health check makes (R5.48).
 """
 from __future__ import annotations
 
@@ -23,20 +29,20 @@ import math
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from .config import (MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, MAX_STATEMENT_BODY_BYTES, PROTO, WAIT_MAX_SECONDS,
-                     is_grange_id)
+from . import calls, keys
+from .calls import ROUTES, Caller
+from .config import (MAX_CALL_BODY_BYTES, MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, MAX_STATEMENT_BODY_BYTES, PROTO,
+                     WAIT_MAX_SECONDS, is_grange_id)
 from .httpbase import JsonHandler
 from .model import HASH_FIELD, ValidationError, decode_json, parse_key_entry, parse_statement
-from .state import BODY_TOO_LARGE, GROUP_NOT_CARRIED, GROUP_REQUIRED, MALFORMED, Refusal
+from .state import BODY_TOO_LARGE, MALFORMED, Refusal
 from .tailnet import NoSidecar
 
-ROUTES = {"/v1/statement": ("PUT",), "/v1/key": ("PUT", "DELETE"), "/v1/agents": ("GET",), "/health": ("GET",),
-          "/version": ("GET",), "/v1/mesh": ("GET",), "/v1/mesh/gossip": ("GET",), "/v1/tailnet": ("GET",),
-          "/v1/tailnet/ping": ("POST",)}
 MAX_PING_BODY_BYTES = 1 << 16          # the ping takes no body; one this small is read and dropped
 NO_CORE = {"address": "", "sent": {"push": 0, "repair": 0, "probe": 0}, "outstanding": 0, "neighbours": [],
            "discovered": 0, "live": 0, "last_ok_age_s": None, "discovery_age_s": None, "peers": []}
 ID_RULE = "1 to 56 lowercase letters, digits, or hyphens, not starting or ending with a hyphen"
+_KIND_WORDS = {keys.LEAD_AGENT: "lead agent", keys.READ_ONLY_AGENT: "read-only agent"}
 
 
 class LocalApp:
@@ -54,25 +60,18 @@ class LocalApp:
         self.ticker = ticker              # ticker.Ticker: resumes noticed
         self.sidecar = sidecar if sidecar is not None else NoSidecar()
 
-    def group_of(self, query: str) -> tuple:
-        """R5.19: (the group a mesh route is asked about, None), or (None,
-        (status, body)) when the request does not name one this grange
-        carries. One group carried is the one meant when none is named."""
-        names = list(self.store.cfg.group_names)
+    def group_of(self, query: str, caller: Caller) -> str:
+        """R5.19: the group a mesh route is asked about, which is the group
+        the call is signed for (R5.47). `group=` may be left out. Given, it
+        names that group: a name that breaks the rule for one is refused with
+        400, and another group with 403. A refusal names no group but the
+        call's own (R5.42)."""
         values = parse_qs(query, keep_blank_values=True).get("group")
-        if not values:
-            if len(names) == 1:
-                return names[0], None
-            return None, (400, {"error": "this grange carries several groups; name one with group=<name>",
-                                "refusal_reason": GROUP_REQUIRED, "groups": names})
-        name = values[-1]
-        if not is_grange_id(name):
-            return None, (400, {"error": f"group must be a group's name: {ID_RULE}",
-                                "refusal_reason": MALFORMED, "groups": names})
-        if name not in names:
-            return None, (404, {"error": f"this grange does not carry the group {name!r}",
-                                "refusal_reason": GROUP_NOT_CARRIED, "groups": names})
-        return name, None
+        if values:
+            if not is_grange_id(values[-1]):
+                raise Refusal(400, f"group must be a group's name: {ID_RULE}", reason=MALFORMED)
+            calls.same_group(caller, values[-1], "group=")
+        return caller.group
 
     def mesh(self, group: str) -> dict:
         """GET /v1/mesh (R5.20): from memory only. The Store and the core are
@@ -96,8 +95,9 @@ class LocalApp:
             "cursor": store["cursor"], "uptime_s": store["uptime_s"],
             "image": image, "freshness": fresh,
             "local_api": {"long_polls": store["long_polls"], "statements_put": store["statements_put"],
-                          "last_put_age_s": store["last_put_age_s"]},
-            "lead_agents": store["lead_agents"],
+                          "last_put_age_s": store["last_put_age_s"],
+                          "signature_refusals": self.stats.signature_refusals},
+            "lead_agents": store["lead_agents"], "read_only_agents": store["read_only_agents"],
             "gossip": {"sent": core["sent"], "outstanding": core["outstanding"],
                        "neighbours": core["neighbours"], "discovered": core["discovered"],
                        "live": core["live"], "last_ok_age_s": core["last_ok_age_s"],
@@ -109,57 +109,72 @@ class LocalApp:
             "refusals": self.gossip_app.refusals() if self.gossip_app is not None else [],
         }
 
-    def gossip(self, query: str) -> tuple:
-        """GET /v1/mesh/gossip?lead_agent=<id> (R5.36): (status, body). The id
-        is held to the rule for one, and a refusal does not repeat it."""
-        group, refusal = self.group_of(query)
-        if refusal is not None:
-            return refusal
-        values = parse_qs(query, keep_blank_values=True).get("lead_agent")
-        if not values or not is_grange_id(values[-1]):
-            return 400, {"error": f"lead_agent must be a lead agent id: {ID_RULE}", "refusal_reason": MALFORMED}
-        return 200, self.store.gossip_view(group, values[-1]).to_json()
+    def gossip(self, query: str, caller: Caller) -> dict:
+        """GET /v1/mesh/gossip?lead_agent=<id>, or ?read_only_agent=<id>
+        (R5.36): one gossip message, about the call's group. One of the two
+        is required, and it is held to the rule for an id: neither, both, an
+        empty one, or one that breaks the rule is refused with 400, and the
+        refusal does not repeat it."""
+        group = self.group_of(query, caller)
+        params = parse_qs(query, keep_blank_values=True)
+        named = [kind for kind in keys.AGENT_KINDS if kind in params]
+        if len(named) != 1 or not is_grange_id(params[named[0]][-1]):
+            raise Refusal(400, f"one of lead_agent and read_only_agent is required, and it must be an id: {ID_RULE}",
+                          reason=MALFORMED)
+        return self.store.gossip_view(group, params[named[0]][-1], named[0]).to_json()
 
-    def put_key(self, value) -> tuple:
+    def put_key(self, value, caller: Caller) -> tuple:
         """PUT /v1/key: (status, the refusal's body of R5.42 or None). The
         checks come in the order R5.29 gives them; a body that is not a
         well-formed entry is a ValidationError before any of them, and so is
-        a removal, which has a route of its own (R5.43)."""
-        entry = parse_key_entry(value, "body")
-        if entry.removed:
-            raise ValidationError(400, "body.signed.public_key is null, which makes this a removal: a removal is "
-                                       "sent with DELETE /v1/key")
+        a removal, which has a route of its own (R5.43). The call is the
+        super user's, and the entry is for the group the call is signed for
+        (R5.47); the entry's own signature is checked all the same."""
         try:
+            calls.may(caller, "PUT", "/v1/key")
+            entry = parse_key_entry(value, "body")
+            if entry.removed:
+                raise ValidationError(400, "body.signed.public_key is null, which makes this a removal: a removal "
+                                           "is sent with DELETE /v1/key")
+            calls.same_group(caller, entry.group, "the entry")
             changed = self.store.put_key(entry)
         except Refusal as refusal:
             return refusal.status, refusal.body()
         if changed:
-            self.store.log(f"key: an entry for {entry.lead_agent} in {entry.group}, serial {entry.key_serial}, "
-                           f"remembered")
+            self.store.log(f"key: an entry for the {_KIND_WORDS[entry.kind]} {entry.agent_id} in {entry.group}, "
+                           f"serial {entry.key_serial}, remembered")
         return 204, None
 
-    def remove_key(self, value) -> tuple:
+    def remove_key(self, value, caller: Caller) -> tuple:
         """DELETE /v1/key: (status, the refusal's body of R5.42 or None), with
         the checks in the order R5.43 gives them. An entry with a key is no
         removal, and is a ValidationError as a body that is not well formed is."""
-        removal = parse_key_entry(value, "body")
-        if not removal.removed:
-            raise ValidationError(400, "body.signed.public_key is a key, so this is no removal: an entry with a "
-                                       "key is put with PUT /v1/key")
         try:
+            calls.may(caller, "DELETE", "/v1/key")
+            removal = parse_key_entry(value, "body")
+            if not removal.removed:
+                raise ValidationError(400, "body.signed.public_key is a key, so this is no removal: an entry with "
+                                           "a key is put with PUT /v1/key")
+            calls.same_group(caller, removal.group, "the removal")
             changed = self.store.remove_key(removal)
         except Refusal as refusal:
             return refusal.status, refusal.body()
         if changed:
-            self.store.log(f"key: the key of {removal.lead_agent} in {removal.group} removed, serial "
-                           f"{removal.key_serial}")
+            self.store.log(f"key: the key of the {_KIND_WORDS[removal.kind]} {removal.agent_id} in {removal.group} "
+                           f"removed, serial {removal.key_serial}")
         return 204, None
 
-    def put_statement(self, value) -> tuple:
+    def put_statement(self, value, caller: Caller) -> tuple:
         """PUT /v1/statement: (status, the refusal's body of R5.42 or None),
-        with the checks in the order R5.1 gives them."""
-        stmt = parse_statement(value, "body")
+        with the checks in the order R5.1 gives them. The statement is for
+        the group the call is signed for, and a lead agent's key puts that
+        lead agent's own (R5.47); the statement's own signature is checked
+        all the same, whoever signed the call."""
         try:
+            calls.may(caller, "PUT", "/v1/statement")
+            stmt = parse_statement(value, "body")
+            calls.same_group(caller, stmt.group, "the statement")
+            calls.own_statement(caller, stmt.lead_agent)
             change = self.store.put_statement(stmt)
         except Refusal as refusal:
             return refusal.status, refusal.body()
@@ -214,95 +229,115 @@ def parse_long_poll(query: str):
     return after, wait
 
 
-def make_handler(app: LocalApp):
+def split_target(target: str) -> tuple:
+    """(path, query) of a request target, or (None, "") for one that cannot
+    be split, which is then no route."""
+    try:
+        parts = urlsplit(target)
+    except ValueError:
+        return None, ""
+    return parts.path, parts.query
+
+
+def make_handler(app: LocalApp, health_unsigned: bool = False):
+    """The handler of one listener of the local API. `health_unsigned` is for
+    the listener on the container's loopback address, and for no other: there
+    `GET /health` is answered without a signature, for the grange's own
+    health check (R5.48)."""
+
     class LocalHandler(JsonHandler):
         fresh_cfg = app.fresh_cfg
         fresh_state = app.fresh_state
 
-        def _route(self, method: str):
-            path = urlsplit(self.path).path
-            allowed = ROUTES.get(path)
-            if allowed is None:
-                self.send_error_json(404, f"no route {path}")
-                return None
-            if method not in allowed:
-                self.send_error_json(405, f"{path} accepts {', '.join(allowed)}")
-                return None
-            return path
+        def __getattr__(self, name: str):
+            # Whatever the method, the call comes here: its signature is checked before its method
+            # is looked at (R5.46), so no method is answered by the server itself.
+            if name.startswith("do_"):
+                return self._call
+            raise AttributeError(name)
 
-        def do_GET(self):
+        def _whole_body(self) -> tuple:
+            """(the body, None), read whole since the call's signature covers
+            it (R5.46); or (b"", why) when it came with no length this grange
+            can read, and is taken as no body; or (None, None) when its
+            declared length is over 1 MiB, which is answered here and not read."""
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                return b"", "chunked bodies are not supported; send Content-Length"
+            raw = (self.headers.get("Content-Length") or "").strip()
+            if re.fullmatch(r"[0-9]{1,18}", raw) is None:
+                return b"", "Content-Length is required"
+            length = int(raw)
+            if length > MAX_CALL_BODY_BYTES:
+                self.send_json(413, {"error": f"body of {length} bytes exceeds the {MAX_CALL_BODY_BYTES}-byte limit",
+                                     "refusal_reason": BODY_TOO_LARGE}, close=True)
+                return None, None
+            return self.rfile.read(length), None
+
+        def _call(self):
             if self.refuse_if_stale():
                 return
-            path = self._route("GET")
-            query = urlsplit(self.path).query
+            path, query = split_target(self.path)
+            if health_unsigned and self.command == "GET" and path == "/health":
+                return self.send_json(200, app.health())
+            body, no_length = self._whole_body()
+            if body is None:
+                return
+            try:
+                # The request line is read as ISO 8859-1, so this gives back the bytes it had.
+                caller = calls.check(app.store, self.headers, self.command, self.path.encode("iso-8859-1"), body)
+            except Refusal as refusal:
+                app.stats.signature_refused()
+                return self.send_json(refusal.status, refusal.body(), headers=calls.CHALLENGE,
+                                      close=no_length is not None)
+            allowed = ROUTES.get(path)
+            if allowed is None:
+                return self.send_error_json(404, f"no route {path}")
+            if self.command not in allowed:
+                return self.send_error_json(405, f"{path} accepts {', '.join(allowed)}")
+            try:
+                calls.may(caller, self.command, path)
+                answer = self._answer(caller, path, query, body, no_length)
+            except Refusal as refusal:
+                answer = (refusal.status, refusal.body())
+            except ValidationError as e:                 # a body or a parameter that is not well formed (R5.42)
+                reason = BODY_TOO_LARGE if e.status == 413 else MALFORMED
+                answer = (e.status, {"error": e.message, "refusal_reason": reason})
+            if answer is not None:
+                self.send_json(*answer)
+
+        def _answer(self, caller: Caller, path: str, query: str, body: bytes, no_length):
+            """(status, body) for a call whose signature has checked and whose
+            key may make it, or None when the answer has been sent."""
             if path == "/health":
-                self.send_json(200, app.health())
-            elif path == "/version":
-                self.send_json(200, app.build)
-            elif path == "/v1/mesh":
-                group, refusal = app.group_of(query)
-                self.send_json(*(refusal if refusal is not None else (200, app.mesh(group))))
-            elif path == "/v1/mesh/gossip":
-                self.send_json(*app.gossip(query))
-            elif path == "/v1/tailnet":
+                return 200, app.health()
+            if path == "/version":
+                return 200, app.build
+            if path == "/v1/mesh":
+                return 200, app.mesh(app.group_of(query, caller))
+            if path == "/v1/mesh/gossip":
+                return 200, app.gossip(query, caller)
+            if path == "/v1/tailnet":
                 answer = app.sidecar.tailnet()        # may wait up to 2 s on a read of the daemon
-                if self.refuse_if_stale():
-                    return
-                self.send_json(200, answer)
-            elif path == "/v1/agents":
+                return None if self.refuse_if_stale() else (200, answer)
+            if path == "/v1/agents":
                 try:
                     after, wait = parse_long_poll(query)
                 except ValidationError as e:
-                    return self.send_error_json(e.status, e.message)
-                picture = app.store.wait_for(after, wait)
-                if self.refuse_if_stale():            # the image went stale while we waited
-                    return
-                self.send_json(200, picture)
-
-        def do_PUT(self):
-            if self.refuse_if_stale():
-                return
-            path = self._route("PUT")
-            if path == "/v1/key":
-                return self._put(MAX_KEY_BODY_BYTES, app.put_key)
-            if path == "/v1/statement":
-                return self._put(MAX_STATEMENT_BODY_BYTES, app.put_statement)
-
-        def _put(self, limit: int, take):
-            try:
-                raw = self.read_body(limit)
-                status, refusal = take(decode_json(raw))
-            except ValidationError as e:                 # before any check of what it says (R5.42)
-                reason = BODY_TOO_LARGE if e.status == 413 else MALFORMED
-                return self.send_json(e.status, {"error": e.message, "refusal_reason": reason},
-                                      close=e.status == 413)
-            self.send_json(status, refusal)
-
-        def do_DELETE(self):
-            if self.refuse_if_stale():
-                return
-            if self._route("DELETE") == "/v1/key":
-                return self._put(MAX_KEY_BODY_BYTES, app.remove_key)
-
-        def do_POST(self):
-            if self.refuse_if_stale():
-                return
-            if self._route("POST") != "/v1/tailnet/ping":
-                return
-            try:
-                self.read_body(MAX_PING_BODY_BYTES) if self.headers.get("Content-Length") else b""
-            except ValidationError as e:
-                return self.send_error_json(e.status, e.message, close=True)
-            status, body = app.ping(urlsplit(self.path).query)   # may wait up to 2 s for a pong
-            if self.refuse_if_stale():
-                return
-            self.send_json(status, body)
-
-        def _no_such_method(self):
-            if self.refuse_if_stale():
-                return
-            self._route(self.command)
-
-        do_PATCH = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = _no_such_method
+                    return e.status, {"error": e.message}
+                picture = app.store.wait_for(after, wait, caller.group)
+                return None if self.refuse_if_stale() else (200, picture)     # the image may go stale in the wait
+            if path == "/v1/tailnet/ping":
+                if len(body) > MAX_PING_BODY_BYTES:
+                    return 413, {"error": f"body of {len(body)} bytes exceeds the {MAX_PING_BODY_BYTES}-byte limit"}
+                answer = app.ping(query)              # may wait up to 2 s for a pong
+                return None if self.refuse_if_stale() else answer
+            limit, take = {("PUT", "/v1/statement"): (MAX_STATEMENT_BODY_BYTES, app.put_statement),
+                           ("PUT", "/v1/key"): (MAX_KEY_BODY_BYTES, app.put_key),
+                           ("DELETE", "/v1/key"): (MAX_KEY_BODY_BYTES, app.remove_key)}[(self.command, path)]
+            if no_length is not None:
+                raise ValidationError(400, no_length)
+            if len(body) > limit:                        # a route that takes less than 1 MiB (R5.29, R5.43)
+                raise ValidationError(413, f"body of {len(body)} bytes exceeds the {limit}-byte limit")
+            return take(decode_json(body), caller)
 
     return LocalHandler

@@ -19,7 +19,7 @@ from typing import Optional
 from . import keys
 
 # ------------------------------------------------------------- protocol constants
-PROTO = 4                       # 4: a key entry may be a removal, with null for its key (R4.23)
+PROTO = 5                       # 5: read-only agents' key entries, and their digest in a repair (R4.24, R5.40)
 
 MAX_STRING_BYTES = 256          # R4.3: every string of an agent
 MAX_AGENTS = 200                # R4.3: agents in one statement
@@ -29,8 +29,12 @@ MAX_GOSSIP_BYTES = 1 << 20      # R5.17: one gossip request or response
 MAX_STATEMENTS_PER_MESSAGE = 200     # R5.17
 MAX_KEY_ENTRIES_PER_MESSAGE = 200    # R5.17
 MAX_DIGEST_ENTRIES = 1000       # R5.17: entries in `lead_agent_digest`
+MAX_READ_ONLY_DIGEST_ENTRIES = 1000   # R5.17: entries in `read_only_agent_digest`
 MAX_GRANGES = 1000              # R5.17: entries in `granges`, and granges held in a group, the own one included
 MAX_LEAD_AGENTS = 1000          # R5.17: lead agents a grange remembers a key entry for, in a group
+MAX_READ_ONLY_AGENTS = 1000     # R5.17: read-only agents a grange remembers a key entry for, in a group
+MAX_CALL_BODY_BYTES = 1 << 20   # R5.46: the most any route of the local API takes, checked before the signature
+SIGNED_AT_WINDOW_MS = 60 * 1000   # R5.46: how far a call's time of signing may be from this grange's clock
 MAX_GROUPS = 16                 # R5.39: groups one grange carries
 MAX_EXPIRES_AHEAD_MS = 72 * 3600 * 1000   # R4.20: how far ahead of this grange's clock a statement may expire
 RESUME_GAP_SECONDS = 5.0        # R6.22
