@@ -3706,7 +3706,14 @@ for that reason.
   a repair message and about 7 KB per second to a grange. Their keys change
   seldom, so carrying that digest in one repair in ten would cut it to a tenth,
   at the price of a removal that a grange missed reaching it in 30 seconds and
-  not in 3.
+  not in 3. With no read-only agent at all the digest is still sent, empty,
+  and is 28 bytes in each repair request and each answer. That was enough to
+  take a third run over the budget: in the hour with half the granges dead,
+  the worst grange in its worst minute measured 9,994 bytes per second on
+  release 1.3.0, six under, and 10,041 on 1.4.0, forty-one over, so the
+  traffic assertion of that run fails too (2026-12-27). Leaving the digest
+  out of a repair when it is empty would undo that for a group with no
+  read-only agent, and for no other.
 - What a false entry in `granges` does to how fast statements spread (R4.22).
   No run of the simulation measures it yet.
 - What program a lead agent is in the first rollout: farm with a key, or the
