@@ -214,6 +214,12 @@ make remove-key ID=alice-web SUPERUSER_PRIVATE_KEY=<your private key file>
   serial in every statement. A new key gets the next serial, and so does a
   removal, and the key that follows one. `SERIAL=<n>` gives one in place of
   that.
+- The tool works the serial out from what this grange remembers and from the
+  files under `OUT=`, so this grange has to be in touch with the rest of the
+  group. If it has had no exchange with another grange of the group in the
+  last 30 seconds, the tool waits up to 15 seconds for one, and then stops
+  with nothing made or signed. Run it again once the grange is back in touch,
+  or give `SERIAL=<n>`, higher than any serial the lead agent has had.
 - `GROUP=<name>` says which group the entry is for. It may be left out when the
   grange carries one group.
 - `openssl` asks for every passphrase at the terminal: a new one, twice, for a
