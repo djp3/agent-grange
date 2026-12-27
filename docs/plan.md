@@ -690,6 +690,37 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 7. Rollout, with Don present, as step 7 of phase 11. A lead agent such as farm
    reads the new code `key_removed`, and grange-viz reads `public_key_hash`.
 
+## Phase 13: release 1.4.0, signed calls, read-only agents, and the opened port
+
+On the branch `signed-calls`, started on 2026-12-27 from the branch of phase
+12. Don asked for a grange that takes calls from other machines, each call
+signed, and for read-only agents' keys (decisions 91 to 95). The rest of the
+design is proposed in the requirement text and waits for his approval
+(decisions 96 to 99), and nothing is built before he gives it. `proto` is 5, so
+the release goes out as 1.2.0 and 1.3.0 do.
+
+1. The requirement text: R3.13, R3.14, R4.24, section 5.7 (R5.44 to R5.48),
+   R8.18, R8.19, R9.22 to R9.24, R10.9, and the changes they bring.
+2. Read-only agents' entries: `keys.py` (the two first lines), `model.py` (an
+   entry of either kind), `state.py` (a second list with its cap and its
+   digest, taking and removing), `gossip.py` and `api_gossip.py`
+   (`read_only_agent_digest`, repair, push), the views, and `config.py`
+   (`proto` 5). No caller changes yet.
+3. Signed calls: the check of a call's signature in front of every route of
+   `api_local.py`, the table of R5.47, the refusals of R5.42, one group to an
+   answer, and the health check on loopback. The tools sign their calls:
+   `grange_key.py` with `READ_ONLY=1`, `grange_statement.py`, the new
+   `grange_call.py`, and both drivers.
+4. The opened port: `GRANGE_PUBLISH_ADDRESS` in the compose file, in the check
+   of R8.1, and in `.env.example`.
+5. The unit tests of R10.9, the replays of 4.6, 5.6, and 5.7, the plain
+   driver's scenario, and the check by hand of the opened port on both
+   runtimes.
+6. The READMEs.
+7. Rollout, with Don present. Every program that calls a grange changes first:
+   farm signs its calls, and frolic, grange-viz, and HQ each sign with a
+   read-only agent's key. The tag moves when they are ready.
+
 ## External dependencies
 
 | who | needs to do | by phase |
@@ -705,6 +736,9 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 | agent-frolic | read `groups` and `lead_agents` from `GET /v1/agents`, and `github_account` and `agent_name` of an agent | 11 |
 | agent-grange-viz | read the `/v1/mesh` and `/v1/mesh/gossip` of 1.2.0: `group=`, `lead_agent=`, `entry`, `carries`, `lead_agents` | 11 |
 | each group's super user | make each lead agent's key pair, put its entry, and hand the private key to its user | 11 |
+| agent-farm | sign every call with the lead agent's key, the calls that read as well as the put (R5.44) | 13 |
+| agent-frolic, agent-grange-viz, agent-hq | hold a read-only agent's key and sign every call with it; read one group from `GET /v1/agents` | 13 |
+| each group's super user | make each read-only agent's key pair, put its entry, and hand the private key and the entry file to its user | 13 |
 
 ## Where each requirement is built and checked
 
@@ -758,6 +792,10 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 | R8.16 as changed, R8.17, R10.8: the two tools | 11 | `test_grange_key.py`, `test_grange_statement.py` on a host with `openssl` 3.5; the plain driver, inside the image |
 | R4.23, R5.43, and R4.11 to R4.17, R5.1, R5.29 to R5.33, R5.36, R5.41, R5.42 as changed: a removal of a lead agent's key | 12 | `test_removal.py`, `test_api_local.py`, replay of 5.6, the removal scenario of the plain driver |
 | R8.16 as changed, R10.8: `make remove-key` | 12 | `test_grange_key.py` on a host with `openssl` 3.5; the plain driver, inside the image |
+| R3.13, R5.44 to R5.48, R5.42 as changed, R9.9, R9.22, R9.24: signed calls | 13 | `test_signed_calls.py`, `test_api_local.py`, replay of 5.7, the plain driver |
+| R3.14, R4.24, R5.40 as changed, R9.23: read-only agents | 13 | `test_read_only_agents.py`, `test_api_gossip.py`, `test_gossip.py`, the plain driver |
+| R8.18, R10.9: the opened port | 13 | the compose check in the plain driver; a check by hand on both runtimes |
+| R8.16 as changed, R8.19, R10.8: `READ_ONLY=1`, the tools' signed calls, `tools/grange_call.py` | 13 | `test_grange_key.py`, `test_grange_call.py` on a host with `openssl` 3.5 |
 
 ## Risks and how the plan handles them
 
