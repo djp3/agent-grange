@@ -695,9 +695,10 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 On the branch `signed-calls`, started on 2026-12-27 from the branch of phase
 12. Don asked for a grange that takes calls from other machines, each call
 signed, and for read-only agents' keys (decisions 93 to 97). The rest of the
-design is proposed in the requirement text and waits for his approval
-(decisions 98 to 101), and nothing is built before he gives it. `proto` is 5, so
-the release goes out as 1.2.0 and 1.3.0 do.
+design was put to him in the requirement text, and he approved it the same day
+(decisions 98 to 103). The branch also carries the two review fixes of phase
+12, merged in before the build began. `proto` is 5, so the release goes out as
+1.2.0 and 1.3.0 do.
 
 1. The requirement text: R3.13, R3.14, R4.24, section 5.7 (R5.44 to R5.48),
    R8.18, R8.19, R9.22 to R9.24, R10.9, and the changes they bring.

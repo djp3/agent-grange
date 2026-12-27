@@ -4,11 +4,10 @@ Status: approved by Don Patterson on 2026-12-03. Revised on 2026-12-23 for
 release 1.2.0, in which lead agents sign what a board shows; Don gave the
 go-ahead to build that revision the same day. Revised on 2026-12-26 for
 release 1.3.0, in which a super user can remove a lead agent's key; each choice
-in that revision is Don's, made that day. A draft of 2026-12-27 for release
-1.4.0 waits for his approval: every call to a grange is signed, a program that
-only reads has a key of its own, and a grange's port can be opened to other
-machines. What in it is his decision carries his name and that date, and the
-rest is proposed (section 12).
+in that revision is Don's, made that day. Revised on 2026-12-27 for release
+1.4.0, in which every call to a grange is signed, a program that only reads
+has a key of its own, and a grange's port can be opened to other machines; Don
+approved that revision the same day.
 
 ## 1. Purpose
 
@@ -2821,7 +2820,8 @@ private key comes from. Its entry file has the middle three (R8.16).
     It is for the case of R5.31 where no grange remembers the entry, and for
     any other time an entry has to be made again from a private key. If the
     local grange remembers a key for that lead agent and it is another key than
-    the one in the file, which the tool learns from `/v1/mesh/gossip` (R5.36),
+    the one in the file, which the tool learns from `public_key_hash` in
+    `/v1/mesh` (R5.20),
     the tool stops: that is the wrong file, or a new key, and a new key is said
     with `REPLACE=1`, and with nothing else. It leaves the entry file in the
     same directory as `new-key` would, and writes over the one of that serial
@@ -2844,11 +2844,22 @@ private key comes from. Its entry file has the middle three (R8.16).
     alone, as `REPLACE` is.
   - The tool's own calls. Every call is signed (R3.13), and the tool signs its
     calls with the super user's private key, the one key that may put an entry
-    (R5.47). It makes two: one reads what the local grange remembers for the
-    id, from `/v1/mesh/gossip` (R5.36), and one puts the entry or sends the
-    removal. With the entry itself that is three signatures by the super user's
-    key in a run, and `openssl` asks for that key's passphrase at each, where
-    up to release 1.3.0 it asked once (section 12).
+    (R5.47). It signs two. The first is `GET /v1/mesh?group=<group>` (R5.20),
+    whose answer has all the tool asks of the local grange: whether it has
+    heard from the group (`gossip` and `peers`), and what it remembers for the
+    id, its `key_serial` and `public_key_hash` in `lead_agents` or in
+    `read_only_agents`. While the tool waits for the grange to hear from the
+    group, as below, it sends that same signed call again, which a grange
+    answers for as long as its time of signing is within 60 seconds (R5.46).
+    The second puts the entry or sends the removal, and is signed just before
+    it is sent. With the entry itself that is three signatures by the super
+    user's key in a run, and `openssl` asks for that key's passphrase at each,
+    where up to release 1.3.0 it asked once (Don, 2026-12-27: three times is
+    accepted for now). A grange that did not answer the first call is not
+    asked again: the tool signs no second call, writes the entry file, and
+    says that the entry was not put. A grange that refuses the first call
+    stops the tool before it makes or signs anything else, with the grange's
+    refusal said.
   - The group. `GROUP=<name>` says which group the entry is for. It may be left
     out when the local grange carries one group, which the tool reads from
     `docker/.env`, since a call cannot be signed before its group is known
@@ -2857,12 +2868,12 @@ private key comes from. Its entry file has the middle three (R8.16).
     `SERIAL=`, unless another key of that lead agent has had that serial, which
     stops the tool before it makes or signs anything. Otherwise the tool looks
     for the newest entry there is for that
-    lead agent in that group: in what the local grange remembers (the entry
-    itself, from `/v1/mesh/gossip`), and in the
+    lead agent in that group: in what the local grange remembers (its serial
+    and the hash of its key, from `/v1/mesh`), and in the
     entry files already under `OUT=`, which count because a grange forgets on a
     restart. What the local grange remembers counts only when it has heard
     from the rest of the group (Don, 2026-12-27). Before it works out a serial,
-    the tool reads `gossip` and `peers` in `/v1/mesh` (R5.20). When a peer may
+    the tool looks at `gossip` and `peers` in the answer of `/v1/mesh` (R5.20). When a peer may
     carry the group (its `carries` is not `false`) and the local grange has had
     no successful exchange about the group in the last 30 seconds
     (`last_ok_age_s`), it may not know the newest entry. An entry or removal
@@ -2914,7 +2925,7 @@ private key comes from. Its entry file has the middle three (R8.16).
     its passphrase, to the lead agent's user over a secure side channel
     (R9.21), and deletes it here or moves it to where secrets are kept; the
     tool says so when it ends, and does none of it. The entry file goes with
-    the key. It is no secret, and it says what the key is: the group, the
+    the key (Don, 2026-12-27). It is no secret, and it says what the key is: the group, the
     kind, the id, and the serial, which are what a program signs its calls
     under (R5.44). So a program can tell what it was handed before it signs
     anything, and one that only reads can turn away a key that is not a
@@ -2932,9 +2943,9 @@ private key comes from. Its entry file has the middle three (R8.16).
     entry, and to put it. The tool writes `alice-web-private.pem` and
     `alice-web-entry-1.json` in `~/agent-grange-keys/default/alice-web/`, his
     grange answers 204, and within the 5 seconds of R6.14 every grange
-    remembers the entry. He gets the private key and its passphrase to Alice
-    over the channel the two use for secrets, and she keeps both in her
-    password manager. Weeks later every grange has restarted within the same
+    remembers the entry. He gets the private key, its passphrase, and the
+    entry file to Alice over the channel the two use for secrets, and she
+    keeps all three in her password manager. Weeks later every grange has restarted within the same
     hour, and none remembers the entry. Alice sends him the private key file
     again, and he runs `make reload-key ID=alice-web
     PRIVATE_KEY=~/Downloads/alice-web-private.pem
@@ -3609,10 +3620,12 @@ for that reason.
 | 95 | a ping under a read-only agent's key (Don, 2026-12-27) | allowed: it changes nothing a grange holds, and grange-viz sends it (R5.47) | refused as a call that is not a read, which leaves grange-viz needing a lead agent's key |
 | 96 | reaching a grange from another machine (Don, 2026-12-27) | the port the grange already publishes, opened by `GRANGE_PUBLISH_ADDRESS` in `.env` and closed unless that is set (R8.18) | a second listener on the tailnet with a rule of its own at the control server, which was the first plan and not what Don meant; grange-viz reaching another machine's grange through an SSH tunnel only, as decided on 2026-12-03 |
 | 97 | what a signed call leaves unprotected (Don, 2026-12-27) | the answer is neither encrypted nor signed, and that is recorded as a limit: the port is opened only on a network its user trusts (R9.22) | TLS on the port, which puts a certificate's private key in a grange (R3.11) and still leaves a caller to tell one grange's certificate from another's |
-| 98 | how a call is signed (2026-12-27; proposed) | six headers and a signed text of nine lines with a first line of its own, checked for every call, with the time of signing held to 60 seconds either way (R5.44 to R5.46) | a sign-in answered with a token, which a grange would have to make and remember (R3.11); the signed fields as JSON in one header; a list of calls already seen, to refuse one sent twice |
-| 99 | what a call is answered for (2026-12-27; proposed) | the group it is signed for and no other: `/v1/agents` gives that one group, `group=` may only repeat it, and a refusal names no other group (R5.5, R5.19, R5.47) | every group a grange carries to any key it can check, so that a key signed by one group's super user reads the board of another |
-| 100 | read-only agents among the keys a grange remembers (2026-12-27; proposed) | named apart from lead agents, each kind with its own ids, serials, and cap; a first line of its own in the signed text; carried by gossip in `key_entries`, with `read_only_agent_digest` beside the digest of lead agents (R4.24, R5.40) | one list of ids with a field that says the kind, where an entry of one kind could replace or remove the other's; entries of read-only agents kept by the one grange they were put to, where a removal reaches no other |
-| 101 | the release and the protocol number (2026-12-27; proposed) | release 1.4.0, with `proto` 5, since a message carries `read_only_agent_digest`, and entries that a grange of 1.3.0 refuses as malformed | `proto` left at 4 |
+| 98 | how a call is signed (approved by Don, 2026-12-27) | six headers and a signed text of nine lines with a first line of its own, checked for every call, with the time of signing held to 60 seconds either way (R5.44 to R5.46) | a sign-in answered with a token, which a grange would have to make and remember (R3.11); the signed fields as JSON in one header; a list of calls already seen, to refuse one sent twice |
+| 99 | what a call is answered for (Don, 2026-12-27) | the group it is signed for and no other: `/v1/agents` gives that one group, `group=` may only repeat it, and a refusal names no other group (R5.5, R5.19, R5.47) | every group a grange carries to any key it can check, so that a key signed by one group's super user reads the board of another |
+| 100 | read-only agents among the keys a grange remembers (approved by Don, 2026-12-27) | named apart from lead agents, each kind with its own ids, serials, and cap; a first line of its own in the signed text; carried by gossip in `key_entries`, with `read_only_agent_digest` beside the digest of lead agents (R4.24, R5.40) | one list of ids with a field that says the kind, where an entry of one kind could replace or remove the other's; entries of read-only agents kept by the one grange they were put to, where a removal reaches no other |
+| 101 | the release, the protocol number, and the names (approved by Don, 2026-12-27) | release 1.4.0, with `proto` 5, since a message carries `read_only_agent_digest`, and entries that a grange of 1.3.0 refuses as malformed; and the names the revision brings: `read_only_agent`, `read_only_agents`, `read_only_agent_digest`, the six headers of R5.44, the refusal codes of R5.46 and R5.47, `signature_refusals`, `GRANGE_PUBLISH_ADDRESS`, `READ_ONLY=1`, and `tools/grange_call.py` | `proto` left at 4 |
+| 102 | how often the tool of R8.16 asks for the super user key's passphrase (Don, 2026-12-27) | three times in a run, once at each signature by that key: the call that reads, the entry or removal, and the call that puts it. That is accepted for now | once in a run, which means the tool reading the passphrase itself and handing it to `openssl`, or a copy of the key with no passphrase kept for the run; R8.16 rules out both |
+| 103 | what goes to a program's user with its private key (Don, 2026-12-27) | the entry file as well. It is no secret, and it says the group, the kind of key, the id, and the serial, which are what a call is signed under (R5.44), so a program reads them from it and can turn away a key of the wrong kind before it signs anything (R8.16, R9.21) | the private key alone, as Don had it on 2026-12-23 when nothing read the file: each user then types the four into each program, a slip shows only as a refused call, and a program that only reads cannot tell a super user's key from a read-only agent's |
 
 ## 12. Open items
 
@@ -3648,21 +3661,6 @@ for that reason.
 - What program a lead agent is in the first rollout: farm with a key, or the
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
-- The draft of 2026-12-27 waits for Don's approval, and with it the names it
-  proposes: `read_only_agent`, `read_only_agents`, and
-  `read_only_agent_digest`; the first lines `agent-grange read-only key v1` and
-  `agent-grange call v1`; the six headers of R5.44; the refusal codes of R5.46
-  and R5.47; `signature_refusals`; `GRANGE_PUBLISH_ADDRESS`; `READ_ONLY=1`;
-  `tools/grange_call.py`; and release 1.4.0 with `proto` 5.
-- How often the tool of R8.16 asks for the super user key's passphrase. As
-  drafted it is three times in a run, because `openssl` asks at each signature
-  and the tool never sees a passphrase. Once in a run would mean the tool
-  reading the passphrase itself and handing it to `openssl`, which R8.16 has
-  ruled out so far. Don's to say.
-- Whether the entry file is handed to a program's user with its private key
-  (R8.16, R9.21). On 2026-12-23 Don said that an agent need not keep its entry
-  file. A program that signs calls needs its group, its id, and its key serial,
-  and the file has all three and says what kind of key it is.
 - Whether Docker Desktop for Mac publishes the port on one address of the
   machine, as Docker Engine on Linux does. The check by hand of R10.9 settles
   it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
@@ -3984,8 +3982,8 @@ for that reason.
   removal's serial is refused when put, 409 `key_serial_not_higher`, where it
   had taken the removal's place as the one put last (R4.14, R4.23, R5.29,
   R5.42; decision 92).
-- **2026-12-27, signed calls, read-only agents, and the opened port.** A draft
-  for release 1.4.0, not yet approved. Don asked for a grange that takes calls
+- **2026-12-27, signed calls, read-only agents, and the opened port.** Release
+  1.4.0. Don asked for a grange that takes calls
   from other machines, with every call signed by a key the grange can check,
   and for keys of a second kind, a read-only agent's, for the programs that
   only read. His, that day: remote means the port the container publishes,
@@ -3993,10 +3991,14 @@ for that reason.
   the port open or closed; the keys are the same ML-DSA-44 keys farm signs
   with, and a grange refuses them every call that writes; a read-only agent's
   key may send a ping; and unencrypted answers are a recorded limit (decisions
-  93 to 97). Proposed, for him to approve or change: how a call is signed, that
-  a call is answered for its own group alone, how read-only agents' entries are
-  kept and carried, the names, and the release number (decisions 98 to 101, and
-  section 12). New R3.13, R3.14, R4.24, R5.44 to R5.48 with section 5.7 and its
+  93 to 97). Put to him as a draft and approved the same day: how a call is
+  signed, that a call is answered for its own group alone, how read-only
+  agents' entries are kept and carried, the names, and the release number
+  (decisions 98 to 101); the tool of R8.16 asking for the super user key's
+  passphrase three times in a run (decision 102); and the entry file going to
+  a program's user with its private key (decision 103). The tool reads the
+  local grange once, from `/v1/mesh`, where up to release 1.3.0 it also read
+  `/v1/mesh/gossip`, so that the three signatures are all it needs. New R3.13, R3.14, R4.24, R5.44 to R5.48 with section 5.7 and its
   example, R8.18, R8.19, R9.22 to R9.24, and R10.9. Changed: sections 1 and 2,
   R3.3, R3.7, R3.10, R4.11, R4.12, R4.14, R4.21, R4.23, the example of 4.6,
   R5.1, R5.5, R5.6, R5.9, R5.10, R5.14, R5.17, R5.19, R5.28, R5.29, R5.33,
