@@ -95,6 +95,15 @@ class Workshop:
                  "--new-passphrase-from", "env:HARNESS_LEAD", "--no-put", "--grange-url", NOWHERE)
         return self.newest(directory, lead)
 
+    def remove_key(self, lead: str, group: str, superuser: str, env: str = "env") -> dict:
+        """`remove-key` for a lead agent: a removal of its key (R4.23), with
+        the next serial, which is returned. Its key files stay where they are."""
+        self.run("python3", f"{TOOLS}/grange_key.py", "remove-key", *self.key_args(lead, group, superuser, env),
+                 "--no-put", "--grange-url", NOWHERE)
+        removals = [json.loads(p.read_text(encoding="utf-8"))
+                    for p in (self.dir / "made" / group / lead).glob(f"{lead}-removal-*.json")]
+        return max(removals, key=lambda e: e["signed"]["key_serial"])
+
     @staticmethod
     def newest(directory: Path, lead: str) -> dict:
         entries = [json.loads(p.read_text(encoding="utf-8")) for p in directory.glob(f"{lead}-entry-*.json")]
@@ -139,6 +148,11 @@ class Lead:
         self.entry = self.shop.new_key(self.id, self.group, self.superuser)
         self.serial = 0
         return self.entry
+
+    def removal(self) -> dict:
+        """A removal of its key, signed by its group's super user (R4.23).
+        The lead agent keeps the key, and goes on signing with it."""
+        return self.shop.remove_key(self.id, self.group, self.superuser)
 
     def statement(self, agents: list, stands_for: float = 3600) -> dict:
         """Its next statement, with these agents: (agent_name, state) pairs."""

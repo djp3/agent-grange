@@ -67,7 +67,7 @@ SHOP: Workshop = None                                   # made in main()
 # group's super user key by its hash and the sending grange by the id given.
 GOSSIP_PROBE = (
     "import json,sys,urllib.request,urllib.error\n"
-    "b=json.dumps({'proto':3,'group':{'name':'default','group_superuser_public_key_hash':sys.argv[2],"
+    "b=json.dumps({'proto':4,'group':{'name':'default','group_superuser_public_key_hash':sys.argv[2],"
     "'sending_grange':sys.argv[3],'granges':{},'lead_agent_digest':{},'key_entries':[],"
     "'lead_agent_statements':[]}}).encode()\n"
     "r=urllib.request.Request('http://'+sys.argv[1]+':7789/v1/gossip',data=b,method='POST')\n"

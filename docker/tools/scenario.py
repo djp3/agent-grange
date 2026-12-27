@@ -25,6 +25,11 @@ agent-grange:local.
   a lead agent stops signing       off every board within 5 s of its statement's expiry
   a key entry with a higher serial the statement the first key signed is off every board
                                    within 5 s; the first entry put again is refused (409)
+  a removal of a lead agent's key  sent to one grange with DELETE /v1/key: off every board
+                                   and remembered by all five, with no key, within 5 s; a
+                                   statement the removed key signs and the removed entry
+                                   are refused (409) by a grange it was not sent to; an
+                                   entry with a higher serial brings the lead agent back
   kill one grange                  gone from every list of granges within EXPIRE_SECONDS
                                    + 15 s; the statements put to it stay on the boards
   kill, serving again within 20 s  new incarnation in every list within 5 s of serving,
@@ -119,7 +124,12 @@ def http_json(url: str, method: str = "GET", body=None, timeout: float = 3):
             raw = resp.read()
             return resp.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as e:
-        return e.code, None
+        with e:
+            raw = e.read()
+        try:                                             # a refusal says why in its body (R5.42)
+            return e.code, (json.loads(raw) if raw else None)
+        except ValueError:
+            return e.code, None
     except OSError:
         return 0, None
 
@@ -449,7 +459,7 @@ def views_scenario() -> None:
     url = api("grange-b") + "/v1/mesh/gossip"                                   # R5.36
     status, carried = http_json(f"{url}?lead_agent={lead.id}")
     group = (carried or {}).get("group", {})
-    whole_message = (status == 200 and carried["proto"] == 3 and group["name"] == "default"
+    whole_message = (status == 200 and carried["proto"] == 4 and group["name"] == "default"
                      and group["sending_grange"] == "grange-b" and sorted(group["granges"]) == sorted(PORTS)
                      and group["key_entries"] == [lead.entry] and group["lead_agent_statements"] == [CURRENT[lead.id]])
     no_id = http_json(url)[0]
@@ -585,6 +595,45 @@ def higher_serial_scenario() -> None:
            f"after {took(again)}")
 
 
+def removal_scenario() -> None:
+    """R4.23, R5.43: a removal sent to grange-a takes lead-a off every board
+    and is remembered by every grange, with no key. What the removed key
+    signs, and the removed entry, are refused by a grange the removal was not
+    sent to. An entry with a higher serial brings the lead agent back."""
+    lead = LEADS["lead-a"]
+    old = lead.entry
+    removal = lead.removal()
+    serial = removal["signed"]["key_serial"]
+
+    def removed(service: str) -> bool:
+        rows = [r for r in mesh(service).get("lead_agents", []) if r["lead_agent"] == lead.id]
+        return bool(rows) and (rows[0]["key_serial"], rows[0]["public_key_hash"]) == (serial, None)
+
+    at = time.monotonic()
+    sent = http_json(api("grange-a") + "/v1/key", "DELETE", removal)[0]
+    t = wait_for(lambda: nowhere(lead.id) and all(removed(s) for s in PORTS), 15, step=0.05)
+    t = None if t is None else time.monotonic() - at
+    late = lead.statement([("acme-web-pr-98", "idle")])                 # signed with the key that was removed
+    status, body = http_json(api("grange-c") + "/v1/statement", "PUT", late)
+    stated = (status, (body or {}).get("refusal_reason"), (body or {}).get("key_serial_remembered"))
+    status, body = http_json(api("grange-c") + "/v1/key", "PUT", old)
+    entered = (status, (body or {}).get("refusal_reason"))
+    still_off = nowhere(lead.id)
+    new = lead.new_key()
+    taken = put("grange-a", "/v1/key", new)
+    status, statement, at = say_and_put(lead, "grange-b", [("acme-web-pr-98", "busy")])
+    again = seen_everywhere(statement, at)
+    record("a removal of a lead agent's key",
+           serial == old["signed"]["key_serial"] + 1 and removal["signed"]["public_key"] is None and sent == 204
+           and t is not None and t <= 5 and stated == (409, "key_removed", serial)
+           and entered == (409, "key_serial_lower") and still_off and new["signed"]["key_serial"] == serial + 1
+           and taken == 204 and status == 204 and again is not None and again <= 5,
+           f"serial {serial}, sent to grange-a: {sent}, off every board and remembered by all five with no key "
+           f"after {took(t)} (bound 5s); to grange-c, a statement the removed key signed: {stated[0]} {stated[1]}, "
+           f"and the removed entry: {entered[0]} {entered[1]}; a new key with serial {new['signed']['key_serial']}: "
+           f"{taken}, and its statement, put to grange-b: {status}, on all five boards after {took(again)}")
+
+
 def kill_scenario() -> None:
     service = "grange-b"
     lead = LEADS["lead-b"]                              # its statements were put to grange-b
@@ -681,7 +730,7 @@ def gossip_from(service: str, target: str, group: str = "default", superuser: st
     the request names: the group's by default, None for none."""
     if superuser == "":
         superuser = key_hash(SHOP.superusers["default"])
-    top = {"proto": 3, "group": {"name": group, "group_superuser_public_key_hash": superuser,
+    top = {"proto": 4, "group": {"name": group, "group_superuser_public_key_hash": superuser,
                                  "sending_grange": service, "granges": {}, "lead_agent_digest": {},
                                  "key_entries": [], "lead_agent_statements": []}}
     probe = ("import json,urllib.request,urllib.error\n"
@@ -747,6 +796,7 @@ def main() -> int:
         second_group_scenario()
         expiry_scenario()
         higher_serial_scenario()
+        removal_scenario()
         kill_scenario()
         restart_scenario()
         clean_stop_scenario()

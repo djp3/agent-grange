@@ -203,6 +203,11 @@ def key_text(group: str, lead: str, serial: int, public_key: str) -> bytes:
     return f"agent-grange key v1\n{group}\n{lead}\n{serial}\n{public_key}\n".encode("utf-8")
 
 
+def removal_text(group: str, lead: str, serial: int) -> bytes:
+    """The signed text of a removal, written out from R4.23."""
+    return f"agent-grange key removal v1\n{group}\n{lead}\n{serial}\n".encode("utf-8")
+
+
 def statement_text(signed: dict) -> bytes:
     """The signed text of a statement, written out from R4.15."""
     def base64_of(text: str) -> str:
@@ -270,16 +275,21 @@ class ToolCase(unittest.TestCase):
         """An in-process grange on a localhost port of its own, as this
         machine's own would answer, in place of the one before it. It
         remembers nothing, as a grange that has just started does. `puts`
-        lists the path of every PUT that reaches it."""
+        lists the path of every PUT that reaches it, and `removals` that of
+        every DELETE."""
         self.stop()
         cfg = Config(grange_id="djp3", groups=tuple(groups or (("default", self.superuser_public),)))
         self.store = Store(cfg, clock or SystemClock(), log=lambda m: None)
-        puts = self.puts = []
+        puts, removals = self.puts, self.removals = [], []
 
         class Handler(make_handler(LocalApp(self.store, Stats(self.store.clock), BUILD))):
             def do_PUT(self):
                 puts.append(urlsplit(self.path).path)
                 super().do_PUT()
+
+            def do_DELETE(self):
+                removals.append(urlsplit(self.path).path)
+                super().do_DELETE()
 
         self.server = Server(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -344,7 +354,7 @@ class ToolCase(unittest.TestCase):
             argv += ["--wait", "0"]                    # nothing here is worth waiting for
         if command == "new-key":
             argv += ["--new-passphrase-from", "env:GK_LEAD"]
-        elif "--passphrase-from" not in more:
+        elif command == "reload-key" and "--passphrase-from" not in more:
             argv += ["--passphrase-from", "env:GK_LEAD"]
         code, said, errors = run(grange_key.main, argv)
         return code, said + errors
@@ -358,6 +368,9 @@ class ToolCase(unittest.TestCase):
 
     def entry(self, lead: str, serial: int, group: str = "default") -> dict:
         return json.loads((self.lead_dir(lead, group) / f"{lead}-entry-{serial}.json").read_text())
+
+    def removal(self, lead: str, serial: int, group: str = "default") -> dict:
+        return json.loads((self.lead_dir(lead, group) / f"{lead}-removal-{serial}.json").read_text())
 
     def files(self, lead: str, group: str = "default") -> list:
         """Every name in a lead agent's directory, hidden ones too."""

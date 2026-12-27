@@ -33,7 +33,7 @@ GIT_DIRTY_COUNT := $(shell git status --porcelain --untracked-files=all -- . 2>/
 DIRTY_TEXT      := $(if $(filter 1,$(GIT_DIRTY)),yes: $(GIT_DIRTY_COUNT) path(s) in this directory,no)
 
 .PHONY: up build down logs ps info git-status update test test-sim test-host test-plain test-headscale
-.PHONY: new-key reload-key
+.PHONY: new-key reload-key remove-key
 
 # Printed before every target.
 git-status:
@@ -72,6 +72,7 @@ update: git-status  ## what to run when a container reports it is out of date
 #   make new-key    ID=alice-web SUPERUSER_PRIVATE_KEY=<file>                     [GROUP=<name>] [OUT=<dir>] [SERIAL=<n>]
 #   make reload-key ID=alice-web PRIVATE_KEY=<file> SUPERUSER_PRIVATE_KEY=<file>  [GROUP=<name>] [OUT=<dir>] [SERIAL=<n>]
 #                                                                                 [REPLACE=1]
+#   make remove-key ID=alice-web SUPERUSER_PRIVATE_KEY=<file>                     [GROUP=<name>] [OUT=<dir>] [SERIAL=<n>]
 KEY_TOOL = python3 tools/grange_key.py
 KEY_ARGS = --id="$(ID)" --superuser-private-key="$(SUPERUSER_PRIVATE_KEY)" $(if $(GROUP),--group="$(GROUP)") \
            $(if $(OUT),--out="$(OUT)") $(if $(SERIAL),--serial="$(SERIAL)")
@@ -79,6 +80,8 @@ new-key:             ## make a lead agent's key pair and its entry, and put the 
 	@$(KEY_TOOL) new-key $(KEY_ARGS)
 reload-key:          ## make an entry again from a lead agent's private key file, and put it
 	@$(KEY_TOOL) reload-key $(KEY_ARGS) --private-key="$(PRIVATE_KEY)" $(if $(filter 1,$(REPLACE)),--replace)
+remove-key:          ## sign a removal of a lead agent's key, and send it to this grange (R5.43)
+	@$(KEY_TOOL) remove-key $(KEY_ARGS)
 
 # ---------------------------------------------------------------- tests (R8.8)
 # The unit tests run inside the built image, on the interpreter it ships, with
