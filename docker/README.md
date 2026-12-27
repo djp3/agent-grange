@@ -167,8 +167,8 @@ A grange that carries several groups needs `?group=<name>` on `/v1/mesh` and
   entry, and every grange remembers it as that lead agent's newest entry: the
   lead agent's statement leaves every board, what its key signs is refused
   with `key_removed`, and the entry that was removed is refused as older.
-  Nothing is banned. An entry with a higher serial still gives the lead agent
-  a key again. `/v1/mesh` lists each lead agent with `public_key_hash`, the
+  Nothing is banned. An entry with a higher serial, and only a higher one,
+  still gives the lead agent a key again. `/v1/mesh` lists each lead agent with `public_key_hash`, the
   hash of its key, which is `null` once the key is removed. A removal with no
   signature is not possible: nothing a program on the machine sends takes a
   key away but what the super user signed.

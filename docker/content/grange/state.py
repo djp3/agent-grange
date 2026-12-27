@@ -361,8 +361,11 @@ class Store:
         True if what is remembered changed. One that is put is taken when its
         serial is not lower; one from gossip when it is higher, or the first.
         A higher serial drops the statement the older key signed. A removal
-        is an entry with no key and goes the same way (R4.23); remove_key()
-        has already turned away one whose serial is not higher."""
+        is an entry with no key and goes the same way (R4.23), and gives way
+        only to a higher serial: remove_key() has already turned away a
+        removal whose serial is not higher, and put_key() an entry with the
+        serial of a removal remembered, so two entries with one serial taken
+        here as the one put last both have a key (R4.14)."""
         lead = entry.lead_agent
         remembered = g.key_entries.get(lead)
         if remembered is None:
@@ -410,6 +413,10 @@ class Store:
                 raise Refusal(409, f"the entry has serial {entry.key_serial}, and this grange remembers serial "
                                    f"{remembered.key_serial} for {entry.lead_agent}",
                               reason=KEY_SERIAL_LOWER, key_serial_remembered=remembered.key_serial)
+            if remembered is not None and remembered.removed and entry.key_serial == remembered.key_serial:
+                raise Refusal(409, f"the entry has serial {entry.key_serial}, the serial of the removal this grange "
+                                   f"remembers for {entry.lead_agent}; a key after a removal needs a higher one",
+                              reason=KEY_SERIAL_NOT_HIGHER, key_serial_remembered=remembered.key_serial)
             changed = self._take_key(g, entry, None, events, put=True)
         self._dispatch(events)
         return changed
