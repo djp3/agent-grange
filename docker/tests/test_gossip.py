@@ -11,7 +11,8 @@ run small meshes in the simulation harness.
   R6.19  an address bound to an id by `sending_grange`
   R6.11  the own entry pushed when leaving or corrected
   R6.12  an entry in `granges` pushed on once, and not for a heartbeat
-  R6.23  a key entry and a changed statement pushed on once; a refresh is not
+  R6.23  a key entry, a lead agent's or a read-only agent's, and a changed
+         statement pushed on once; a refresh is not
   R6.13  one repair for each group every REPAIR_SECONDS; 6.1, the startup repairs
   R6.16  leaving; R6.22 resume; R6.2 the heartbeat
   R5.22  the exchange ledger
@@ -35,10 +36,11 @@ import time
 import unittest
 from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from grange import gossip
+from grange import gossip, keys
 from grange.api_gossip import GossipApp, make_handler, parse_reply
 from grange.clock import FakeClock, SystemClock
 from grange.config import ERROR_TEXT_MAX, PROTO, Config
@@ -51,10 +53,11 @@ from grange.state import Store
 from grange.stats import Stats
 
 from helpers import GROUP, Logs, board, listed, make_store
-from keysupport import EXAMPLE, Lead, Signer, agent, needs_openssl
+from keysupport import EXAMPLE, Lead, Reader, Signer, agent, needs_openssl
 from sim.harness import Sim
 
 STAGING = "staging"
+READ_ONLY = keys.READ_ONLY_AGENT                                # R4.24: the kind of a read-only agent's key entry
 EXAMPLE_KEY = EXAMPLE["group_superuser_public_key"]             # a super user key that is nobody's here
 
 
@@ -662,8 +665,8 @@ class FailedMarkTest(unittest.TestCase):
         lead = Lead(boss, "alice-web")
         forged = crook.statement("alice-web", 1, rig.store.now_ms() + 300_000, [agent("not hers")])
         answer = GossipMessage(proto=PROTO, group=GROUP, sender="alice", granges={"alice": GrangeEntry(77, 3)},
-                               digest={"alice-web": (1, 1)}, key_entries=(lead.entry,), statements=(forged,),
-                               superuser_hash=rig.cfg.superuser_hash(GROUP))
+                               digest={"alice-web": (1, 1)}, read_only_digest={}, key_entries=(lead.entry,),
+                               statements=(forged,), superuser_hash=rig.cfg.superuser_hash(GROUP))
         rig.core.repair(ALICE, GROUP)
         rig.take()[-1].done(Result(True, 200, wire(answer)))
         seen = rig.view(ALICE)
@@ -672,6 +675,30 @@ class FailedMarkTest(unittest.TestCase):
         self.assertIsNone(rig.store.key_entry(GROUP, "alice-web"))
         self.assertEqual(board(rig.store), {})
         self.assertEqual(pushes(rig.take()), [])                             # and nothing is pushed on
+
+    @needs_openssl
+    def test_a_repair_answer_with_a_read_only_agents_entry_nobody_signed_is_not_used_either(self):
+        """R5.41, R6.20, R4.24: an entry that is not verified, a read-only
+        agent's as much as a lead agent's, and the good entry beside it is
+        not merged."""
+        boss, crook = Signer(), Signer()
+        rig = Rig([ALICE, IVAN], superuser_key=boss.public)
+        lead = Lead(boss, "alice-web")
+        for bad in (crook.read_only_entry("alice-frolic"),
+                    # a lead agent's entry sent as a read-only agent's: signed, and over another text
+                    replace(boss.entry("alice-frolic"), kind=READ_ONLY)):
+            answer = GossipMessage(proto=PROTO, group=GROUP, sender="alice", granges={"alice": GrangeEntry(77, 3)},
+                                   digest={"alice-web": (1, 0)}, read_only_digest={"alice-frolic": 1},
+                                   key_entries=(lead.entry, bad), superuser_hash=rig.cfg.superuser_hash(GROUP))
+            rig.core.repair(ALICE, GROUP)
+            rig.take()[-1].done(Result(True, 200, wire(answer)))
+            seen = rig.view(ALICE)
+            self.assertEqual((seen["failed"], seen["id"], seen["last_ok_age_s"]), (True, None, None))
+            self.assertEqual(listed(rig.store), set())
+            self.assertIsNone(rig.store.key_entry(GROUP, "alice-web"))
+            self.assertIsNone(rig.store.key_entry(GROUP, "alice-frolic", READ_ONLY))
+            self.assertEqual(pushes(rig.take()), [])
+        self.assertEqual(rig.view(ALICE)["fails"], 2)
 
 
 # ========================================================================= binding
@@ -872,9 +899,9 @@ class ForwardOnceTest(unittest.TestCase):
 
 @needs_openssl
 class KeyAndStatementPushTest(unittest.TestCase):
-    """R6.23: a key entry with a higher serial, or the first for a lead agent,
-    and a statement that is a change, are pushed once to all neighbours except
-    the one they came from. A refresh is not pushed."""
+    """R6.23: a key entry with a higher serial, or the first for a lead agent
+    or a read-only agent, and a statement that is a change, are pushed once to
+    all neighbours except the one they came from. A refresh is not pushed."""
 
     def setUp(self):
         self.boss = Signer()
@@ -898,7 +925,8 @@ class KeyAndStatementPushTest(unittest.TestCase):
         self.assertEqual(sorted({s.addr for s in sent}), sorted(to))
         for addr in to:
             mine = [s for s in sent if s.addr == addr]
-            self.assertTrue(all(not s.expect_reply and s.msg.digest is None and s.msg.granges == {} for s in mine))
+            self.assertTrue(all(not s.expect_reply and s.msg.digest is None and s.msg.read_only_digest is None
+                                and s.msg.granges == {} for s in mine))
             self.assertEqual([e for s in mine for e in s.msg.key_entries], list(entries))
             self.assertEqual([st for s in mine for st in s.msg.statements], list(statements))
 
@@ -923,6 +951,51 @@ class KeyAndStatementPushTest(unittest.TestCase):
         self.assert_pushed(self.tell(source, entries=[second]), self.nbrs, entries=[second])
         self.assertEqual(self.tell(self.nbrs[1], entries=[first]), [])                   # passed over
         self.assertEqual(self.rig.store.key_entry(GROUP, "alice-web"), second)
+
+    def test_a_read_only_agents_entry_put_to_this_grange_goes_to_every_neighbour_and_again_when_put_again(self):
+        """R6.23, R4.24, R5.30: pushed on as a lead agent's is."""
+        reader = Reader(self.boss, "alice-frolic")
+        self.rig.store.put_key(reader.entry)
+        self.assert_pushed(self.rig.take(), self.nbrs, entries=[reader.entry])
+        self.rig.store.put_key(reader.entry)
+        self.assert_pushed(self.rig.take(), self.nbrs, entries=[reader.entry])
+
+    def test_the_first_entry_for_a_read_only_agent_from_gossip_goes_to_all_but_its_source(self):
+        """R6.23: the first for a read-only agent, though a lead agent of
+        that id has an entry here already (R4.24)."""
+        self.tell(self.pool[0], entries=[self.lead.entry])
+        reader = Reader(self.boss, "alice-web")
+        source = self.nbrs[2]
+        sent = self.tell(source, entries=[reader.entry])
+        self.assert_pushed(sent, [a for a in self.nbrs if a != source], entries=[reader.entry])
+        self.assertEqual(self.tell(self.nbrs[0], entries=[reader.entry]), [])            # once
+        self.assertEqual(self.tell(self.nbrs[0], entries=[self.lead.entry]), [])
+
+    def test_a_read_only_agents_entry_with_a_higher_serial_is_pushed_on_and_an_older_one_is_not(self):
+        """R6.23, R4.14, R4.24: a newer key, and then its removal, which is
+        an entry with a higher serial (R4.23). Nothing on a board moves."""
+        reader = Reader(self.boss, "alice-frolic")
+        first = reader.entry
+        self.tell(self.nbrs[0], entries=[first])
+        cursor = self.rig.store.cursor
+        second = reader.new_key()
+        self.assert_pushed(self.tell(self.pool[0], entries=[second]), self.nbrs, entries=[second])
+        self.assertEqual(self.tell(self.nbrs[1], entries=[first]), [])                   # passed over
+        gone = reader.removal()
+        source = self.nbrs[4]
+        self.assert_pushed(self.tell(source, entries=[gone]), [a for a in self.nbrs if a != source], entries=[gone])
+        self.assertEqual(self.tell(self.nbrs[1], entries=[second]), [])                  # removed: passed over
+        self.assertEqual(self.tell(self.nbrs[1], entries=[gone]), [])                    # and the removal, once
+        self.assertEqual(self.rig.store.key_entry(GROUP, "alice-frolic", READ_ONLY), gone)
+        self.assertEqual(self.rig.store.cursor, cursor)
+
+    def test_entries_of_both_kinds_in_one_message_go_on_together(self):
+        """R6.23, R5.41: each neighbour but the source gets both, in one push."""
+        reader = Reader(self.boss, "alice-frolic")
+        source = self.nbrs[0]
+        sent = self.tell(source, entries=[reader.entry, self.lead.entry])
+        self.assertEqual(len(sent), len(self.nbrs) - 1)
+        self.assert_pushed(sent, [a for a in self.nbrs if a != source], entries=[self.lead.entry, reader.entry])
 
     def test_a_statement_put_to_this_grange_that_is_a_change_goes_to_every_neighbour_at_once(self):
         self.rig.store.put_key(self.lead.entry)
@@ -1123,8 +1196,9 @@ class RepairScheduleTest(unittest.TestCase):
         rig.run(29)
         self.assertEqual(Counter(s.msg.group for s in rig.take()), {GROUP: 9, STAGING: 9})
 
-    def test_a_repair_request_carries_the_whole_list_and_the_digest_and_nothing_else(self):
-        """R5.10."""
+    def test_a_repair_request_carries_the_whole_list_and_the_two_digests_and_nothing_else(self):
+        """R5.10: `lead_agent_digest` and `read_only_agent_digest`, each
+        there though it lists nobody."""
         rig = Rig(TWELVE)
         rig.push_from(rig.peer("alice"), ALICE)
         rig.push_from(rig.peer("ivan"), IVAN)
@@ -1133,8 +1207,11 @@ class RepairScheduleTest(unittest.TestCase):
         (request,) = rig.take()
         self.assertTrue(request.expect_reply)
         self.assertEqual(sorted(request.msg.granges), ["alice", "djp3", "ivan"])
-        self.assertIsNotNone(request.msg.digest)
+        self.assertEqual((request.msg.digest, request.msg.read_only_digest), ({}, {}))
         self.assertEqual((request.msg.key_entries, request.msg.statements), ((), ()))
+        group = request.msg.to_json()["group"]
+        self.assertEqual((group["lead_agent_digest"], group["read_only_agent_digest"]), ({}, {}))
+        self.assertEqual(wire(request.msg), request.msg)
 
     def test_repair_seconds_is_configuration(self):
         rig = Rig(TWELVE, repair_s=1.0)
@@ -1205,6 +1282,58 @@ class RepairExchangeTest(unittest.TestCase):
         self.rig.answer(request, self.alice)
         self.assertEqual(self.rig.take(), [])
         self.assertEqual(self.rig.view(ALICE)["lag"], 0)
+
+    def test_read_only_agents_entries_cross_both_ways_in_one_exchange(self):
+        """R5.40, R4.24: the request carries this grange's
+        `read_only_agent_digest`; the answer brings the read-only agents'
+        entries it lacks; and the push that follows takes the peer those the
+        answer's digest shows her to lack. No cursor moves for any of them."""
+        self.rig.core.repair(ALICE, GROUP)                                   # first, all that is not about them
+        self.rig.answer(self.rig.take()[0], self.alice)
+        self.rig.deliver(self.rig.take()[0], self.alice)
+        mine, hers = Reader(self.boss, "alice-grange-viz"), Reader(self.boss, "alice-frolic")
+        self.rig.store.put_key(mine.entry)
+        self.alice.put_key(hers.entry)
+        self.rig.take()                                                      # the push of the put is lost
+        cursors = (self.rig.store.cursor, self.alice.cursor)
+
+        self.rig.core.repair(ALICE, GROUP)
+        (request,) = self.rig.take()
+        self.assertEqual(request.msg.read_only_digest, {"alice-grange-viz": 1})
+        self.rig.answer(request, self.alice)
+        self.assertEqual(self.rig.store.key_entry(GROUP, "alice-frolic", READ_ONLY), hers.entry)
+        (followup,) = self.rig.take()
+        self.assertEqual((followup.addr, followup.expect_reply), (ALICE, False))
+        self.assertEqual((followup.msg.key_entries, followup.msg.statements), ((mine.entry,), ()))
+        self.assertEqual((followup.msg.digest, followup.msg.read_only_digest), (None, None))
+        self.assertEqual(self.rig.view(ALICE)["lag"], 1)                     # she lacked one entry
+        self.rig.deliver(followup, self.alice)
+        self.assertEqual(self.alice.key_entry(GROUP, "alice-grange-viz", READ_ONLY), mine.entry)
+        self.assertEqual(self.rig.store.repair_request(GROUP).read_only_digest,
+                         self.alice.repair_request(GROUP).read_only_digest)
+        self.assertEqual((self.rig.store.cursor, self.alice.cursor), cursors)
+        self.assertEqual(board(self.rig.store), board(self.alice))
+
+    def test_a_removal_of_a_read_only_agents_key_crosses_by_repair(self):
+        """R5.40, R4.23, R4.24: a removal reaches a grange that its push
+        missed, by the serial `read_only_agent_digest` gives for it."""
+        hers = Reader(self.boss, "alice-frolic")
+        self.alice.put_key(hers.entry)
+        self.rig.core.repair(ALICE, GROUP)
+        self.rig.answer(self.rig.take()[0], self.alice)
+        self.rig.deliver(self.rig.take()[0], self.alice)
+        self.assertEqual(self.rig.store.key_entry(GROUP, "alice-frolic", READ_ONLY), hers.entry)
+        gone = hers.removal()
+        self.alice.remove_key(gone)
+        cursor = self.rig.store.cursor
+        self.rig.core.repair(ALICE, GROUP)
+        (request,) = self.rig.take()
+        self.assertEqual(request.msg.read_only_digest, {"alice-frolic": 1})
+        self.rig.answer(request, self.alice)
+        self.assertEqual(self.rig.store.key_entry(GROUP, "alice-frolic", READ_ONLY), gone)
+        self.assertEqual(self.rig.store.repair_request(GROUP).read_only_digest, {"alice-frolic": 2})
+        self.assertEqual(self.rig.take(), [])                                # she lacks nothing, and this grange
+        self.assertEqual(self.rig.store.cursor, cursor)                      # has no other neighbour to push it to
 
     def test_a_refresh_crosses_by_repair_and_moves_no_cursor(self):
         """R5.40: the digest shows the peer to hold an older statement serial."""

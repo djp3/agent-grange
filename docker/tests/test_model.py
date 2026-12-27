@@ -1,6 +1,7 @@
 """Model and validation (section 4, 5.3, R5.17, R5.28, R5.39, R9.10): an agent,
-a key entry, a statement, a grange's entry in `granges`, the digest of lead
-agents, and the gossip message that carries them."""
+a key entry of a lead agent or of a read-only agent (R4.24), a statement, a
+grange's entry in `granges`, the digest of lead agents and the digest of
+read-only agents, and the gossip message that carries them."""
 import copy
 import dataclasses
 import json
@@ -10,7 +11,8 @@ from grange import keys
 from grange.config import Config
 from grange.model import (Agent, GossipMessage, GrangeEntry, ValidationError, decode_json, encode_json,
                           gossip_header, json_size, parse_agent, parse_agents, parse_gossip, parse_granges,
-                          parse_key_entry, parse_lead_agent_digest, parse_statement, same_agents)
+                          parse_key_entry, parse_lead_agent_digest, parse_read_only_agent_digest, parse_statement,
+                          same_agents)
 
 from keysupport import EXAMPLE, Lead, Signer, needs_openssl
 
@@ -22,13 +24,14 @@ replace = dataclasses.replace
 
 # The repair request of 5.3, as the requirements write it.
 REPAIR_REQUEST = {
-    "proto": 4,
+    "proto": 5,
     "group": {
         "name": "default",
         "group_superuser_public_key_hash": "sha256:437da12dc3ca4572f9c6458d42c539b825201f6a9611746d92195798e3b94478",
         "sending_grange": "alice",
         "granges": {"alice": [1763323200123, 418, False], "djp3": [1763300000000, 77, False]},
         "lead_agent_digest": {"alice-web": [1, 12], "bob-docs": [2, 40]},
+        "read_only_agent_digest": {"alice-frolic": 1, "alice-grange-viz": 1},
         "key_entries": [],
         "lead_agent_statements": [],
     },
@@ -47,7 +50,22 @@ def message_json(**fields) -> dict:
     group = {"name": "default", "group_superuser_public_key_hash": None, "sending_grange": "alice",
              "granges": {}, "key_entries": [], "lead_agent_statements": []}
     group.update(fields)
-    return {"proto": 4, "group": group}
+    return {"proto": 5, "group": group}
+
+
+def repair_json(**fields) -> dict:
+    """The same message as a repair (R5.10): with its two digests, of lead
+    agents and of read-only agents, both empty unless `fields` give them."""
+    return message_json(**{"lead_agent_digest": {}, "read_only_agent_digest": {}, **fields})
+
+
+def read_only(entry: dict, agent: str = "alice-frolic") -> dict:
+    """A lead agent's entry, as JSON, written as a read-only agent's (R4.24):
+    `read_only_agent` where it had `lead_agent`, in the same place. The
+    signature is left as it was, so it is the signature of the other text."""
+    signed = {("read_only_agent" if name == "lead_agent" else name): (agent if name == "lead_agent" else value)
+              for name, value in entry["signed"].items()}
+    return {"signed": signed, "sig": entry["sig"]}
 
 
 def changed(original: dict, **fields) -> dict:
@@ -95,7 +113,7 @@ class JsonTest(Checks):
         """R9.10: a body that is not valid JSON is refused with 400. A body may
         be 1 MiB (R5.1, R5.17), and all of it may be opening brackets."""
         for raw in (b"[" * 400_000, b'{"a":' * 200_000, b"[" * 400_000 + b"]" * 400_000,
-                    b'{"proto":4,"group":{"name":"default","granges":' + b"[" * 400_000):
+                    b'{"proto":5,"group":{"name":"default","granges":' + b"[" * 400_000):
             try:
                 decode_json(raw)
             except ValidationError as e:
@@ -212,6 +230,33 @@ class KeyEntryTest(Checks):
         self.assertEqual((entry.format_version, entry.group, entry.lead_agent, entry.key_serial),
                          (1, "default", "alice-web", 1))
         self.assertEqual((entry.public_key, entry.sig), (ENTRY["signed"]["public_key"], ENTRY["sig"]))
+        self.assertEqual((entry.kind, entry.read_only, entry.removed), (keys.LEAD_AGENT, False, False))
+
+    def test_a_read_only_agents_entry_has_read_only_agent_in_place_of_lead_agent(self):
+        """R4.11, R4.24: the entry of 4.4 under the other name. It is the same
+        five fields in the same order, and it is written as it was read."""
+        body = read_only(ENTRY)
+        entry = parse_key_entry(body)
+        self.assertEqual((entry.kind, entry.read_only, entry.removed), (keys.READ_ONLY_AGENT, True, False))
+        self.assertEqual((entry.format_version, entry.group, entry.agent_id, entry.key_serial),
+                         (1, "default", "alice-frolic", 1))
+        self.assertEqual((entry.public_key, entry.sig), (ENTRY["signed"]["public_key"], ENTRY["sig"]))
+        self.assertEqual(entry.to_json(), body)
+        self.assertEqual(list(entry.to_json()["signed"]),
+                         ["format_version", "group", "read_only_agent", "key_serial", "public_key"])
+        self.assertNotIn("lead_agent", entry.to_json()["signed"])
+        self.assertEqual(parse_key_entry(entry.to_json()), entry)
+        self.assertNotEqual(entry, parse_key_entry(changed(ENTRY, lead_agent="alice-frolic")))
+
+    def test_an_entry_with_both_names_or_with_neither_is_400(self):
+        """R4.11, R4.24: an entry names a lead agent or a read-only agent, and
+        nothing says which of two names would be meant."""
+        for case in (changed(ENTRY, read_only_agent="alice-frolic"), changed(ENTRY, read_only_agent="alice-web"),
+                     changed(read_only(ENTRY), lead_agent="alice-web"),
+                     changed(ENTRY, read_only_agent="Not An Id"), changed(read_only(ENTRY), lead_agent=7),
+                     without(ENTRY, "lead_agent"), without(read_only(ENTRY), "read_only_agent")):
+            error = self.refused(parse_key_entry, case)
+            self.assertLess(len(error.message), 200)
 
     def test_it_is_written_as_it_was_read(self):
         """4.4: `signed` with these five fields, and `sig` beside it."""
@@ -244,7 +289,12 @@ class KeyEntryTest(Checks):
                               "public_key": key}, "sig": sig}]
         cases += [{"signed": {"v": 1, "group": "default", "lead_agent": "alice-web", "serial": 1, "key": key},
                    "sig": sig}]
-        self.assertGreater(len(cases), 60)
+        # a read-only agent's entry is held to the same rule in each of its fields (R4.24)
+        cases += [changed(read_only(ENTRY), read_only_agent=g) for g in ("Alice-frolic", "", "alice-frolic\n", None,
+                                                                         "a" * 57, "alice frolic", 7, "-alice")]
+        cases += [changed(read_only(ENTRY), key_serial=0), changed(read_only(ENTRY), public_key=key[:-1]),
+                  changed(read_only(ENTRY), format_version=2), {**read_only(ENTRY), "sig": sig[:-4]}]
+        self.assertGreater(len(cases), 70)
         for case in cases:
             error = self.refused(parse_key_entry, case)
             self.assertLess(len(error.message), 200)
@@ -270,6 +320,16 @@ class KeyEntryTest(Checks):
         for name in BAD_IDS:
             self.refused(parse_key_entry, changed(ENTRY, group=name))
             error = self.refused(parse_key_entry, changed(ENTRY, lead_agent=name))
+            self.assertTrue(error.message.isprintable())
+
+    def test_a_read_only_agent_id_follows_the_same_rule(self):
+        """R4.11, R4.24: `read_only_agent` is under the rule `lead_agent` is under."""
+        for name in GOOD_IDS:
+            entry = parse_key_entry(changed(read_only(ENTRY), group=name, read_only_agent=name))
+            self.assertEqual((entry.group, entry.agent_id, entry.kind), (name, name, keys.READ_ONLY_AGENT))
+        for name in BAD_IDS:
+            self.refused(parse_key_entry, changed(read_only(ENTRY), group=name))
+            error = self.refused(parse_key_entry, changed(read_only(ENTRY), read_only_agent=name))
             self.assertTrue(error.message.isprintable())
 
     def test_being_well_formed_says_nothing_about_who_signed_it(self):
@@ -300,12 +360,31 @@ class VerifiedKeyEntryTest(unittest.TestCase):
     def test_an_entry_cannot_be_moved_or_given_another_serial_or_key(self):
         """R4.10: the group, the id, and the serial are in the signed text."""
         entry = self.boss.entry("alice-web", group="default", key_serial=3)
-        for moved in (replace(entry, lead_agent="bob-docs"), replace(entry, group="staging"),
+        for moved in (replace(entry, agent_id="bob-docs"), replace(entry, group="staging"),
                       replace(entry, key_serial=4), replace(entry, key_serial=2), replace(entry, key_serial=33),
                       replace(entry, public_key=self.other.public),
                       replace(entry, sig=self.boss.entry("alice-web", key_serial=3).sig)):
             self.assertFalse(moved.verified_by(self.boss.public), moved)
         self.assertTrue(entry.verified_by(self.boss.public))
+
+    def test_a_read_only_agents_entry_is_verified_over_its_own_text(self):
+        """R4.12, R4.24: the five lines of R4.10 with a first line of its own,
+        so the signature of an entry of the one kind is that of no entry of
+        the other."""
+        entry = self.boss.read_only_entry("alice-frolic")
+        self.assertEqual(parse_key_entry(entry.to_json()), entry)
+        self.assertTrue(entry.verified_by(self.boss.public))
+        self.assertFalse(entry.verified_by(self.other.public))
+        self.assertEqual(entry.signed_text().split(b"\n")[0], b"agent-grange read-only key v1")
+        as_lead = replace(entry, kind=keys.LEAD_AGENT)
+        self.assertEqual(as_lead.signed_text().split(b"\n")[0], b"agent-grange key v1")
+        self.assertEqual(as_lead.signed_text().split(b"\n")[1:], entry.signed_text().split(b"\n")[1:])
+        self.assertFalse(as_lead.verified_by(self.boss.public))
+        lead = self.boss.entry("alice-web")
+        self.assertFalse(replace(lead, kind=keys.READ_ONLY_AGENT).verified_by(self.boss.public))
+        for moved in (replace(entry, agent_id="alice-grange-viz"), replace(entry, group="staging"),
+                      replace(entry, key_serial=2), replace(entry, public_key=self.other.public)):
+            self.assertFalse(moved.verified_by(self.boss.public), moved)
 
     def test_with_no_super_user_key_nothing_is_verified(self):
         """R4.12: a grange with no super user key for a group verifies nothing in it."""
@@ -612,31 +691,85 @@ class LeadAgentDigestTest(Checks):
         self.refused(parse_lead_agent_digest, {f"lead-{i}": [1, 1] for i in range(1001)}, 413)
 
 
+class ReadOnlyAgentDigestTest(Checks):
+    """R5.40: for each read-only agent the `key_serial` of the entry the
+    sender remembers, a number alone, since a read-only agent has no statement."""
+
+    def test_the_digest_of_5_3(self):
+        digest = parse_read_only_agent_digest({"alice-frolic": 1, "alice-grange-viz": 1})
+        self.assertEqual(digest, {"alice-frolic": 1, "alice-grange-viz": 1})
+        self.assertEqual(parse_read_only_agent_digest({}), {})
+
+    def test_the_serials_it_may_give(self):
+        """R4.11: 1 to 9007199254740991, as in an entry."""
+        for serial in (1, 2, 20261227, 9007199254740991):
+            self.assertEqual(parse_read_only_agent_digest({"alice-frolic": serial}), {"alice-frolic": serial})
+
+    def test_a_digest_of_another_shape_is_400(self):
+        """A number alone: the pair a lead agent has is not one."""
+        for value in ([], None, "x", 7, {"alice-frolic": None}, {"alice-frolic": "1"}, {"alice-frolic": {}},
+                      {"alice-frolic": []}, {"alice-frolic": [1]}, {"alice-frolic": [1, 0]}, {"alice-frolic": [1, 12]},
+                      {"alice-frolic": True}, {"alice-frolic": 1.0}, {"alice-frolic": 1.5}, {"alice-frolic": -1},
+                      {"alice-frolic": 9007199254740992}, {"alice-frolic": 1 << 63},
+                      {"alice-grange-viz": 1, "alice-frolic": [1]}):
+            self.refused(parse_read_only_agent_digest, value)
+
+    def test_a_key_serial_is_never_0(self):
+        """R5.40: it is that of an entry the sender remembers, and an entry's serial is at least 1 (R4.11)."""
+        self.refused(parse_read_only_agent_digest, {"alice-frolic": 0})
+
+    def test_an_id_that_breaks_the_rule_is_400(self):
+        """R5.28: the id of each entry in `read_only_agent_digest`."""
+        for agent in BAD_IDS:
+            error = self.refused(parse_read_only_agent_digest, {"alice-frolic": 1, agent: 1})
+            self.assertTrue(error.message.isprintable())
+        for agent in GOOD_IDS:
+            self.assertIn(agent, parse_read_only_agent_digest({agent: 1}))
+
+    def test_more_than_1000_entries_is_413(self):
+        """R5.17."""
+        self.assertEqual(len(parse_read_only_agent_digest({f"reader-{i}": 1 for i in range(1000)})), 1000)
+        self.refused(parse_read_only_agent_digest, {f"reader-{i}": 1 for i in range(1001)}, 413)
+
+    def test_an_entry_is_about_17_bytes(self):
+        """Section 12: about 17 bytes each, the comma after it counted, so 300
+        of them add about 5 KB to a repair message."""
+        one, two = encode_json({"bob-frolic": 1}), encode_json({"bob-frolic": 1, "alice-frolic": 1})
+        self.assertEqual(len(two) - len(one), 17)
+        three_hundred = {f"reader-{i:05d}": 1 for i in range(300)}            # ids as long as `alice-frolic`
+        self.assertEqual({len(agent) for agent in three_hundred}, {len("alice-frolic")})
+        self.assertEqual(len(encode_json(three_hundred)), 300 * 17 + 1)
+        self.assertLess(abs(len(encode_json(three_hundred)) - 5_000), 200)
+
+
 class GossipMessageTest(Checks):
     """5.3, R5.39: `proto`, and one group object with all the message says."""
 
     def test_the_repair_request_of_5_3(self):
         msg = parse_gossip(REPAIR_REQUEST)
-        self.assertEqual((msg.proto, msg.group, msg.sender), (4, "default", "alice"))
+        self.assertEqual((msg.proto, msg.group, msg.sender), (5, "default", "alice"))
         self.assertEqual(msg.superuser_hash, SUPERUSER_HASH)
         self.assertEqual(msg.granges, {"alice": GrangeEntry(1763323200123, 418, False),
                                        "djp3": GrangeEntry(1763300000000, 77, False)})
         self.assertEqual(msg.digest, {"alice-web": (1, 12), "bob-docs": (2, 40)})
+        self.assertEqual(msg.read_only_digest, {"alice-frolic": 1, "alice-grange-viz": 1})
         self.assertEqual((msg.key_entries, msg.statements), ((), ()))
         self.assertTrue(msg.is_repair)
         self.assertEqual(msg.to_json(), REPAIR_REQUEST)
 
     def test_the_push_of_one_statement_of_5_3(self):
-        """No digest and no grange to tell of. With the statement of 4.5 in it
-        the push is 3779 bytes (5.3, and step 2 of 4.6)."""
+        """Neither digest and no grange to tell of. With the statement of 4.5
+        in it the push is 3779 bytes (5.3, and step 2 of 4.6)."""
         body = message_json(group_superuser_public_key_hash=SUPERUSER_HASH, lead_agent_statements=[STATEMENT])
         msg = parse_gossip(body)
         self.assertFalse(msg.is_repair)
         self.assertIsNone(msg.digest)
+        self.assertIsNone(msg.read_only_digest)
         self.assertEqual((msg.granges, msg.key_entries), ({}, ()))
         self.assertEqual(msg.statements, (parse_statement(STATEMENT),))
         self.assertEqual(msg.to_json(), body)
         self.assertNotIn("lead_agent_digest", msg.to_json()["group"])
+        self.assertNotIn("read_only_agent_digest", msg.to_json()["group"])
         self.assertEqual(msg.to_json()["group"]["lead_agent_statements"], [STATEMENT])     # as signed, nothing added
         self.assertEqual(len(encode_json(msg.to_json())), 3779)
 
@@ -646,30 +779,90 @@ class GossipMessageTest(Checks):
                   "lead_agent_statements"]
         push = parse_gossip(message_json()).to_json()
         self.assertEqual((list(push), list(push["group"])), (["proto", "group"], fields))
-        repair = parse_gossip(message_json(lead_agent_digest={})).to_json()
+        repair = parse_gossip(repair_json()).to_json()
         self.assertEqual(list(repair), ["proto", "group"])
-        self.assertEqual(list(repair["group"]), fields[:4] + ["lead_agent_digest"] + fields[4:])
-        self.assertEqual(sorted(REPAIR_REQUEST["group"]), sorted(repair["group"]))
+        self.assertEqual(list(repair["group"]),
+                         fields[:4] + ["lead_agent_digest", "read_only_agent_digest"] + fields[4:])
+        self.assertEqual(list(REPAIR_REQUEST["group"]), list(repair["group"]))      # in the order 5.3 writes them
+
+    def test_a_repair_has_both_digests_and_a_push_neither(self):
+        """R5.10, R5.39: `lead_agent_digest` and `read_only_agent_digest` are
+        in a repair, request or answer, and neither is in a push. A message
+        with one of them and not the other is neither, and is malformed."""
+        repair = parse_gossip(repair_json())
+        self.assertTrue(repair.is_repair)
+        self.assertEqual((repair.digest, repair.read_only_digest), ({}, {}))
+        push = parse_gossip(message_json())
+        self.assertFalse(push.is_repair)
+        self.assertEqual((push.digest, push.read_only_digest), (None, None))
+        for fields in ({"lead_agent_digest": {}}, {"read_only_agent_digest": {}},
+                       {"lead_agent_digest": {"alice-web": [1, 12]}}, {"read_only_agent_digest": {"alice-frolic": 1}},
+                       REPAIR_REQUEST["group"] | {"read_only_agent_digest": None},
+                       {"lead_agent_digest": {"alice-web": [1, 12]}, "key_entries": [ENTRY]},
+                       {"read_only_agent_digest": {"alice-frolic": 1}, "lead_agent_statements": [STATEMENT]}):
+            self.refused(parse_gossip, message_json(**fields))
+        # the repair request of release 1.3.0, with the one digest it had
+        old = copy.deepcopy(REPAIR_REQUEST)
+        del old["group"]["read_only_agent_digest"]
+        self.refused(parse_gossip, old)
+
+    def test_the_two_digests_are_kept_apart(self):
+        """R4.24, R5.40: an id means one thing among lead agents and another
+        among read-only agents, so one id may be in both digests."""
+        msg = parse_gossip(repair_json(lead_agent_digest={"alice-web": [3, 12]},
+                                       read_only_agent_digest={"alice-web": 1}))
+        self.assertEqual((msg.digest, msg.read_only_digest), ({"alice-web": (3, 12)}, {"alice-web": 1}))
+        self.assertEqual(msg.to_json()["group"]["lead_agent_digest"], {"alice-web": [3, 12]})
+        self.assertEqual(msg.to_json()["group"]["read_only_agent_digest"], {"alice-web": 1})
+
+    def test_key_entries_holds_entries_of_both_kinds(self):
+        """R4.24, R5.41: a read-only agent's entry is carried as a lead
+        agent's is, in `key_entries`, and each is read as what it says it is.
+        A removal of either kind travels there too (R4.23)."""
+        entries = [ENTRY, read_only(ENTRY),
+                   changed(read_only(ENTRY, "alice-grange-viz"), key_serial=2, public_key=None),
+                   changed(ENTRY, lead_agent="alice-frolic")]
+        for body in (message_json(key_entries=entries), repair_json(key_entries=entries)):
+            msg = parse_gossip(body)
+            self.assertEqual([(e.kind, e.agent_id, e.key_serial, e.removed) for e in msg.key_entries],
+                             [(keys.LEAD_AGENT, "alice-web", 1, False),
+                              (keys.READ_ONLY_AGENT, "alice-frolic", 1, False),
+                              (keys.READ_ONLY_AGENT, "alice-grange-viz", 2, True),
+                              (keys.LEAD_AGENT, "alice-frolic", 1, False)])
+            self.assertEqual(msg.to_json()["group"]["key_entries"], entries)
+            self.assertEqual(parse_gossip(decode_json(encode_json(msg.to_json()))), msg)
 
     def test_a_message_built_here_is_written_the_same_way(self):
         entry, stmt = parse_key_entry(ENTRY), parse_statement(STATEMENT)
-        msg = GossipMessage(proto=4, group="default", sender="djp3", granges={"djp3": GrangeEntry(1763323200123, 418)},
-                            digest={"alice-web": (1, 12)}, key_entries=(entry,), statements=(stmt,),
-                            superuser_hash=SUPERUSER_HASH)
-        self.assertEqual(msg.to_json(), {"proto": 4, "group": {
+        reader = parse_key_entry(read_only(ENTRY))
+        msg = GossipMessage(proto=5, group="default", sender="djp3", granges={"djp3": GrangeEntry(1763323200123, 418)},
+                            digest={"alice-web": (1, 12)}, read_only_digest={"alice-frolic": 1},
+                            key_entries=(entry, reader), statements=(stmt,), superuser_hash=SUPERUSER_HASH)
+        self.assertEqual(msg.to_json(), {"proto": 5, "group": {
             "name": "default", "group_superuser_public_key_hash": SUPERUSER_HASH, "sending_grange": "djp3",
             "granges": {"djp3": [1763323200123, 418, False]}, "lead_agent_digest": {"alice-web": [1, 12]},
-            "key_entries": [ENTRY], "lead_agent_statements": [STATEMENT]}})
+            "read_only_agent_digest": {"alice-frolic": 1},
+            "key_entries": [ENTRY, read_only(ENTRY)], "lead_agent_statements": [STATEMENT]}})
+        self.assertEqual(parse_gossip(msg.to_json()), msg)
+
+    def test_a_push_built_here_has_neither_digest(self):
+        """R5.10."""
+        push = GossipMessage(proto=5, group="default", sender="djp3", granges={},
+                             key_entries=(parse_key_entry(read_only(ENTRY)),))
+        self.assertFalse(push.is_repair)
+        self.assertEqual(list(push.to_json()["group"]), ["name", "group_superuser_public_key_hash", "sending_grange",
+                                                         "granges", "key_entries", "lead_agent_statements"])
+        self.assertEqual(parse_gossip(push.to_json()), push)
 
     def test_round_trips_through_to_json(self):
         """A push, a repair request, and a repair answer (R5.10)."""
-        push = message_json(granges={"alice": [1763323200123, 62, True]}, key_entries=[ENTRY],
+        push = message_json(granges={"alice": [1763323200123, 62, True]}, key_entries=[ENTRY, read_only(ENTRY)],
                             lead_agent_statements=[STATEMENT, EXAMPLE["statement_with_no_agents"]],
                             group_superuser_public_key_hash=SUPERUSER_HASH)
         answer = copy.deepcopy(REPAIR_REQUEST)
-        answer["group"].update(sending_grange="djp3", key_entries=[ENTRY],
+        answer["group"].update(sending_grange="djp3", key_entries=[ENTRY, read_only(ENTRY)],
                                lead_agent_statements=[EXAMPLE["statement_with_ten_agents"]])
-        for body in (message_json(), push, REPAIR_REQUEST, answer, message_json(lead_agent_digest={})):
+        for body in (message_json(), push, REPAIR_REQUEST, answer, repair_json()):
             msg = parse_gossip(body)
             self.assertEqual(msg.to_json(), body)
             self.assertEqual(parse_gossip(msg.to_json()), msg)
@@ -680,25 +873,30 @@ class GossipMessageTest(Checks):
     def test_a_message_without_its_group_object_is_400(self):
         """R5.39: a single group object, and not a name or a list of them."""
         group = message_json()["group"]
-        for body in ({"proto": 4}, {"proto": 4, "group": "default"}, {"proto": 4, "group": None},
-                     {"proto": 4, "group": [group]}, {"proto": 4, "groups": [group]}, {"proto": 4, "group": 7},
-                     {"proto": 4, "group": []},
+        for body in ({"proto": 5}, {"proto": 5, "group": "default"}, {"proto": 5, "group": None},
+                     {"proto": 5, "group": [group]}, {"proto": 5, "groups": [group]}, {"proto": 5, "group": 7},
+                     {"proto": 5, "group": []},
                      # the form of release 1.1.0, with the group's name at the top
-                     {"proto": 4, "group": "default", "superuser_public_key_hash": None, "from": "alice",
+                     {"proto": 5, "group": "default", "superuser_public_key_hash": None, "from": "alice",
                       "records": [], "key_entries": []},
-                     {"proto": 4, **group}):
+                     {"proto": 5, **group}):
             self.refused(parse_gossip, body)
 
     def test_a_body_that_is_no_object_is_400(self):
         """R9.10."""
-        for body in ([], None, "x", 3, True, [message_json()], [["proto", 4]]):
+        for body in ([], None, "x", 3, True, [message_json()], [["proto", 5]]):
             self.refused(parse_gossip, body)
 
     def test_a_group_object_that_lacks_a_field_is_400(self):
-        """R5.39: what a group object has. `lead_agent_digest` alone is for a repair only."""
+        """R5.39: what a group object has. The two digests alone are for a
+        repair only, and a repair has both (R5.10)."""
         for name in ("name", "group_superuser_public_key_hash", "sending_grange", "granges", "key_entries",
                      "lead_agent_statements"):
-            body = message_json(lead_agent_digest={})
+            for body in (repair_json(), message_json()):
+                del body["group"][name]
+                self.refused(parse_gossip, body)
+        for name in ("lead_agent_digest", "read_only_agent_digest"):
+            body = repair_json()
             del body["group"][name]
             self.refused(parse_gossip, body)
         self.assertFalse(parse_gossip(message_json()).is_repair)
@@ -708,10 +906,18 @@ class GossipMessageTest(Checks):
         for fields in ({"name": 7}, {"name": None}, {"name": ["default"]}, {"sending_grange": None},
                        {"sending_grange": 7}, {"sending_grange": ["alice"]}, {"granges": []}, {"granges": None},
                        {"granges": "x"}, {"key_entries": {}}, {"key_entries": None}, {"key_entries": "x"},
-                       {"lead_agent_statements": {}}, {"lead_agent_statements": None}, {"lead_agent_digest": []},
-                       {"lead_agent_digest": "x"}, {"lead_agent_digest": 7}, {"key_entries": [None]},
+                       {"lead_agent_statements": {}}, {"lead_agent_statements": None}, {"key_entries": [None]},
                        {"key_entries": ["x"]}, {"lead_agent_statements": [7]}, {"lead_agent_statements": [[]]}):
             self.refused(parse_gossip, message_json(**fields))
+            self.refused(parse_gossip, repair_json(**fields))
+        for fields in ({"lead_agent_digest": []}, {"lead_agent_digest": "x"}, {"lead_agent_digest": 7},
+                       {"lead_agent_digest": {"alice-web": 1}}, {"read_only_agent_digest": []},
+                       {"read_only_agent_digest": "x"}, {"read_only_agent_digest": 7},
+                       {"read_only_agent_digest": {"alice-frolic": [1, 0]}},
+                       {"read_only_agent_digest": {"alice-frolic": "1"}},
+                       # each written as the other is
+                       {"lead_agent_digest": {"alice-frolic": 1}, "read_only_agent_digest": {"alice-web": [1, 12]}}):
+            self.refused(parse_gossip, repair_json(**fields))
 
     def test_the_hash_is_null_or_a_hash_and_it_must_be_there(self):
         """R5.34: `sha256:` and 64 hexadecimal digits, or null when the sender has no key."""
@@ -750,13 +956,16 @@ class GossipMessageTest(Checks):
         self.assertFalse(msg.is_repair)
 
     def test_key_entries_and_statements_keep_their_order(self):
-        """R5.41: each is taken in its order."""
+        """R5.41: each is taken in its order, whichever kind an entry is of."""
         statements = [changed(STATEMENT, statement_serial=n) for n in (14, 12, 13)]
-        entries = [changed(ENTRY, key_serial=n) for n in (2, 1, 3)]
+        entries = [changed(ENTRY, key_serial=2), changed(read_only(ENTRY), key_serial=5), changed(ENTRY, key_serial=1),
+                   changed(read_only(ENTRY), key_serial=4), changed(ENTRY, key_serial=3)]
         msg = parse_gossip(message_json(key_entries=entries, lead_agent_statements=statements))
         self.assertEqual([s.statement_serial for s in msg.statements], [14, 12, 13])
-        self.assertEqual([e.key_serial for e in msg.key_entries], [2, 1, 3])
+        self.assertEqual([e.key_serial for e in msg.key_entries], [2, 5, 1, 4, 3])
+        self.assertEqual([e.read_only for e in msg.key_entries], [False, True, False, True, False])
         self.assertEqual(msg.to_json()["group"]["lead_agent_statements"], statements)
+        self.assertEqual(msg.to_json()["group"]["key_entries"], entries)
 
     def test_a_key_entry_or_a_statement_for_another_group_than_its_object_is_400(self):
         """R5.39, R5.41: each sits in the object of the group it names."""
@@ -766,6 +975,9 @@ class GossipMessageTest(Checks):
                        {"key_entries": [ENTRY], "lead_agent_statements": [STATEMENT]}):
             self.refused(parse_gossip, message_json(name="staging", **fields))
         self.refused(parse_gossip, message_json(key_entries=[ENTRY, changed(ENTRY, group="staging")]))
+        self.assertEqual(len(parse_gossip(message_json(key_entries=[ENTRY, read_only(ENTRY)])).key_entries), 2)
+        self.refused(parse_gossip, message_json(key_entries=[ENTRY, changed(read_only(ENTRY), group="staging")]))
+        self.refused(parse_gossip, message_json(name="staging", key_entries=[read_only(ENTRY)]))
         self.refused(parse_gossip, message_json(lead_agent_statements=[STATEMENT, changed(STATEMENT, group="staging")]))
         self.refused(parse_gossip, message_json(key_entries=[ENTRY],
                                                 lead_agent_statements=[changed(STATEMENT, group="staging")]))
@@ -775,7 +987,12 @@ class GossipMessageTest(Checks):
         for fields in ({"key_entries": [{}]}, {"key_entries": [ENTRY, changed(ENTRY, key_serial=0)]},
                        {"key_entries": [{**ENTRY, "sig": ENTRY["sig"][:-4]}]},
                        {"key_entries": [without(ENTRY, "lead_agent")]},
+                       # an entry with both names, and one with neither (R4.24)
+                       {"key_entries": [ENTRY, changed(ENTRY, read_only_agent="alice-frolic")]},
+                       {"key_entries": [read_only(ENTRY), without(read_only(ENTRY), "read_only_agent")]},
+                       {"key_entries": [changed(read_only(ENTRY), key_serial=0)]},
                        {"key_entries": [STATEMENT]}, {"lead_agent_statements": [ENTRY]},
+                       {"lead_agent_statements": [read_only(ENTRY)]},
                        {"lead_agent_statements": [{}]},
                        {"lead_agent_statements": [STATEMENT, changed(STATEMENT, statement_serial=0)]},
                        {"lead_agent_statements": [changed(STATEMENT, agents=[agent_json()] * 201)]},
@@ -783,45 +1000,87 @@ class GossipMessageTest(Checks):
                        {"lead_agent_statements": [without(STATEMENT, "expires_at")]},
                        {"lead_agent_statements": [{**STATEMENT, "sig": ""}]}):
             self.refused(parse_gossip, message_json(**fields))
+            self.refused(parse_gossip, repair_json(**fields))
 
     def test_at_the_caps_a_message_is_taken(self):
-        """R5.17: 1000 entries in `granges`, 1000 in the digest, 200 key entries, 200 statements."""
+        """R5.17: 1000 entries in `granges`, 1000 in each digest, 200 key entries, 200 statements."""
         msg = parse_gossip(message_json(granges={f"g{i}": [1, 1, False] for i in range(1000)},
                                         lead_agent_digest={f"lead-{i}": [1, 0] for i in range(1000)},
+                                        read_only_agent_digest={f"reader-{i}": 1 for i in range(1000)},
                                         key_entries=[ENTRY] * 200, lead_agent_statements=[STATEMENT] * 200))
-        self.assertEqual((len(msg.granges), len(msg.digest), len(msg.key_entries), len(msg.statements)),
-                         (1000, 1000, 200, 200))
+        self.assertEqual((len(msg.granges), len(msg.digest), len(msg.read_only_digest), len(msg.key_entries),
+                          len(msg.statements)), (1000, 1000, 1000, 200, 200))
+        mixed = parse_gossip(message_json(key_entries=[ENTRY] * 100 + [read_only(ENTRY)] * 100))
+        self.assertEqual(len(mixed.key_entries), 200)
 
     def test_over_a_cap_a_message_is_413(self):
-        """R5.17."""
+        """R5.17. The 200 key entries are of both kinds together."""
         for fields in ({"granges": {f"g{i}": [1, 1, False] for i in range(1001)}},
-                       {"lead_agent_digest": {f"lead-{i}": [1, 0] for i in range(1001)}},
                        {"key_entries": [ENTRY] * 201}, {"lead_agent_statements": [STATEMENT] * 201},
-                       {"key_entries": [ENTRY] * 201, "lead_agent_statements": [STATEMENT] * 201}):
+                       {"key_entries": [ENTRY] * 201, "lead_agent_statements": [STATEMENT] * 201},
+                       {"key_entries": [read_only(ENTRY)] * 201},
+                       {"key_entries": [ENTRY] * 101 + [read_only(ENTRY)] * 100}):
             self.refused(parse_gossip, message_json(**fields), 413)
+            self.refused(parse_gossip, repair_json(**fields), 413)
+        for fields in ({"lead_agent_digest": {f"lead-{i}": [1, 0] for i in range(1001)}},
+                       {"read_only_agent_digest": {f"reader-{i}": 1 for i in range(1001)}},
+                       {"lead_agent_digest": {f"lead-{i}": [1, 0] for i in range(1001)},
+                        "read_only_agent_digest": {f"reader-{i}": 1 for i in range(1001)}}):
+            self.refused(parse_gossip, repair_json(**fields), 413)
+
+    def test_each_digest_has_its_own_cap(self):
+        """R5.17: at most 1000 entries in `lead_agent_digest` and at most 1000
+        in `read_only_agent_digest`, so 1000 of each is 2000 and is taken."""
+        msg = parse_gossip(repair_json(lead_agent_digest={f"agent-{i}": [1, 0] for i in range(1000)},
+                                       read_only_agent_digest={f"agent-{i}": 1 for i in range(1000)}))
+        self.assertEqual((len(msg.digest), len(msg.read_only_digest)), (1000, 1000))
 
     def test_the_answer_to_a_grange_that_has_just_started_fits_at_the_design_size(self):
         """R5.17: 100 lead agents with 10 agents each, a statement of 4214
         bytes and a key entry of about 5.1 KB: about 932,000 bytes, inside the 1 MiB."""
         entry, stmt = parse_key_entry(ENTRY), parse_statement(EXAMPLE["statement_with_ten_agents"])
-        answer = GossipMessage(proto=4, group="default", sender="bob", granges={}, digest={},
+        answer = GossipMessage(proto=5, group="default", sender="bob", granges={}, digest={}, read_only_digest={},
                                key_entries=(entry,) * 100, statements=(stmt,) * 100, superuser_hash=SUPERUSER_HASH)
         size = len(encode_json(answer.to_json()))
         self.assertLess(abs(size - 932_000), 1_000)
         self.assertLess(size, 1 << 20)
 
+    def test_about_twenty_read_only_agents_entries_fit_beside_it(self):
+        """R5.17: with 300 read-only agents as well, about twenty of their
+        entries fit in that answer. Here the answer has what it would have at
+        that size: 100 granges, a digest of 100 lead agents, and a digest of
+        300 read-only agents."""
+        entry, stmt = parse_key_entry(ENTRY), parse_statement(EXAMPLE["statement_with_ten_agents"])
+        reader = parse_key_entry(read_only(ENTRY))
+        answer = GossipMessage(proto=5, group="default", sender="bob",
+                               granges={f"grange-{i:03d}": GrangeEntry(1763323200123, 418) for i in range(100)},
+                               digest={f"lead-{i:05d}": (1, 12) for i in range(100)},
+                               read_only_digest={f"reader-{i:05d}": 1 for i in range(300)},
+                               key_entries=(entry,) * 100, statements=(stmt,) * 100, superuser_hash=SUPERUSER_HASH)
+        room = (1 << 20) - len(encode_json(answer.to_json()))
+        fit = room // (len(encode_json(reader.to_json())) + 1)                      # each with its comma
+        self.assertLess(abs(fit - 20), 3)
+        answer.key_entries += (reader,) * fit
+        self.assertLessEqual(len(encode_json(answer.to_json())), 1 << 20)
+        answer.key_entries += (reader,)
+        self.assertGreater(len(encode_json(answer.to_json())), 1 << 20)
+
     def test_an_id_that_breaks_the_rule_is_400_in_each_place_a_message_has_one(self):
         """R5.28: the group's `name`, `sending_grange`, the id of each entry in
-        `granges` and in `lead_agent_digest`, and `group` and `lead_agent` in
-        each key entry and each statement. The refusal goes back over the wire
-        and into a log, so it does not repeat what it refuses."""
+        `granges`, in `lead_agent_digest`, and in `read_only_agent_digest`, and
+        `group` and `lead_agent` or `read_only_agent` in each key entry and each
+        statement. The refusal goes back over the wire and into a log, so it
+        does not repeat what it refuses."""
         for bad in BAD_IDS:
             places = (message_json(name=bad),
                       message_json(sending_grange=bad),
                       message_json(granges={"djp3": [1, 1, False], bad: [1, 1, False]}),
-                      message_json(lead_agent_digest={"alice-web": [1, 12], bad: [1, 1]}),
+                      repair_json(lead_agent_digest={"alice-web": [1, 12], bad: [1, 1]}),
+                      repair_json(read_only_agent_digest={"alice-frolic": 1, bad: 1}),
                       message_json(key_entries=[ENTRY, changed(ENTRY, group=bad)]),
                       message_json(key_entries=[ENTRY, changed(ENTRY, lead_agent=bad)]),
+                      message_json(key_entries=[ENTRY, changed(read_only(ENTRY), group=bad)]),
+                      message_json(key_entries=[ENTRY, changed(read_only(ENTRY), read_only_agent=bad)]),
                       message_json(lead_agent_statements=[STATEMENT, changed(STATEMENT, group=bad)]),
                       message_json(lead_agent_statements=[STATEMENT, changed(STATEMENT, lead_agent=bad)]),
                       message_json(name=bad, key_entries=[changed(ENTRY, group=bad)]),
@@ -838,16 +1097,21 @@ class GossipMessageTest(Checks):
         for name in GOOD_IDS:
             Config.from_env({"GRANGE_ID": name})
             msg = parse_gossip(message_json(name=name, sending_grange=name, granges={name: [1, 1, False]},
-                                            lead_agent_digest={name: [1, 1]},
-                                            key_entries=[changed(ENTRY, group=name, lead_agent=name)],
+                                            lead_agent_digest={name: [1, 1]}, read_only_agent_digest={name: 1},
+                                            key_entries=[changed(ENTRY, group=name, lead_agent=name),
+                                                         changed(read_only(ENTRY), group=name, read_only_agent=name)],
                                             lead_agent_statements=[changed(STATEMENT, group=name, lead_agent=name)]))
             self.assertEqual((msg.group, msg.sender, list(msg.granges), list(msg.digest)), (name, name, [name], [name]))
+            self.assertEqual(list(msg.read_only_digest), [name])
             self.assertEqual((msg.key_entries[0].lead_agent, msg.statements[0].lead_agent), (name, name))
+            self.assertEqual((msg.key_entries[1].agent_id, msg.key_entries[1].read_only), (name, True))
 
     def test_a_lone_surrogate_in_an_id_is_400(self):
         for body in (message_json(sending_grange="a\udc80"), message_json(name="g\udc80"),
                      message_json(granges={"a\udc80": [1, 1, False]}),
-                     message_json(lead_agent_digest={"a\udc80": [1, 1]})):
+                     repair_json(lead_agent_digest={"a\udc80": [1, 1]}),
+                     repair_json(read_only_agent_digest={"a\udc80": 1}),
+                     message_json(key_entries=[changed(read_only(ENTRY), read_only_agent="a\udc80")])):
             self.refused(parse_gossip, body)
 
 
@@ -856,20 +1120,23 @@ class GossipHeaderTest(Checks):
     its `proto`, the name of its group, and the hash its sender gives."""
 
     def test_the_header_of_a_message(self):
-        self.assertEqual(gossip_header(REPAIR_REQUEST), (4, "default", SUPERUSER_HASH))
-        self.assertEqual(gossip_header(message_json(name="staging")), (4, "staging", None))
+        self.assertEqual(gossip_header(REPAIR_REQUEST), (5, "default", SUPERUSER_HASH))
+        self.assertEqual(gossip_header(message_json(name="staging")), (5, "staging", None))
 
     def test_another_proto_is_told_whatever_the_rest_holds(self):
         """R5.11: so that a message in another form is answered 409 and not 400."""
         for body in ({"proto": 2, "group": "default", "from": "alice", "records": []}, {"proto": 3},
-                     {"proto": 2, "group": {"name": "Not An Id"}}, {"proto": 1, "group": []}):
+                     {"proto": 2, "group": {"name": "Not An Id"}}, {"proto": 1, "group": []},
+                     # a message of release 1.3.0, which had no read-only agents (R4.24)
+                     {**message_json(lead_agent_digest={}), "proto": 4}, {"proto": 4}, {"proto": 6, "group": {}}):
             self.assertEqual(gossip_header(body)[0], body["proto"])
+            self.assertNotEqual(body["proto"], 5)
 
     def test_a_message_of_this_proto_needs_its_group_object_and_a_name_that_is_an_id(self):
         """R5.39, R5.28."""
-        for body in ([], "x", {"proto": 4}, {"proto": 4, "group": "default"}, {"proto": 4, "group": []},
-                     {"proto": 4, "group": {}}, {"proto": 4, "group": {"name": "Default"}},
-                     {"proto": 4, "group": {"name": None}}, {"proto": 4, "group": {"name": "bob\x1b[2J"}}):
+        for body in ([], "x", {"proto": 5}, {"proto": 5, "group": "default"}, {"proto": 5, "group": []},
+                     {"proto": 5, "group": {}}, {"proto": 5, "group": {"name": "Default"}},
+                     {"proto": 5, "group": {"name": None}}, {"proto": 5, "group": {"name": "bob\x1b[2J"}}):
             self.refused(gossip_header, body)
 
 

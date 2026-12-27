@@ -1,6 +1,8 @@
 """The ticker on a fake clock: each run expires granges (R6.4) and statements
 (R4.20), and notices a resume gap (R6.22). There is no farm timer: nothing but
-a statement's own signed time takes a lead agent off a board (R5.9)."""
+a statement's own signed time takes a lead agent off a board (R5.9). A key
+entry has no time of its own, a read-only agent's included (R4.24), and no run
+drops one."""
 from __future__ import annotations
 
 import json
@@ -8,12 +10,13 @@ import threading
 import time
 import unittest
 
+from grange import keys
 from grange.clock import FakeClock
 from grange.gossip import Core
 from grange.ticker import Ticker
 
 from helpers import GROUP, board, listed, make_store, push
-from keysupport import Lead, Signer, agent, needs_openssl
+from keysupport import Lead, Reader, Signer, agent, needs_openssl
 
 
 class RunsTest(unittest.TestCase):
@@ -218,6 +221,29 @@ class StatementsTest(unittest.TestCase):
         self.run_seconds(1)
         self.assertNotIn("alice-web", board(self.store))
 
+    def test_no_run_drops_a_read_only_agents_entry_or_moves_the_cursor_for_it(self):
+        """R4.24, R4.14: a read-only agent has no statement, so nothing of it
+        has a time to expire at. Its entry, and then its removal, are
+        remembered while the grange runs, through an hour of runs in which a
+        lead agent's statement beside it expires."""
+        reader = Reader(self.boss, "alice-frolic")
+        self.store.put_key(reader.entry)
+        self.put(30)
+        self.run_seconds(31)                                 # the statement has gone, and the cursor has moved
+        self.assertNotIn("alice-web", board(self.store))
+        cursor = self.store.cursor
+        self.run_seconds(3600)
+        self.assertEqual(self.store.key_entry(GROUP, "alice-frolic", keys.READ_ONLY_AGENT), reader.entry)
+        self.assertEqual(self.store.mesh_view(GROUP)["read_only_agents"],
+                         [{"read_only_agent": "alice-frolic", "key_serial": 1,
+                           "public_key_hash": reader.entry.public_key_hash()}])
+        gone = reader.removal()
+        self.store.remove_key(gone)
+        self.run_seconds(3600)
+        self.assertEqual(self.store.key_entry(GROUP, "alice-frolic", keys.READ_ONLY_AGENT), gone)
+        self.assertEqual(self.store.repair_request(GROUP).read_only_digest, {"alice-frolic": 2})
+        self.assertEqual((self.store.cursor, self.resumes), (cursor, []))
+
     def test_there_is_no_farm_timer(self):
         """R5.9: a lead agent that has said nothing for ten minutes is on the
         board as it was, with no flag, while its statement stands; the cursor
@@ -270,6 +296,7 @@ class ResumeReachesTheCoreTest(unittest.TestCase):
         self.assertEqual(sorted(msg.group for _, msg, _ in self.transport.sent), [GROUP, "staging"])
         for _, msg, expect_reply in self.transport.sent:
             self.assertTrue(expect_reply and msg.is_repair)
+            self.assertEqual((msg.digest, msg.read_only_digest), ({}, {}))   # a repair, with its two digests (R5.10)
             self.assertEqual(msg.granges["djp3"].counter, counter + 1)       # its own entry, with the new counter
 
 

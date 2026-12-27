@@ -1,8 +1,9 @@
 """Keys and signatures (4.4, 4.5, R5.34, R8.2): how a key, a signature, and the
-hash of a key are written; the text a signature covers, for a key entry
-(R4.10) and for a statement (R4.15); the check of an ML-DSA-44 signature; and
-the example of the requirements, `statement_example.json`, checked exactly as
-it is written (R4.12, R4.17)."""
+hash of a key are written; the text a signature covers, for a key entry of a
+lead agent (R4.10), for one of a read-only agent (R4.24), and for a statement
+(R4.15); the check of an ML-DSA-44 signature; and the example of the
+requirements, `statement_example.json`, checked exactly as it is written
+(R4.12, R4.17)."""
 import base64
 import copy
 import datetime
@@ -186,6 +187,81 @@ class KeyEntryTextTest(unittest.TestCase):
         self.assertEqual(entry.lead_agent, "djp3")
 
 
+class ReadOnlyKeyEntryTextTest(unittest.TestCase):
+    """R4.24: the five lines of R4.10 with a first line of its own."""
+    READ_ONLY = keys.READ_ONLY_AGENT
+
+    def test_the_two_kinds_of_agent_a_key_entry_is_signed_for(self):
+        """R4.11, R4.24: each is written as the name its id has in an entry."""
+        self.assertEqual((keys.LEAD_AGENT, keys.READ_ONLY_AGENT), ("lead_agent", "read_only_agent"))
+        self.assertEqual(keys.AGENT_KINDS, ("lead_agent", "read_only_agent"))
+
+    def test_five_lines_with_a_first_line_of_its_own(self):
+        text = keys.signed_text(1, "default", "alice-frolic", 1, "ml-dsa-44:AAAA", self.READ_ONLY)
+        self.assertEqual(text, b"agent-grange read-only key v1\ndefault\nalice-frolic\n1\nml-dsa-44:AAAA\n")
+        self.assertEqual(text.count(b"\n"), 5)
+
+    def test_after_the_first_line_it_is_the_text_of_r4_10(self):
+        """The group, the id, the serial, and the key, each written as R4.10
+        writes it; and with no kind given the text is a lead agent's."""
+        key = ENTRY["signed"]["public_key"]
+        for group, agent, serial in (("default", "alice-frolic", 1), ("staging", "alice-grange-viz", 20261227),
+                                     ("a", "7", 9007199254740991)):
+            reader = keys.signed_text(1, group, agent, serial, key, self.READ_ONLY).split(b"\n")
+            lead = keys.signed_text(1, group, agent, serial, key, keys.LEAD_AGENT).split(b"\n")
+            self.assertEqual((reader[0], lead[0]), (b"agent-grange read-only key v1", b"agent-grange key v1"))
+            self.assertEqual(reader[1:], lead[1:])
+            self.assertEqual(reader[1:], [group.encode(), agent.encode(), str(serial).encode(), key.encode(), b""])
+            self.assertEqual(keys.signed_text(1, group, agent, serial, key), b"\n".join(lead))
+
+    def test_the_text_r4_24_prints_is_1816_bytes(self):
+        """R4.24: the entry of 4.4 for `alice-frolic`, serial 1, with the
+        same key: 13 bytes more than the 1803 of a lead agent's (R4.10)."""
+        key = ENTRY["signed"]["public_key"]
+        text = keys.signed_text(1, "default", "alice-frolic", 1, key, self.READ_ONLY)
+        self.assertEqual(text.decode(), "agent-grange read-only key v1\ndefault\nalice-frolic\n1\n" + key + "\n")
+        self.assertEqual(len(text), 1816)
+        self.assertEqual(len(text) - len(entry_text(ENTRY)), 13)
+
+    def test_each_field_changes_the_text(self):
+        base = keys.signed_text(1, "default", "alice-frolic", 1, "k", self.READ_ONLY)
+        for other in (keys.signed_text(1, "staging", "alice-frolic", 1, "k", self.READ_ONLY),
+                      keys.signed_text(1, "default", "alice-grange-viz", 1, "k", self.READ_ONLY),
+                      keys.signed_text(1, "default", "alice-frolic", 2, "k", self.READ_ONLY),
+                      keys.signed_text(1, "default", "alice-frolic", 1, "j", self.READ_ONLY),
+                      keys.signed_text(1, "default", "alice-frolic", 1, "k", keys.LEAD_AGENT),
+                      keys.signed_text(1, "default", "alice-frolic", 1, "k")):
+            self.assertNotEqual(other, base)
+
+    def test_no_text_of_one_kind_is_a_text_of_another(self):
+        """R4.24, R4.23: an entry and a removal, of a lead agent and of a
+        read-only agent, have four first lines, and a statement a fifth. So
+        the signature of one is the signature of none of the others, whatever
+        the group, the id, and the serial are."""
+        first = [text.split(b"\n")[0] for text in (
+            keys.signed_text(1, "g", "a", 1, "k"), keys.signed_text(1, "g", "a", 1, "k", self.READ_ONLY),
+            keys.removal_text(1, "g", "a", 1), keys.removal_text(1, "g", "a", 1, self.READ_ONLY),
+            keys.statement_text(1, "g", "a", 1, 1, 1, []))]
+        self.assertEqual(first, [b"agent-grange key v1", b"agent-grange read-only key v1",
+                                 b"agent-grange key removal v1", b"agent-grange read-only key removal v1",
+                                 b"agent-grange statement v1"])
+        self.assertEqual(len(set(first)), 5)
+        self.assertFalse(any(line.endswith(b" ") or b"\n" in line for line in first))
+
+    @needs_openssl
+    def test_a_signature_over_the_text_of_one_kind_checks_over_no_other(self):
+        """R4.24: nobody can turn a key that was signed for reading into one
+        that puts agents on a board."""
+        boss, key = Signer(), ENTRY["signed"]["public_key"]
+        public = keys.key_bytes(boss.public)
+        as_reader = keys.signed_text(1, "default", "alice-frolic", 1, key, self.READ_ONLY)
+        as_lead = keys.signed_text(1, "default", "alice-frolic", 1, key)
+        for signed, other in ((as_reader, as_lead), (as_lead, as_reader)):
+            sig = keys.sig_bytes(boss.sign(signed))
+            self.assertTrue(keys.verify(public, sig, signed))
+            self.assertFalse(keys.verify(public, sig, other))
+
+
 class StatementTextTest(unittest.TestCase):
     """R4.15: six lines, then one for each agent, each ended by a line feed."""
 
@@ -357,6 +433,21 @@ class TheExampleTest(unittest.TestCase):
             self.assertFalse(keys.verify(superuser, sig, entry_text(other)), other["signed"])
             self.assertFalse(parse_key_entry(other).verified_by(SUPERUSER), other["signed"])
         self.assertTrue(keys.verify(superuser, sig, entry_text(ENTRY)))
+
+    @needs_openssl
+    def test_the_entry_of_4_4_is_a_lead_agents_and_does_not_verify_as_a_read_only_agents(self):
+        """R4.24: a lead agent's entry cannot be passed off as a read-only
+        agent's. With `read_only_agent` where it has `lead_agent` the entry
+        is well formed, and its signature is over another text."""
+        renamed = copy.deepcopy(ENTRY)
+        renamed["signed"] = {("read_only_agent" if name == "lead_agent" else name): value
+                             for name, value in ENTRY["signed"].items()}
+        entry = parse_key_entry(renamed)
+        self.assertEqual((entry.kind, entry.agent_id), (keys.READ_ONLY_AGENT, "alice-web"))
+        self.assertEqual(entry.signed_text().split(b"\n")[0], b"agent-grange read-only key v1")
+        self.assertEqual(entry.signed_text().split(b"\n")[1:], entry_text(ENTRY).split(b"\n")[1:])
+        self.assertFalse(entry.verified_by(SUPERUSER))
+        self.assertTrue(parse_key_entry(ENTRY).verified_by(SUPERUSER))
 
     @needs_openssl
     def test_each_change_to_the_statement_that_r4_17_names_fails(self):

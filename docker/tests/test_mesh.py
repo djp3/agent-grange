@@ -6,6 +6,7 @@ statement is really signed.
   R5.3, R5.40  a refresh reaches every grange by repair, and no cursor moves
   R3.12  a lead agent has no grange of its own
   R4.14  a key entry with a higher serial takes the old statement off every board
+  R4.24  a read-only agent's entry, and its removal, reach every grange, and no board changes
   R5.1, R5.41  a forged statement is refused and reaches no board
   R4.20  a lead agent that stops signing leaves every board when its statement expires
   R6.4   a killed grange leaves every list, and no board changes for that
@@ -21,11 +22,12 @@ from __future__ import annotations
 import unittest
 from typing import Optional
 
+from grange import keys
 from grange.config import PROTO
 from grange.model import GossipMessage, encode_json
 from grange.state import Refusal
 
-from keysupport import Lead, Signer, agent, needs_openssl
+from keysupport import Lead, Reader, Signer, agent, needs_openssl
 from sim.harness import GROUP, WALL0, Sim
 
 STAGING = "staging"
@@ -82,7 +84,8 @@ class OneLeadAgentTest(unittest.TestCase):
         self.nodes[to].store.put_key(entry or self.lead.entry)
 
     def everyone_remembers(self, entry) -> bool:
-        return all(n.store.key_entry(GROUP, entry.lead_agent) == entry for n in self.nodes)
+        """Every grange remembers this entry for its agent, among the agents of its kind (R4.24)."""
+        return all(n.store.key_entry(GROUP, entry.agent_id, entry.kind) == entry for n in self.nodes)
 
     def sign(self, to=0, agents=TWO_AGENTS, seconds=300, serial=None):
         """The lead agent signs, and puts the statement to one grange."""
@@ -216,6 +219,75 @@ class OneLeadAgentTest(unittest.TestCase):
         self.assertEqual((fresh.key_serial, fresh.statement_serial), (2, 1))
         self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(fresh)))
 
+    # ------------------------------------------------------------ read-only agents
+    def test_a_read_only_agents_entry_put_to_one_grange_is_remembered_by_every_grange_within_5_seconds(self):
+        """R4.24, with its example, and R6.23: Don signs a key for Alice's
+        frolic as `alice-frolic`, serial 1, and puts the entry to one grange.
+        Every grange remembers it, `/v1/mesh` on each lists it under
+        `read_only_agents`, and no board changes."""
+        self.start_with_statement_12()
+        reader = Reader(self.sim.superuser, "alice-frolic")
+        boards = [n.store.picture(GROUP) for n in self.nodes]
+        self.put_key(to=2, entry=reader.entry)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(reader.entry)))
+        for n, before in zip(self.nodes, boards):
+            self.assertEqual(n.store.picture(GROUP), before)                 # the cursor included
+            view = n.store.mesh_view(GROUP)
+            self.assertEqual(view["read_only_agents"],
+                             [{"read_only_agent": "alice-frolic", "key_serial": 1,
+                               "public_key_hash": reader.entry.public_key_hash()}])
+            self.assertEqual([row["lead_agent"] for row in view["lead_agents"]], ["alice-web"])
+            self.assertIsNone(n.store.key_entry(GROUP, "alice-frolic"))      # no lead agent of that id
+
+    def test_a_newer_key_and_then_a_removal_of_a_read_only_agent_reach_every_grange_within_5_seconds(self):
+        """R4.24, R4.14, R4.23: so a read-only agent can call any of them,
+        and a removal reaches them all. Each is put to another grange than
+        the last, and nothing on a board moves for any of them."""
+        stmt = self.start_with_statement_12()
+        reader = Reader(self.sim.superuser, "alice-frolic")
+        first = reader.entry
+        boards = [n.store.picture(GROUP) for n in self.nodes]
+        self.put_key(to=0, entry=first)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(first)))
+        second = reader.new_key()
+        self.put_key(to=3, entry=second)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(second)))
+        with self.assertRaises(Refusal) as refused:                          # the first entry, put again
+            self.nodes[6].store.put_key(first)
+        self.assertEqual((refused.exception.status, refused.exception.reason), (409, "key_serial_lower"))
+        gone = reader.removal()
+        self.nodes[5].store.remove_key(gone)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(gone)))
+        for n, before in zip(self.nodes, boards):
+            self.assertEqual(n.store.mesh_view(GROUP)["read_only_agents"],
+                             [{"read_only_agent": "alice-frolic", "key_serial": 3, "public_key_hash": None}])
+            self.assertEqual(n.store.picture(GROUP), before)
+        self.assertTrue(self.everyone_holds(stmt))
+        self.sim.run_for(10)                                                 # and it stays removed
+        self.assertTrue(self.everyone_remembers(gone))
+
+    def test_a_read_only_agent_with_the_id_of_a_lead_agent_takes_nothing_from_it(self):
+        """R4.24: an id means one thing among lead agents and another among
+        read-only agents. An entry and then a removal for the read-only agent
+        `alice-web` cross the mesh, and the lead agent `alice-web` keeps its
+        key and its place on every board."""
+        stmt = self.start_with_statement_12()
+        cursors = self.cursors()
+        namesake = Reader(self.sim.superuser, "alice-web", key_serial=5)
+        self.put_key(to=4, entry=namesake.entry)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(namesake.entry)))
+        gone = namesake.removal()
+        self.nodes[1].store.remove_key(gone)
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_remembers(gone)))
+        self.assertTrue(self.everyone_remembers(self.lead.entry))
+        self.assertTrue(self.everyone_holds(stmt))
+        self.assertEqual(self.cursors(), cursors)
+        for n in self.nodes:
+            self.assertEqual(lead_on(n, "alice-web")["key"], self.lead.entry.to_json())
+            self.assertEqual(n.store.key_entry(GROUP, "alice-web", keys.READ_ONLY_AGENT), gone)
+        following = self.sign(to=7, agents=TWO_AGENTS[:1])                   # and the lead agent goes on signing
+        self.assertIsNotNone(within(self.sim, 5, lambda: self.everyone_holds(following)))
+
     # -------------------------------------------------------------------- forgery
     def test_a_forged_statement_is_refused_and_reaches_no_board(self):
         """R5.1, R5.41, 4.6 steps 6 and 7: signed with a key that is not the lead agent's."""
@@ -276,16 +348,20 @@ class OneLeadAgentTest(unittest.TestCase):
             stmt = lead.statement(self.nodes[k + 2].store.now_ms() + 300_000, [agent(f"{name} task", account=name)])
             self.nodes[k + 2].store.put_statement(stmt)
             statements.append(stmt)
+        reader = Reader(self.sim.superuser, "alice-frolic")                  # and a read-only agent's entry (R4.24)
+        self.put_key(to=4, entry=reader.entry)
         self.sim.run_for(5)
         node = self.nodes[1]                                                 # the grange alice-web put to
         first = node.store
         self.sim.restart(node)
         self.assertIsNot(node.store, first)
         self.assertEqual((node.board(), node.store.mesh_view(GROUP)["lead_agents"]), (set(), []))   # nothing kept
+        self.assertEqual(node.store.mesh_view(GROUP)["read_only_agents"], [])
         took = within(self.sim, 1, lambda: all(node.store.statement(GROUP, s.lead_agent) == s for s in statements))
         self.assertIsNotNone(took)
         self.assertEqual(node.board(), {"alice-web", "bob-docs", "carol-api"})
         self.assertEqual([lead["key_serial"] for lead in node.store.mesh_view(GROUP)["lead_agents"]], [1, 1, 1])
+        self.assertEqual(node.store.key_entry(GROUP, "alice-frolic", keys.READ_ONLY_AGENT), reader.entry)
         self.assertEqual(node.store.statements_put, 0)                       # nobody put one
         self.assertEqual(len(node.listed()), self.N - 1)
 

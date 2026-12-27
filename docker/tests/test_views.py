@@ -1,15 +1,20 @@
 """The two views of the mesh that grange-viz reads (5.5, R10.6): `GET /v1/mesh`,
 what this grange knows itself of one group, and `GET /v1/mesh/gossip`, what it
-holds of one lead agent as gossip carries it.
+holds of one lead agent or of one read-only agent as gossip carries it.
 
-  R5.19  the `group=` parameter, and the rules the routes share
+  R5.19  the group a call is answered for, `group=`, and the rules the routes share
   R5.20  the fields of /v1/mesh, from memory, with agents as a count only
   R5.21  `peers`: every discovered address, in byte order, with its role
   R5.22  the exchange ledger, as it shows in `peers`
   R5.23  `entry`: how an entry came to be held
   R5.24  `forgotten`
   R5.25  `refusals`
-  R5.36  the gossip view
+  R5.36  the gossip view, with `lead_agent=` or `read_only_agent=`
+
+Every call to the local API is signed (5.7). Where a test is about what a
+route answers, it calls LocalApp as the group's super user would; over HTTP
+the calls carry their six headers, and a key of any of the three kinds reads
+both routes (R5.19, R5.47).
 
 Every answer is checked against the field tables of 5.5: each field present,
 of the stated type, and null only where the table allows. The examples 2, 3,
@@ -18,18 +23,19 @@ simulation harness. /v1/tailnet and the ping are in test_tailnet.py.
 """
 from __future__ import annotations
 
-import http.client
 import json
+import re
 import socket
 import threading
 import time
 import unittest
 import urllib.request
 from collections import Counter
+from pathlib import Path
 from unittest import mock
 
 import freshness
-from grange import keys
+from grange import calls, keys
 from grange.api_gossip import GossipApp, parse_reply
 from grange.api_local import LocalApp, make_handler
 from grange.config import MAX_REFUSALS, PROTO
@@ -37,18 +43,20 @@ from grange.freshness_watch import FreshnessState
 from grange.httpbase import Server
 from grange.model import GossipMessage, GrangeEntry, decode_json, encode_json, parse_gossip, parse_key_entry
 from grange.model import parse_statement
+from grange.state import Refusal
 from grange.stats import Stats
 from grange.tailnet import NoSidecar
 from grange.ticker import Ticker
 
-from helpers import GROUP, board, lead_rows, listed, make_store
-from keysupport import EXAMPLE, Lead, Signer, agent, needs_openssl
+from helpers import GROUP, board, lead_rows, listed, make_store, signed_call, superuser
+from keysupport import EXAMPLE, Lead, Reader, Signer, agent, needs_openssl
 from sim.harness import DOWN, WALL0, Sim
 from test_gossip import ALICE, FRANK, IVAN, OWN, STAGING, TWELVE, Rig, host, ip
 
 STRANGER = "100.64.0.40"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
 ID_BREAKERS = ("Not%20An%20Id", "Alice", "alice%0A", "%20alice", "-alice", "alice-", "a" * 57, "%1B%5B2J", "")
+REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 
 
 # ------------------------------------------------------------- the field tables
@@ -79,6 +87,13 @@ class Row:
         self.specs = specs
 
 
+class Either:
+    """A value that fits one of several tables."""
+
+    def __init__(self, *specs):
+        self.specs = specs
+
+
 INT, NUM, STR, BOOL = "integer", "number", "string", "boolean"
 SENT = {"push": INT, "repair": INT, "probe": INT}
 REJECTED = ("proto", "group", "superuser", "identity", "key", "statement", "overflow")
@@ -92,9 +107,10 @@ MESH = {
               "verdict": OneOf("fresh", "ahead", "unverifiable", "unknown")},
     "freshness": {"last_polled": Null(STR), "last_summary": STR, "recheck_seconds": NUM, "polls": INT,
                   "consecutive_unchanged_polls": INT},
-    "local_api": {"long_polls": INT, "statements_put": INT, "last_put_age_s": Null(NUM)},
+    "local_api": {"long_polls": INT, "statements_put": INT, "last_put_age_s": Null(NUM), "signature_refusals": INT},
     "lead_agents": [{"lead_agent": STR, "key_serial": INT, "public_key_hash": Null(STR), "statement_serial": INT,
                      "expires_at": Null(INT), "agents": Null(INT)}],
+    "read_only_agents": [{"read_only_agent": STR, "key_serial": INT, "public_key_hash": Null(STR)}],
     "gossip": {"sent": SENT, "outstanding": INT, "neighbours": [STR], "discovered": INT, "live": INT,
                "last_ok_age_s": Null(NUM), "discovery_age_s": Null(NUM), "resumes": INT, "corrections": INT},
     "duplicate_id": BOOL, "duplicate_source": Null(STR),
@@ -112,8 +128,14 @@ MESH = {
     "refusals": [{"source": STR, "address": Null(STR), "kind": OneOf(*REJECTED),
                   "status": OneOf(403, 409, 413), "count": INT, "last_age_s": NUM, "note": STR}],
 }
-KEY_ENTRY = {"signed": {"format_version": INT, "group": STR, "lead_agent": STR, "key_serial": INT, "public_key": STR},
-             "sig": STR}
+# A key entry names a lead agent or a read-only agent, never both (R4.11, R4.24), and its key is null
+# in a removal (R4.23).
+KEY_ENTRY = Either(
+    {"signed": {"format_version": INT, "group": STR, "lead_agent": STR, "key_serial": INT, "public_key": Null(STR)},
+     "sig": STR},
+    {"signed": {"format_version": INT, "group": STR, "read_only_agent": STR, "key_serial": INT,
+                "public_key": Null(STR)},
+     "sig": STR})
 STATEMENT = {"signed": {"format_version": INT, "group": STR, "lead_agent": STR, "key_serial": INT,
                         "statement_serial": INT, "expires_at": INT,
                         "agents": [{"github_account": STR, "agent_name": STR, "state": STR}]},
@@ -121,7 +143,9 @@ STATEMENT = {"signed": {"format_version": INT, "group": STR, "lead_agent": STR, 
 GOSSIP = {"proto": INT,
           "group": {"name": STR, "group_superuser_public_key_hash": Null(STR), "sending_grange": STR,
                     "granges": MapOf(Row(INT, INT, BOOL)), "lead_agent_digest": MapOf(Row(INT, INT)),
+                    "read_only_agent_digest": MapOf(INT),
                     "key_entries": [KEY_ENTRY], "lead_agent_statements": [STATEMENT]}}
+NO_PUTS = {"long_polls": 0, "statements_put": 0, "last_put_age_s": None, "signature_refusals": 0}
 
 
 def mismatches(value, spec, where="answer") -> list:
@@ -140,6 +164,9 @@ def mismatches(value, spec, where="answer") -> list:
         if not isinstance(value, list) or len(value) != len(spec.specs):
             return [f"{where}: not a list of {len(spec.specs)}"]
         return [m for i, (v, s) in enumerate(zip(value, spec.specs)) for m in mismatches(v, s, f"{where}[{i}]")]
+    if isinstance(spec, Either):
+        found = [mismatches(value, one, where) for one in spec.specs]
+        return [] if not all(found) else min(found, key=len)
     if isinstance(spec, dict):
         if not isinstance(value, dict):
             return [f"{where}: not an object"]
@@ -196,19 +223,16 @@ class ViewRig(Rig):
         self.local = local_app(self.store, self.core, self.app, self.stats, self.ticker, self.sidecar,
                                self.fresh_state)
 
-    def mesh(self, group=None) -> dict:
-        """GET /v1/mesh, with `group=` when one is named."""
-        group, refusal = self.local.group_of("" if group is None else f"group={group}")
-        assert refusal is None, refusal
-        return self.local.mesh(group)
+    def mesh(self, group: str = GROUP, query: str = "") -> dict:
+        """GET /v1/mesh as a call signed for `group` is answered (R5.19)."""
+        return self.local.mesh(self.local.group_of(query, superuser(group)))
 
-    def shown(self, addr: str, group=None) -> dict:
+    def shown(self, addr: str, group: str = GROUP) -> dict:
         return {p["address"]: p for p in self.mesh(group)["peers"]}[addr]
 
-    def gossip(self, query: str) -> dict:
-        status, answer = self.local.gossip(query)
-        assert status == 200, (status, answer)
-        return answer
+    def gossip(self, query: str, group: str = GROUP) -> dict:
+        """GET /v1/mesh/gossip as a call signed for `group` is answered (R5.36)."""
+        return self.local.gossip(query, superuser(group))
 
     def seconds(self, n: int) -> None:
         """The clock runs on, with the ticker at each second."""
@@ -221,50 +245,84 @@ def stranger_message(group=GROUP, gid="judy") -> bytes:
     return encode_json(make_store(gid, groups=((group, ""),)).repair_request(group).to_json())
 
 
+def refusal_of(ask, *args) -> Refusal:
+    """The refusal `ask(*args)` is answered with."""
+    try:
+        ask(*args)
+    except Refusal as refusal:
+        return refusal
+    raise AssertionError("it was not refused")
+
+
+def answered(ask, *args):
+    """What `ask(*args)` is answered with: the answer, or its refusal."""
+    try:
+        return ask(*args)
+    except Refusal as refusal:
+        return refusal
+
+
 # ================================================================ group= (R5.19)
 
 class GroupParameterTest(unittest.TestCase):
-    """R5.19: /v1/mesh and /v1/mesh/gossip are each about one group, named by
-    `group=<name>`."""
+    """R5.19, R5.47: /v1/mesh and /v1/mesh/gossip are each about one group,
+    the group the call is signed for. `group=<name>` may still be given, and
+    then it names that group."""
 
     def setUp(self):
         self.one = ViewRig([ALICE])
         self.two = ViewRig([ALICE], groups=((STAGING, ""), (GROUP, "")))     # in the order GRANGE_GROUPS gives
+        self.carried = ((self.one, [GROUP]), (self.two, [STAGING, GROUP]))
 
-    def test_a_grange_that_carries_one_group_takes_that_one_when_it_is_left_out(self):
-        self.assertEqual(self.one.local.group_of(""), (GROUP, None))
-        self.assertEqual(self.one.local.group_of("lead_agent=alice-web"), (GROUP, None))
-        self.assertEqual(self.one.local.group_of(f"group={GROUP}"), (GROUP, None))
-        self.assertEqual(self.one.mesh()["group"], GROUP)
-        status, answer = self.one.local.gossip("lead_agent=alice-web")
-        self.assertEqual((status, answer["group"]["name"]), (200, GROUP))
+    def test_a_call_is_answered_for_the_group_it_is_signed_for_with_the_parameter_left_out(self):
+        """On a grange with one group and on one with several, where up to
+        release 1.3.0 the parameter had to be given."""
+        for rig, groups in self.carried:
+            for group in groups:
+                caller = superuser(group)
+                self.assertEqual(rig.local.group_of("", caller), group)
+                self.assertEqual(rig.local.group_of("lead_agent=alice-web", caller), group)
+                mesh = rig.local.mesh(rig.local.group_of("", caller))
+                self.assertEqual((mesh["group"], mesh["groups"]), (group, groups))
+                self.assertEqual(rig.local.gossip("lead_agent=alice-web", caller)["group"]["name"], group)
 
-    def test_leaving_it_out_when_several_are_carried_is_400_and_the_refusal_lists_them(self):
-        for status, body in (self.two.local.group_of("")[1], self.two.local.gossip("lead_agent=alice-web")):
-            self.assertEqual(status, 400)
-            self.assertEqual(body["groups"], [STAGING, GROUP])
-            self.assertIsInstance(body["error"], str)
+    def test_the_parameter_may_still_be_given_and_then_it_names_that_group(self):
+        for rig, groups in self.carried:
+            for group in groups:
+                self.assertEqual(rig.local.group_of(f"group={group}", superuser(group)), group)
+                self.assertEqual(rig.mesh(group, f"group={group}"), rig.mesh(group))
+                self.assertEqual(rig.gossip(f"group={group}&lead_agent=alice-web", group),
+                                 rig.gossip("lead_agent=alice-web", group))
 
-    def test_each_group_named_is_answered_about_itself(self):
-        for group in (STAGING, GROUP):
-            mesh = self.two.mesh(group)
-            self.assertEqual((mesh["group"], mesh["groups"]), (group, [STAGING, GROUP]))
-            status, answer = self.two.local.gossip(f"group={group}&lead_agent=alice-web")
-            self.assertEqual((status, answer["group"]["name"]), (200, group))
+    def test_another_group_is_403_and_the_refusal_names_no_group_but_the_calls_own(self):
+        """R5.42: `not_the_signers_group`, with `group`, the one the call is
+        signed for. A group this grange carries and one it does not are
+        refused alike, so the refusal tells nothing of the groups carried."""
+        for rig, groups in self.carried:
+            for group in groups:
+                caller, said = superuser(group), []
+                for other in {GROUP, STAGING, "lab"} - {group}:
+                    for refusal in (refusal_of(rig.local.group_of, f"group={other}", caller),
+                                    refusal_of(rig.local.gossip, f"group={other}&lead_agent=alice-web", caller)):
+                        self.assertEqual((refusal.status, refusal.reason), (403, "not_the_signers_group"), other)
+                        body = refusal.body()
+                        self.assertEqual(sorted(body), ["error", "group", "refusal_reason"])
+                        self.assertEqual(body["group"], group)
+                        self.assertNotIn(other, json.dumps(body))
+                        said.append(body)
+                self.assertEqual(said, said[:1] * len(said))
 
     def test_a_name_that_breaks_the_rule_for_one_is_400(self):
-        for rig, carried in ((self.one, [GROUP]), (self.two, [STAGING, GROUP])):
+        """R5.42: `malformed`, with the words and the code and nothing else;
+        up to release 1.3.0 the refusal listed the groups carried."""
+        for rig, groups in self.carried:
             for name in ID_BREAKERS:
-                for status, body in (rig.local.group_of(f"group={name}")[1],
-                                     rig.local.gossip(f"group={name}&lead_agent=alice-web")):
-                    self.assertEqual(status, 400, name)
-                    self.assertEqual(body["groups"], carried)
-
-    def test_a_group_this_grange_does_not_carry_is_404(self):
-        for rig in (self.one, self.two):
-            self.assertEqual(rig.local.group_of("group=lab")[1][0], 404)
-            self.assertEqual(rig.local.gossip("group=lab&lead_agent=alice-web")[0], 404)
-        self.assertEqual(self.one.local.group_of(f"group={STAGING}")[1][0], 404)
+                for refusal in (refusal_of(rig.local.group_of, f"group={name}", superuser(groups[0])),
+                                refusal_of(rig.local.gossip, f"group={name}&lead_agent=alice-web",
+                                           superuser(groups[0]))):
+                    self.assertEqual((refusal.status, refusal.reason), (400, "malformed"), name)
+                    self.assertEqual(sorted(refusal.body()), ["error", "refusal_reason"])
+                    self.assertIsInstance(refusal.body()["error"], str)
 
     def test_what_is_answered_is_of_that_group_alone(self):
         """R5.39: a group is a mesh of its own; the grange's own incarnation
@@ -282,8 +340,8 @@ class GroupParameterTest(unittest.TestCase):
         self.assertEqual((staging["gossip"]["live"], default["gossip"]["live"]), (1, 0))
         for name in ("grange", "address", "proto", "groups", "incarnation", "counter", "cursor", "rejected"):
             self.assertEqual(staging[name], default[name], name)
-        self.assertEqual(list(rig.gossip(f"group={STAGING}&lead_agent=x")["group"]["granges"]), ["djp3", "alice"])
-        self.assertEqual(list(rig.gossip(f"group={GROUP}&lead_agent=x")["group"]["granges"]), ["djp3"])
+        self.assertEqual(list(rig.gossip("lead_agent=x", STAGING)["group"]["granges"]), ["djp3", "alice"])
+        self.assertEqual(list(rig.gossip("lead_agent=x", GROUP)["group"]["granges"]), ["djp3"])
 
 
 # ================================================================ /v1/mesh fields
@@ -296,18 +354,19 @@ class MeshTableTest(unittest.TestCase):
         mesh = rig.mesh()
         self.assertEqual(mismatches(mesh, MESH), [])
         self.assertEqual((mesh["grange"], mesh["address"], mesh["proto"], mesh["group"], mesh["groups"]),
-                         ("djp3", OWN, 4, GROUP, [GROUP]))
+                         ("djp3", OWN, 5, GROUP, [GROUP]))
         self.assertIsNone(mesh["group_superuser_public_key_hash"])           # it has no super user key (R5.34)
         self.assertEqual((mesh["incarnation"], mesh["counter"], mesh["cursor"], mesh["uptime_s"]),
                          (rig.store.incarnation, 1, 1, 0.0))
         self.assertEqual(mesh["image"], {"commit": "a" * 40, "tag": "agent-grange-latest", "tag_commit": None,
                                          "verdict": "unknown"})
-        self.assertEqual(mesh["local_api"], {"long_polls": 0, "statements_put": 0, "last_put_age_s": None})
+        self.assertEqual(mesh["local_api"], NO_PUTS)
         self.assertEqual(mesh["gossip"], {"sent": {"push": 0, "repair": 0, "probe": 0}, "outstanding": 0,
                                           "neighbours": [], "discovered": 0, "live": 0, "last_ok_age_s": None,
                                           "discovery_age_s": None, "resumes": 0, "corrections": 0})
         self.assertEqual((mesh["duplicate_id"], mesh["duplicate_source"]), (False, None))
-        self.assertEqual((mesh["lead_agents"], mesh["peers"], mesh["forgotten"], mesh["refusals"]), ([], [], [], []))
+        self.assertEqual((mesh["lead_agents"], mesh["read_only_agents"]), ([], []))
+        self.assertEqual((mesh["peers"], mesh["forgotten"], mesh["refusals"]), ([], [], []))
         self.assertEqual(mesh["rejected"], {kind: 0 for kind in REJECTED})
 
     def test_a_discovered_address_nothing_is_known_of_fits_the_table(self):
@@ -476,14 +535,19 @@ class LeadAgentsAndPutsTest(unittest.TestCase):
     def lead_agents(self) -> list:
         return lead_rows(self.rig.mesh()["lead_agents"])
 
+    def put_key(self, entry, rig=None) -> tuple:
+        """The group's super user puts an entry (R5.47)."""
+        return (rig or self.rig).local.put_key(entry.to_json(), superuser(entry.group))
+
     def put(self, lead, agents, seconds=300, serial=None):
+        """The lead agent puts its own statement, in a call signed with its key (R5.47)."""
         stmt = lead.statement(self.rig.store.now_ms() + seconds * 1000, agents, serial)
-        self.assertEqual(self.rig.local.put_statement(stmt.to_json()), (204, None))
+        self.assertEqual(self.rig.local.put_statement(stmt.to_json(), lead.caller), (204, None))
         return stmt
 
     def test_one_for_each_lead_agent_whose_key_entry_is_remembered_in_order_of_id(self):
         for lead in (self.carol, self.bob, self.alice):
-            self.assertEqual(self.rig.local.put_key(lead.entry.to_json()), (204, None))
+            self.assertEqual(self.put_key(lead.entry), (204, None))
         self.assertEqual(self.lead_agents(), [
             {"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 0, "expires_at": None, "agents": None},
             {"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 0, "expires_at": None, "agents": None},
@@ -500,7 +564,7 @@ class LeadAgentsAndPutsTest(unittest.TestCase):
 
     def test_a_statement_that_has_expired_leaves_its_serial_and_no_more(self):
         """R4.19: the serial is that of the newest statement taken under the key."""
-        self.rig.local.put_key(self.bob.entry.to_json())
+        self.put_key(self.bob.entry)
         self.put(self.bob, self.agents, seconds=30, serial=40)
         self.rig.seconds(31)
         self.assertEqual(self.lead_agents(), [{"lead_agent": "bob-docs", "key_serial": 2, "statement_serial": 40,
@@ -508,51 +572,57 @@ class LeadAgentsAndPutsTest(unittest.TestCase):
         self.assertEqual(mismatches(self.rig.mesh(), MESH), [])
 
     def test_a_statement_with_no_agents_counts_none_and_is_not_null(self):
-        self.rig.local.put_key(self.alice.entry.to_json())
+        self.put_key(self.alice.entry)
         last = self.put(self.alice, [])
         self.assertEqual(self.lead_agents(), [{"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 1,
                                                "expires_at": last.expires_at, "agents": 0}])
 
     def test_a_newer_key_entry_starts_the_statement_serial_again_at_0(self):
         """R4.14: the statement the older key signed is dropped."""
-        self.rig.local.put_key(self.alice.entry.to_json())
+        self.put_key(self.alice.entry)
         self.put(self.alice, self.agents, serial=12)
-        self.rig.local.put_key(self.alice.new_key().to_json())
+        self.put_key(self.alice.new_key())
         self.assertEqual(self.lead_agents(), [{"lead_agent": "alice-web", "key_serial": 2, "statement_serial": 0,
                                                "expires_at": None, "agents": None}])
 
     def test_agents_appear_as_a_count_and_nothing_of_them_else(self):
         """R5.20: `github_account`, `agent_name`, and `state` are served by
         /v1/agents and by /v1/mesh/gossip, and by no other route."""
-        self.rig.local.put_key(self.alice.entry.to_json())
+        self.put_key(self.alice.entry)
         self.put(self.alice, self.agents)
         text = json.dumps(self.rig.mesh())
         for word in ("acme-web", "fix tests", "review", "octo-alice", "busy-compiling", "waiting-on-review",
                      "github_account", "agent_name"):
             self.assertNotIn(word, text)
-        self.assertIn("octo-alice", json.dumps(self.rig.store.picture()))    # the board has them
+        self.assertIn("octo-alice", json.dumps(self.rig.store.picture(GROUP)))            # the board has them
         self.assertIn("octo-alice", json.dumps(self.rig.gossip("lead_agent=alice-web")))
 
     def test_statements_put_counts_what_was_taken_through_the_route_for_any_group(self):
         staging_boss = Signer()
         rig = ViewRig([ALICE], groups=((GROUP, self.boss.public), (STAGING, staging_boss.public)))
         other = Lead(staging_boss, "alice-web", STAGING)
-        rig.local.put_key(self.alice.entry.to_json())
-        rig.local.put_key(other.entry.to_json())
-        self.assertEqual(rig.mesh(GROUP)["local_api"], {"long_polls": 0, "statements_put": 0, "last_put_age_s": None})
+        self.put_key(self.alice.entry, rig)
+        self.put_key(other.entry, rig)
+        self.assertEqual(rig.mesh(GROUP)["local_api"], NO_PUTS)
         first = self.alice.statement(rig.store.now_ms() + 300_000, self.agents)
-        self.assertEqual(rig.local.put_statement(first.to_json()), (204, None))
+        self.assertEqual(rig.local.put_statement(first.to_json(), self.alice.caller), (204, None))
         rig.clock.advance(20)
         refresh = self.alice.statement(rig.store.now_ms() + 300_000, self.agents)
-        self.assertEqual(rig.local.put_statement(refresh.to_json()), (204, None))             # a refresh is taken too
-        self.assertEqual(rig.local.put_statement(first.to_json())[0], 409)                    # refused: not taken
+        self.assertEqual(rig.local.put_statement(refresh.to_json(), self.alice.caller), (204, None))  # a refresh too
+        self.assertEqual(rig.local.put_statement(first.to_json(), self.alice.caller)[0], 409)     # refused: not taken
         rig.clock.advance(10)
-        self.assertEqual(rig.local.put_statement(other.statement(rig.store.now_ms() + 300_000, []).to_json()),
-                         (204, None))
+        self.assertEqual(rig.local.put_statement(other.statement(rig.store.now_ms() + 300_000, []).to_json(),
+                                                 other.caller), (204, None))
         rig.clock.advance(7.2)
         for group in (GROUP, STAGING):
-            self.assertEqual(rig.mesh(group)["local_api"],
-                             {"long_polls": 0, "statements_put": 3, "last_put_age_s": 7.2})
+            self.assertEqual(rig.mesh(group)["local_api"], dict(NO_PUTS, statements_put=3, last_put_age_s=7.2))
+
+    def test_a_statement_put_by_the_groups_super_user_is_one_put_too(self):
+        """R5.47: the super user's key puts any statement of the group."""
+        self.put_key(self.alice.entry)
+        stmt = self.alice.statement(self.rig.store.now_ms() + 300_000, self.agents)
+        self.assertEqual(self.rig.local.put_statement(stmt.to_json(), superuser()), (204, None))
+        self.assertEqual(self.rig.mesh()["local_api"]["statements_put"], 1)
 
     def test_a_statement_that_came_by_gossip_is_not_one_put(self):
         peer = self.rig.peer("alice")
@@ -562,12 +632,12 @@ class LeadAgentsAndPutsTest(unittest.TestCase):
         self.rig.push_from(peer, ALICE, entries=[self.alice.entry], statements=[stmt])
         mesh = self.rig.mesh()
         self.assertEqual(mesh["lead_agents"][0]["agents"], 2)
-        self.assertEqual(mesh["local_api"], {"long_polls": 0, "statements_put": 0, "last_put_age_s": None})
+        self.assertEqual(mesh["local_api"], NO_PUTS)
 
     def test_long_polls_counts_the_requests_held_open_now(self):
         store = self.rig.store
-        self.rig.local.put_key(self.alice.entry.to_json())
-        threads = [threading.Thread(target=store.wait_for, args=(store.cursor, 5.0)) for _ in range(2)]
+        self.put_key(self.alice.entry)
+        threads = [threading.Thread(target=store.wait_for, args=(store.cursor, 5.0, GROUP)) for _ in range(2)]
         for t in threads:
             t.start()
         deadline = time.monotonic() + 2
@@ -578,6 +648,120 @@ class LeadAgentsAndPutsTest(unittest.TestCase):
         for t in threads:
             t.join(2)
         self.assertEqual(self.rig.mesh()["local_api"]["long_polls"], 0)
+
+
+@needs_openssl
+class ReadOnlyAgentsTest(unittest.TestCase):
+    """`read_only_agents` in /v1/mesh (the table of 5.5, R4.24, R5.33): one
+    for each read-only agent of the group whose key entry this grange
+    remembers, in order of id."""
+
+    def setUp(self):
+        self.boss = Signer()
+        self.rig = ViewRig([ALICE], superuser_key=self.boss.public)
+        self.frolic = Reader(self.boss, "alice-frolic")
+        self.viz = Reader(self.boss, "alice-grange-viz")
+
+    def put_key(self, entry, rig=None) -> tuple:
+        return (rig or self.rig).local.put_key(entry.to_json(), superuser(entry.group))
+
+    def remove_key(self, removal) -> tuple:
+        return self.rig.local.remove_key(removal.to_json(), superuser(removal.group))
+
+    def rows(self) -> list:
+        return self.rig.mesh()["read_only_agents"]
+
+    def test_one_for_each_read_only_agent_whose_key_entry_is_remembered_in_order_of_id(self):
+        self.assertEqual(self.rows(), [])
+        for reader in (self.viz, self.frolic):
+            self.assertEqual(self.put_key(reader.entry), (204, None))
+        mesh = self.rig.mesh()
+        self.assertEqual(mesh["read_only_agents"], [
+            {"read_only_agent": "alice-frolic", "key_serial": 1,
+             "public_key_hash": keys.key_hash(self.frolic.signer.public)},
+            {"read_only_agent": "alice-grange-viz", "key_serial": 1,
+             "public_key_hash": keys.key_hash(self.viz.signer.public)}])
+        self.assertEqual(mesh["lead_agents"], [])                            # in a list of their own (R4.24)
+        self.assertEqual(mismatches(mesh, MESH), [])
+
+    def test_the_hash_is_written_as_for_a_lead_agent(self):
+        """`sha256:` and the SHA-256 of the key's 1312 bytes in 64 hex digits (R5.34)."""
+        lead = Lead(self.boss, "alice-web")
+        self.put_key(lead.entry)
+        self.put_key(self.boss.read_only_entry("alice-frolic", public_key=lead.signer.public))     # the same key
+        mesh = self.rig.mesh()
+        self.assertEqual(mesh["read_only_agents"][0]["public_key_hash"], mesh["lead_agents"][0]["public_key_hash"])
+        self.assertTrue(keys.is_key_hash(mesh["read_only_agents"][0]["public_key_hash"]))
+        self.assertRegex(mesh["read_only_agents"][0]["public_key_hash"], r"^sha256:[0-9a-f]{64}$")
+
+    def test_no_board_changes_and_no_cursor_moves(self):
+        """R4.24: there is no statement, so an entry, a newer one, and a
+        removal drop nothing and move no cursor."""
+        cursor = self.rig.store.cursor
+        self.assertEqual(self.put_key(self.frolic.entry), (204, None))
+        self.assertEqual(self.put_key(self.frolic.new_key()), (204, None))
+        self.assertEqual(self.remove_key(self.frolic.removal()), (204, None))
+        self.assertEqual((self.rig.store.cursor, board(self.rig.store)), (cursor, {}))
+        self.assertEqual(self.rig.mesh()["local_api"], NO_PUTS)
+
+    def test_a_newer_entry_shows_in_the_place_of_the_older(self):
+        self.put_key(self.frolic.entry)
+        first = self.rows()
+        self.assertEqual(self.put_key(self.frolic.new_key()), (204, None))
+        self.assertEqual(self.rows(), [{"read_only_agent": "alice-frolic", "key_serial": 2,
+                                        "public_key_hash": keys.key_hash(self.frolic.signer.public)}])
+        self.assertNotEqual(self.rows()[0]["public_key_hash"], first[0]["public_key_hash"])
+
+    def test_a_removal_shows_with_its_serial_and_null_for_the_hash(self):
+        """R4.23, R4.24, R5.43: sent with `DELETE /v1/key`, as a lead agent's is."""
+        for reader in (self.frolic, self.viz):
+            self.put_key(reader.entry)
+        self.assertEqual(self.remove_key(self.frolic.removal()), (204, None))
+        mesh = self.rig.mesh()
+        self.assertEqual(mesh["read_only_agents"], [
+            {"read_only_agent": "alice-frolic", "key_serial": 2, "public_key_hash": None},
+            {"read_only_agent": "alice-grange-viz", "key_serial": 1,
+             "public_key_hash": keys.key_hash(self.viz.signer.public)}])
+        self.assertEqual(mismatches(mesh, MESH), [])
+
+    def test_an_id_means_one_thing_among_lead_agents_and_another_among_read_only_agents(self):
+        """R4.24: the names are apart, each with its own serials, and an
+        entry of one kind never replaces or removes an entry of the other."""
+        lead = Lead(self.boss, "alice-frolic", key_serial=7)
+        self.put_key(lead.entry)
+        self.put_key(self.frolic.entry)                                      # serial 1, under the lead agent's 7
+        mesh = self.rig.mesh()
+        self.assertEqual(lead_rows(mesh["lead_agents"]), [{"lead_agent": "alice-frolic", "key_serial": 7,
+                                                           "statement_serial": 0, "expires_at": None, "agents": None}])
+        self.assertEqual(mesh["read_only_agents"], [{"read_only_agent": "alice-frolic", "key_serial": 1,
+                                                     "public_key_hash": keys.key_hash(self.frolic.signer.public)}])
+        self.assertEqual(self.remove_key(self.frolic.removal()), (204, None))
+        mesh = self.rig.mesh()
+        self.assertEqual(mesh["lead_agents"][0]["public_key_hash"], keys.key_hash(lead.signer.public))
+        self.assertEqual(mesh["read_only_agents"], [{"read_only_agent": "alice-frolic", "key_serial": 2,
+                                                     "public_key_hash": None}])
+
+    def test_they_are_of_the_group_asked_about_alone(self):
+        staging_boss = Signer()
+        rig = ViewRig([ALICE], groups=((GROUP, self.boss.public), (STAGING, staging_boss.public)))
+        there = Reader(staging_boss, "alice-grange-viz", STAGING, key_serial=4)
+        self.put_key(self.frolic.entry, rig)
+        self.put_key(there.entry, rig)
+        self.assertEqual([row["read_only_agent"] for row in rig.mesh(GROUP)["read_only_agents"]], ["alice-frolic"])
+        self.assertEqual(rig.mesh(STAGING)["read_only_agents"], [
+            {"read_only_agent": "alice-grange-viz", "key_serial": 4,
+             "public_key_hash": keys.key_hash(there.signer.public)}])
+
+    def test_one_that_came_by_gossip_is_listed_as_one_that_was_put(self):
+        """R4.24: carried in `key_entries`, so every grange of the group comes to remember it."""
+        peer = self.rig.peer("alice")
+        peer.put_key(self.frolic.entry)
+        self.assertEqual(self.rig.push_from(peer, ALICE, entries=[self.frolic.entry]), [204])
+        self.assertEqual(self.rows(), [{"read_only_agent": "alice-frolic", "key_serial": 1,
+                                        "public_key_hash": keys.key_hash(self.frolic.signer.public)}])
+        removal = self.frolic.removal()
+        self.assertEqual(self.rig.push_from(peer, ALICE, entries=[removal]), [204])
+        self.assertEqual(self.rows(), [{"read_only_agent": "alice-frolic", "key_serial": 2, "public_key_hash": None}])
 
 
 # ========================================================== peers (R5.21 to R5.23)
@@ -990,10 +1174,12 @@ class FromMemoryTest(unittest.TestCase):
         self.assertEqual(contacts(self.rig, ask), [])
 
     def test_answering_the_gossip_view_contacts_nothing(self):
+        """Whether it answers or refuses."""
         def ask():
-            for query in ("lead_agent=alice-web", "lead_agent=carol-api", "", "lead_agent=Not%20An%20Id",
+            for query in ("lead_agent=alice-web", "lead_agent=carol-api", "read_only_agent=alice-frolic", "",
+                          "lead_agent=Not%20An%20Id", "lead_agent=alice-web&read_only_agent=alice-frolic",
                           "group=default&lead_agent=alice-web", "group=lab&lead_agent=alice-web"):
-                self.rig.local.gossip(query)
+                answered(self.rig.gossip, query)
         self.assertEqual(contacts(self.rig, ask), [])
 
     def test_the_check_notices_each_kind_of_contact(self):
@@ -1015,7 +1201,8 @@ class FromMemoryTest(unittest.TestCase):
 
 @needs_openssl
 class GossipViewTest(unittest.TestCase):
-    """R5.36: one gossip message in the schema of 5.3, about one lead agent."""
+    """R5.36: one gossip message in the schema of 5.3, about one lead agent
+    or one read-only agent."""
 
     def setUp(self):
         self.boss = Signer()
@@ -1025,20 +1212,25 @@ class GossipViewTest(unittest.TestCase):
         self.rig.push_from(self.peer_ivan, IVAN)
         self.alice = Lead(self.boss, "alice-web")
         self.bob = Lead(self.boss, "bob-docs", key_serial=2)
+        self.frolic = Reader(self.boss, "alice-frolic")
+        self.viz = Reader(self.boss, "alice-grange-viz")
         self.agents = [agent("acme-web-pr-98 fix tests", account="alice"),
                        agent("acme-web-pr-102 review", "waiting", account="alice")]
-        self.rig.store.put_key(self.alice.entry)
-        self.rig.store.put_key(self.bob.entry)
+        for entry in (self.alice.entry, self.bob.entry, self.frolic.entry, self.viz.entry):
+            self.rig.store.put_key(entry)
         self.twelve = self.alice.statement(self.rig.store.now_ms() + 300_000, self.agents, serial=12)
         self.rig.store.put_statement(self.twelve)
         self.rig.store.put_statement(self.bob.statement(self.rig.store.now_ms() + 30_000, [agent("x")], serial=40))
         self.rig.take()
         self.rig.seconds(31)                                 # the statement of bob-docs has expired
 
-    def view(self, lead: str) -> dict:
-        answer = self.rig.gossip(f"lead_agent={lead}")
+    def view(self, agent_id: str, parameter: str = "lead_agent") -> dict:
+        answer = self.rig.gossip(f"{parameter}={agent_id}")
         self.assertEqual(mismatches(answer, GOSSIP), [])     # the fields a message has, and no others
         return answer
+
+    def reader_view(self, agent_id: str) -> dict:
+        return self.view(agent_id, "read_only_agent")
 
     def test_a_lead_agent_with_a_statement_held(self):
         group = self.view("alice-web")["group"]
@@ -1061,6 +1253,65 @@ class GossipViewTest(unittest.TestCase):
         group = self.view("carol-api")["group"]
         self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([], []))
 
+    def test_a_lead_agent_whose_key_was_removed(self):
+        """R5.36: `key_entries` holds the removal, with null for its key, and
+        `lead_agent_statements` is empty."""
+        removal = self.alice.removal()
+        self.assertEqual(self.rig.local.remove_key(removal.to_json(), superuser()), (204, None))
+        group = self.view("alice-web")["group"]
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([removal.to_json()], []))
+        self.assertIsNone(group["key_entries"][0]["signed"]["public_key"])
+        self.assertEqual(group["lead_agent_digest"]["alice-web"], [2, 0])
+
+    def test_a_read_only_agent_with_a_key_entry(self):
+        """R5.36: with `read_only_agent=<id>`, `key_entries` holds its entry,
+        written whole, and `lead_agent_statements` is empty, since a
+        read-only agent has no statement."""
+        for reader in (self.frolic, self.viz):
+            group = self.reader_view(reader.id)["group"]
+            self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([reader.entry.to_json()], []))
+            self.assertEqual(group["key_entries"][0]["signed"], {
+                "format_version": 1, "group": "default", "read_only_agent": reader.id, "key_serial": 1,
+                "public_key": reader.signer.public})
+
+    def test_a_read_only_agent_whose_key_was_removed(self):
+        """R5.36, R4.24: the removal this grange remembers for it, and no statement."""
+        removal = self.frolic.removal()
+        self.assertEqual(self.rig.local.remove_key(removal.to_json(), superuser()), (204, None))
+        answer = self.reader_view("alice-frolic")
+        group = answer["group"]
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([removal.to_json()], []))
+        self.assertEqual(group["key_entries"][0]["signed"], {
+            "format_version": 1, "group": "default", "read_only_agent": "alice-frolic", "key_serial": 2,
+            "public_key": None})
+        self.assertEqual(group["read_only_agent_digest"], {"alice-frolic": 2, "alice-grange-viz": 1})
+        self.assertTrue(parse_key_entry(group["key_entries"][0]).verified_by(self.boss.public))
+
+    def test_a_read_only_agent_this_grange_remembers_no_key_entry_for(self):
+        """200, with both lists empty and the list of granges and the digests whole."""
+        answer = self.reader_view("carol-frolic")
+        group = answer["group"]
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([], []))
+        whole = self.view("alice-web")["group"]
+        for name in ("granges", "lead_agent_digest", "read_only_agent_digest"):
+            self.assertEqual(group[name], whole[name], name)
+
+    def test_the_two_parameters_ask_about_names_that_are_apart(self):
+        """R4.24: an id means one thing among lead agents and another among
+        read-only agents. A lead agent's statement is never in the answer
+        about a read-only agent of its name."""
+        group = self.reader_view("alice-web")["group"]       # a lead agent, and no read-only agent
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([], []))
+        group = self.view("alice-frolic")["group"]           # a read-only agent, and no lead agent
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([], []))
+        namesake = Reader(self.boss, "alice-web", key_serial=3)
+        self.rig.store.put_key(namesake.entry)
+        group = self.reader_view("alice-web")["group"]
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([namesake.entry.to_json()], []))
+        group = self.view("alice-web")["group"]
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]),
+                         ([self.alice.entry.to_json()], [self.twelve.to_json()]))
+
     def test_no_view_shows_a_statement_from_the_moment_its_time_has_come(self):
         """R4.20: whether or not the tick that drops it has run yet. Reading
         drops nothing; the drop, and with it the cursor, comes with the tick."""
@@ -1082,20 +1333,24 @@ class GossipViewTest(unittest.TestCase):
         self.rig.ticker.run_once()
         self.assertGreater(self.rig.store.cursor, cursor)
 
-    def test_the_list_of_granges_and_the_digest_are_whole_whoever_is_asked_about(self):
+    def test_the_list_of_granges_and_the_digests_are_whole_whoever_is_asked_about(self):
         """As this grange would send them in a repair (R5.10)."""
         request = self.rig.store.repair_request(GROUP).to_json()["group"]
         self.assertEqual(request["lead_agent_digest"], {"alice-web": [1, 12], "bob-docs": [2, 40]})
+        self.assertEqual(request["read_only_agent_digest"], {"alice-frolic": 1, "alice-grange-viz": 1})
         self.assertEqual(sorted(request["granges"]), ["alice", "djp3", "ivan"])
-        for lead in ("alice-web", "bob-docs", "carol-api"):
-            answer = self.view(lead)
+        asked = [("lead_agent", lead) for lead in ("alice-web", "bob-docs", "carol-api")]
+        asked += [("read_only_agent", reader) for reader in ("alice-frolic", "alice-grange-viz", "carol-frolic")]
+        for parameter, agent_id in asked:
+            answer = self.view(agent_id, parameter)
             group = answer["group"]
-            self.assertEqual(answer["proto"], 4)
+            self.assertEqual(answer["proto"], 5)
             self.assertEqual((group["name"], group["sending_grange"]), (GROUP, "djp3"))
             self.assertEqual(group["group_superuser_public_key_hash"], keys.key_hash(self.boss.public))
             self.assertEqual(group["granges"], request["granges"])
             self.assertEqual(group["granges"]["djp3"], [self.rig.store.incarnation, self.rig.store.counter, False])
             self.assertEqual(group["lead_agent_digest"], request["lead_agent_digest"])
+            self.assertEqual(group["read_only_agent_digest"], request["read_only_agent_digest"])
             for name in ("name", "group_superuser_public_key_hash", "sending_grange"):
                 self.assertEqual(group[name], request[name])
 
@@ -1115,20 +1370,35 @@ class GossipViewTest(unittest.TestCase):
             self.assertEqual(taker.key_entry(GROUP, lead), {"alice-web": self.alice.entry,
                                                             "bob-docs": self.bob.entry}.get(lead))
             self.assertEqual(taker.statement(GROUP, lead), self.twelve if lead == "alice-web" else None)
+            self.assertIsNone(taker.key_entry(GROUP, "alice-frolic", keys.READ_ONLY_AGENT))
+
+    def test_the_answer_about_a_read_only_agent_is_one_too(self):
+        """R4.24: its entry is carried in `key_entries` as a lead agent's is,
+        and a grange that takes the message remembers it among its read-only agents."""
+        raw = encode_json(self.reader_view("alice-frolic"))
+        parsed = parse_gossip(decode_json(raw))
+        self.assertEqual((parsed.key_entries, parsed.statements), ((self.frolic.entry,), ()))
+        taker = self.rig.peer("carol")
+        taker.take_repair_response(parse_reply(raw, taker.cfg, GROUP), source=OWN)
+        self.assertEqual(taker.key_entry(GROUP, "alice-frolic", keys.READ_ONLY_AGENT), self.frolic.entry)
+        self.assertIsNone(taker.key_entry(GROUP, "alice-frolic"))            # and not among its lead agents
+        self.assertEqual(board(taker), {})
 
     def test_the_example_of_the_requirements_is_served_as_it_is_written(self):
         """The key entry of 4.4 and the statement of 4.5, whole, on a grange
         whose super user key for `default` is the example's."""
         rig = ViewRig([ALICE], superuser_key=EXAMPLE["group_superuser_public_key"])
         rig.clock.set_wall(EXAMPLE["statement"]["signed"]["expires_at"] / 1000 - 300)      # 14:00:00 UTC
-        self.assertEqual(rig.local.put_key(EXAMPLE["key_entry"]), (204, None))
-        self.assertEqual(rig.local.put_statement(EXAMPLE["statement"]), (204, None))
+        self.assertEqual(rig.local.put_key(EXAMPLE["key_entry"], superuser()), (204, None))
+        self.assertEqual(rig.local.put_statement(EXAMPLE["statement"], calls.Caller(GROUP, keys.LEAD_AGENT,
+                                                                                    "alice-web", 1)), (204, None))
         answer = rig.gossip("lead_agent=alice-web")
         self.assertEqual(mismatches(answer, GOSSIP), [])
         group = answer["group"]
         self.assertEqual(group["key_entries"], [EXAMPLE["key_entry"]])
         self.assertEqual(group["lead_agent_statements"], [EXAMPLE["statement"]])
         self.assertEqual(group["lead_agent_digest"], {"alice-web": [1, 12]})
+        self.assertEqual(group["read_only_agent_digest"], {})
         self.assertEqual(group["group_superuser_public_key_hash"], EXAMPLE["group_superuser_public_key_hash"])
         self.assertEqual(lead_rows(rig.mesh()["lead_agents"]),
                          [{"lead_agent": "alice-web", "key_serial": 1, "statement_serial": 12,
@@ -1139,18 +1409,27 @@ class GossipViewTest(unittest.TestCase):
         self.assertIsNotNone(parse_key_entry(group["key_entries"][0]))
         self.assertIsNotNone(parse_statement(group["lead_agent_statements"][0]))
 
-    def test_lead_agent_is_required_and_held_to_the_rule_for_an_id(self):
-        """400, and the refusal does not repeat it. R5.42: it says why in
-        words and as a code, and nothing else."""
-        for query in ("", "lead_agent=", "other=alice-web", "group=default") + tuple(
-                f"lead_agent={name}" for name in ID_BREAKERS):
-            status, answer = self.rig.local.gossip(query)
-            self.assertEqual(status, 400, query)
+    def test_one_of_the_two_parameters_is_required_and_held_to_the_rule_for_an_id(self):
+        """R5.36: neither of the two, both, an empty one, or one that breaks
+        the rule for an id is 400, and the refusal does not repeat it. R5.42:
+        `malformed`, with the words and the code and nothing else."""
+        queries = ("", "other=alice-web", "group=default",                               # neither
+                   "lead_agent=alice-web&read_only_agent=alice-frolic",                  # both,
+                   "read_only_agent=alice-frolic&lead_agent=alice-web",
+                   "lead_agent=alice-web&read_only_agent=", "lead_agent=&read_only_agent=alice-frolic",
+                   "lead_agent=carol-api&read_only_agent=carol-frolic",                  # remembered or not
+                   "lead_agent=", "read_only_agent=")                                    # an empty one
+        queries += tuple(f"{parameter}={name}" for parameter in ("lead_agent", "read_only_agent")
+                         for name in ID_BREAKERS)
+        for query in queries:
+            refusal = refusal_of(self.rig.gossip, query)
+            self.assertEqual((refusal.status, refusal.reason), (400, "malformed"), query)
+            answer = refusal.body()
             self.assertEqual(sorted(answer), ["error", "refusal_reason"])
-            self.assertEqual(answer["refusal_reason"], "malformed")
-            for word in ("Not", "lice", "\x1b", "aaaa"):
+            for word in ("Not", "lice", "carol", "\x1b", "aaaa"):
                 self.assertNotIn(word, answer["error"], query)
-        self.assertEqual(self.rig.local.gossip("lead_agent=" + "a" * 56)[0], 200)        # the longest id there is
+        for parameter in ("lead_agent", "read_only_agent"):                              # the longest id there is
+            self.assertEqual(self.rig.gossip(f"{parameter}=" + "a" * 56)["group"]["key_entries"], [])
 
     def test_asking_changes_nothing(self):
         """Nothing is merged, no counter and no cursor moves, no ledger counts
@@ -1166,8 +1445,10 @@ class GossipViewTest(unittest.TestCase):
         before = state()
         for _ in range(3):
             for query in ("lead_agent=alice-web", "lead_agent=bob-docs", "lead_agent=carol-api", "",
+                          "read_only_agent=alice-frolic", "read_only_agent=carol-frolic",
+                          "lead_agent=alice-web&read_only_agent=alice-frolic",
                           "lead_agent=Not%20An%20Id", "group=default&lead_agent=alice-web", "group=lab&lead_agent=x"):
-                self.rig.local.gossip(query)
+                answered(self.rig.gossip, query)
         self.assertEqual(state(), before)
         self.assertEqual(events, [])
 
@@ -1199,13 +1480,23 @@ class GossipViewTest(unittest.TestCase):
 
 # ====================================================================== over HTTP
 
+@needs_openssl
 class OverHttpTest(unittest.TestCase):
-    """R5.19 on the two routes as the local API serves them: the methods, the
-    refusals, and the stale image."""
+    """R5.19 on the two routes as the local API serves them: each call
+    signed, the group it is answered for, the methods, the refusals, and the
+    stale image. Don is the super user of `default`, and `staging` has
+    another; `alice-web` is a lead agent of `default` and `alice-grange-viz`
+    a read-only agent of it."""
 
     def setUp(self):
-        self.rig = ViewRig([ALICE, FRANK], groups=((GROUP, ""), (STAGING, "")))
+        self.boss, self.second = Signer(), Signer()
+        self.rig = ViewRig([ALICE, FRANK], groups=((GROUP, self.boss.public), (STAGING, self.second.public)))
         self.rig.push_from(self.rig.peer("alice"), ALICE, GROUP)
+        self.lead, self.viz = Lead(self.boss, "alice-web"), Reader(self.boss, "alice-grange-viz")
+        for entry in (self.lead.entry, self.viz.entry):
+            self.rig.store.put_key(entry)
+        self.keys = {"don": (self.boss, superuser(GROUP)), "staging": (self.second, superuser(STAGING)),
+                     "lead": (self.lead.signer, self.lead.caller), "viz": (self.viz.signer, self.viz.caller)}
         self.server = Server(("127.0.0.1", 0), make_handler(self.rig.local))
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
@@ -1214,14 +1505,20 @@ class OverHttpTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def request(self, method, path):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        headers = {"Content-Length": "0"} if method in ("PUT", "POST") else {}
-        conn.request(method, path, headers=headers)
-        resp = conn.getresponse()
-        data = resp.read()
-        conn.close()
-        return resp.status, (json.loads(data) if data else None), dict(resp.getheaders())
+    def request(self, method, path, by="don", headers=None):
+        """One call, signed with the key named, or with none: (status, JSON, headers)."""
+        signer, caller = self.keys[by] if by else (None, None)
+        return signed_call(self.port, method, path, signer, caller, self.rig.store.now_ms(), headers=headers)
+
+    def assert_refusal(self, answer, status, code, **fields) -> dict:
+        """R5.42: the words, the code, and the fields of its row, and no others."""
+        got, body, _ = answer
+        self.assertEqual((got, body.get("refusal_reason")), (status, code), body)
+        self.assertEqual(sorted(body), sorted(["error", "refusal_reason", *fields]), body)
+        self.assertIsInstance(body["error"], str)
+        for name, value in fields.items():
+            self.assertEqual(body[name], value, name)
+        return body
 
     def test_the_mesh_is_served_as_the_table_has_it(self):
         status, answer, headers = self.request("GET", "/v1/mesh?group=default")
@@ -1229,43 +1526,141 @@ class OverHttpTest(unittest.TestCase):
         self.assertEqual(mismatches(answer, MESH), [])
         self.assertEqual(answer, json.loads(encode_json(self.rig.mesh(GROUP))))
         self.assertEqual([p["id"] for p in answer["peers"]], ["alice", None])
+        self.assertEqual([row["lead_agent"] for row in answer["lead_agents"]], ["alice-web"])
+        self.assertEqual(answer["read_only_agents"], [{"read_only_agent": "alice-grange-viz", "key_serial": 1,
+                                                       "public_key_hash": keys.key_hash(self.viz.signer.public)}])
 
     def test_the_gossip_view_is_served_as_a_message(self):
         status, answer, _ = self.request("GET", "/v1/mesh/gossip?group=default&lead_agent=alice-web")
         self.assertEqual(status, 200)
         self.assertEqual(mismatches(answer, GOSSIP), [])
         self.assertEqual(sorted(answer["group"]["granges"]), ["alice", "djp3"])
+        self.assertEqual(answer["group"]["key_entries"], [self.lead.entry.to_json()])
+        status, answer, _ = self.request("GET", "/v1/mesh/gossip?read_only_agent=alice-grange-viz")
+        self.assertEqual((status, mismatches(answer, GOSSIP)), (200, []))
+        self.assertEqual((answer["proto"], answer["group"]["key_entries"], answer["group"]["lead_agent_statements"]),
+                         (5, [self.viz.entry.to_json()], []))
+        self.assertEqual(answer["group"]["read_only_agent_digest"], {"alice-grange-viz": 1})
+
+    def test_a_key_of_any_of_the_three_kinds_may_read_them(self):
+        """R5.19, R5.47: a read-only agent's key, a lead agent's, and the super user's."""
+        for path in ("/v1/mesh", "/v1/mesh/gossip?lead_agent=alice-web",
+                     "/v1/mesh/gossip?read_only_agent=alice-frolic"):
+            answers = [self.request("GET", path, by) for by in ("viz", "lead", "don")]
+            self.assertEqual([status for status, _, _ in answers], [200, 200, 200], path)
+            self.assertEqual([answer for _, answer, _ in answers], [answers[0][1]] * 3, path)   # and the same answer
+
+    def test_a_call_with_no_signature_is_401_whatever_it_asks(self):
+        """R5.44, R5.46: `call_not_signed`, with the header HTTP asks of a 401,
+        before the path, the method, or a parameter is looked at; and the
+        refusal names no group this grange carries (R5.42)."""
+        asked = [("GET", "/v1/mesh"), ("GET", "/v1/mesh?group=default"), ("GET", "/v1/mesh?group=lab"),
+                 ("GET", "/v1/mesh?group=Not%20A%20Group"), ("GET", "/v1/mesh/gossip?lead_agent=alice-web"),
+                 ("GET", "/v1/mesh/gossip?read_only_agent=alice-grange-viz"), ("GET", "/v1/mesh/gossip"),
+                 ("POST", "/v1/mesh"), ("DELETE", "/v1/mesh/gossip?lead_agent=alice-web"),
+                 ("GET", "/v1/mesh/events")]
+        for method, path in asked:
+            answer = self.request(method, path, by=None)
+            body = self.assert_refusal(answer, 401, "call_not_signed")
+            self.assertEqual(answer[2]["WWW-Authenticate"], "Grange-Signature", path)
+            for group in (GROUP, STAGING):
+                self.assertNotIn(group, body["error"])
+
+    def test_a_call_is_answered_for_the_group_it_is_signed_for(self):
+        """R5.19, R5.47: with `group=` left out, on a grange that carries two."""
+        for by, group, granges in (("don", GROUP, ["alice", "djp3"]), ("staging", STAGING, ["djp3"])):
+            status, mesh, _ = self.request("GET", "/v1/mesh", by)
+            self.assertEqual((status, mesh["group"], mesh["groups"]), (200, group, [GROUP, STAGING]))
+            self.assertEqual(mesh["group_superuser_public_key_hash"], keys.key_hash(self.keys[by][0].public))
+            status, message, _ = self.request("GET", "/v1/mesh/gossip?lead_agent=alice-web", by)
+            self.assertEqual((status, message["group"]["name"], sorted(message["group"]["granges"])),
+                             (200, group, granges))
+        self.assertEqual(self.request("GET", "/v1/mesh/gossip?lead_agent=alice-web", "staging")[1]["group"]
+                         ["key_entries"], [])                # `alice-web` has a key in `default` alone
 
     def test_the_group_parameter(self):
+        """R5.19: it may repeat the call's group. Another group is 403,
+        carried here or not, and a name that breaks the rule is 400 (R5.42)."""
         for path in ("/v1/mesh", "/v1/mesh/gossip?lead_agent=alice-web"):
             join = "&" if "?" in path else "?"
-            status, answer, _ = self.request("GET", path)
-            self.assertEqual((status, answer["groups"]), (400, [GROUP, STAGING]), path)
-            status, answer, _ = self.request("GET", f"{path}{join}group=Not%20A%20Group")
-            self.assertEqual((status, answer["groups"]), (400, [GROUP, STAGING]), path)
-            self.assertEqual(self.request("GET", f"{path}{join}group=lab")[0], 404, path)
-            self.assertEqual(self.request("GET", f"{path}{join}group=staging")[0], 200, path)
-        self.assertEqual(self.request("GET", "/v1/mesh/gossip?group=default")[0], 400)   # no lead agent
+            self.assertEqual(self.request("GET", f"{path}{join}group=default")[0], 200, path)
+            self.assertEqual(self.request("GET", f"{path}{join}group=staging", "staging")[0], 200, path)
+            carried = self.assert_refusal(self.request("GET", f"{path}{join}group=staging"),
+                                          403, "not_the_signers_group", group=GROUP)
+            unknown = self.assert_refusal(self.request("GET", f"{path}{join}group=lab"),
+                                          403, "not_the_signers_group", group=GROUP)
+            self.assertEqual(carried, unknown)               # nothing says which of the two this grange carries
+            self.assert_refusal(self.request("GET", f"{path}{join}group=default", "staging"),
+                                403, "not_the_signers_group", group=STAGING)
+            for by in ("viz", "lead"):                       # whatever kind of key signed the call
+                self.assert_refusal(self.request("GET", f"{path}{join}group=staging", by),
+                                    403, "not_the_signers_group", group=GROUP)
+            self.assert_refusal(self.request("GET", f"{path}{join}group=Not%20A%20Group"), 400, "malformed")
+            self.assert_refusal(self.request("GET", f"{path}{join}group="), 400, "malformed")
+
+    def test_the_parameters_of_the_gossip_view(self):
+        """R5.36: one of `lead_agent` and `read_only_agent`, or 400."""
+        for query in ("", "?group=default", "?lead_agent=alice-web&read_only_agent=alice-grange-viz",
+                      "?lead_agent=Not%20An%20Id", "?read_only_agent=", "?read_only_agent=-viz"):
+            self.assert_refusal(self.request("GET", f"/v1/mesh/gossip{query}", "viz"), 400, "malformed")
+
+    def test_a_call_signed_for_a_group_with_a_key_of_another_is_401(self):
+        """R5.47: a key reads in the group it is signed into and nowhere
+        else. `alice-grange-viz` has an entry in `default` and none in
+        `staging`, and Don is the super user of `default` alone."""
+        viz_in_staging = self.viz.signer, calls.Caller(STAGING, keys.READ_ONLY_AGENT, "alice-grange-viz", 1)
+        don_in_staging = self.boss, superuser(STAGING)
+        for path in ("/v1/mesh", "/v1/mesh/gossip?lead_agent=alice-web"):
+            for (signer, caller), code in ((viz_in_staging, "no_key_entry"), (don_in_staging, "signature_invalid")):
+                answer = signed_call(self.port, "GET", path, signer, caller, self.rig.store.now_ms())
+                self.assert_refusal(answer, 401, code)
+                self.assertEqual(answer[2]["WWW-Authenticate"], "Grange-Signature")
+
+    def test_signature_refusals_counts_the_calls_refused_with_401_for_any_group(self):
+        """The table of 5.5, R5.46: since start, whichever group the call
+        named, and no call that was refused for another reason."""
+        def count(by="don") -> int:
+            status, mesh, _ = self.request("GET", "/v1/mesh", by)
+            self.assertEqual((status, mismatches(mesh, MESH)), (200, []))
+            return mesh["local_api"]["signature_refusals"]
+        self.assertEqual(count(), 0)
+        self.assertEqual(self.request("GET", "/v1/mesh", by=None)[0], 401)                           # not signed
+        self.assertEqual(signed_call(self.port, "GET", "/v1/mesh", self.boss, superuser(STAGING),
+                                     self.rig.store.now_ms())[0], 401)                               # another's key
+        self.assert_refusal(signed_call(self.port, "GET", "/v1/mesh/gossip?lead_agent=alice-web", self.boss,
+                                        superuser("lab"), self.rig.store.now_ms()), 401, "group_not_carried")
+        self.assertEqual((count(), count("staging"), count("viz")), (3, 3, 3))
+        self.assertEqual(self.request("GET", "/v1/mesh?group=staging")[0], 403)                      # none of these
+        self.assertEqual(self.request("GET", "/v1/mesh/gossip")[0], 400)                             # is a 401
+        self.assertEqual(self.request("GET", "/v1/mesh/events")[0], 404)
+        self.assertEqual(self.request("POST", "/v1/mesh")[0], 405)
+        self.assertEqual(count(), 3)
+        self.assertEqual(self.rig.local.health()["status"], "ok")
 
     def test_a_method_a_route_does_not_accept_is_405(self):
+        """R5.19, and R5.46: the path and the method are looked at once the signature has checked."""
         for method in ("POST", "PUT", "DELETE", "PATCH"):
             for path in ("/v1/mesh", "/v1/mesh?group=default", "/v1/mesh/gossip?group=default&lead_agent=alice-web"):
-                self.assertEqual(self.request(method, path)[0], 405, (method, path))
+                for by in ("don", "viz"):
+                    self.assertEqual(self.request(method, path, by)[0], 405, (method, path, by))
         self.assertEqual(self.request("GET", "/v1/mesh/gossip/alice-web")[0], 404)
         self.assertEqual(self.request("GET", "/v1/mesh/events")[0], 404)
 
     def test_both_answer_503_while_the_image_is_stale(self):
-        """R5.16, R5.19: neither is an exception, whatever is asked."""
+        """R5.16, R5.19: neither is an exception, whatever is asked, signed or not (R5.46)."""
         stale = freshness.Result(freshness.Verdict.STALE, "image is 2 commit(s) behind", ["x"], "b" * 40)
         self.rig.fresh_state.update(stale, True)
         for path in ("/v1/mesh?group=default", "/v1/mesh", "/v1/mesh?group=lab",
-                     "/v1/mesh/gossip?group=default&lead_agent=alice-web", "/v1/mesh/gossip"):
-            status, answer, headers = self.request("GET", path)
-            self.assertEqual((status, answer["error"]), (503, "image out of date"), path)
+                     "/v1/mesh/gossip?group=default&lead_agent=alice-web",
+                     "/v1/mesh/gossip?read_only_agent=alice-grange-viz", "/v1/mesh/gossip"):
+            for by in ("don", "viz", None):
+                status, answer, headers = self.request("GET", path, by)
+                self.assertEqual((status, answer["error"]), (503, "image out of date"), path)
         self.assertEqual(self.request("POST", "/v1/mesh?group=default")[0], 503)
         self.rig.fresh_state.update(freshness.Result(freshness.Verdict.FRESH, "same", [], "a" * 40), True)
         status, answer, _ = self.request("GET", "/v1/mesh?group=default")
         self.assertEqual((status, answer["image"]["verdict"]), (200, "fresh"))
+        self.assertEqual(answer["local_api"]["signature_refusals"], 0)       # a 503 is no refusal of a signature
 
 
 class WithoutACoreTest(unittest.TestCase):
@@ -1274,13 +1669,14 @@ class WithoutACoreTest(unittest.TestCase):
     def test_the_mesh_and_the_gossip_view_fit_their_tables(self):
         store = make_store("djp3")
         app = LocalApp(store, Stats(store.clock), dict(BUILD), None, FreshnessState(30))
-        mesh = app.mesh(GROUP)
+        mesh = app.mesh(app.group_of("", superuser()))
         self.assertEqual(mismatches(mesh, MESH), [])
         self.assertEqual((mesh["peers"], mesh["refusals"], mesh["image"]["commit"]), ([], [], "a" * 40))
         self.assertEqual((mesh["address"], mesh["gossip"]["neighbours"]), ("", []))
-        status, answer = app.gossip("lead_agent=alice-web")
-        self.assertEqual((status, mismatches(answer, GOSSIP)), (200, []))
-        self.assertEqual(list(answer["group"]["granges"]), ["djp3"])
+        for query in ("lead_agent=alice-web", "read_only_agent=alice-frolic"):
+            answer = app.gossip(query, superuser())
+            self.assertEqual(mismatches(answer, GOSSIP), [])
+            self.assertEqual(list(answer["group"]["granges"]), ["djp3"])
 
 
 class TheCheckItselfTest(unittest.TestCase):
@@ -1296,10 +1692,25 @@ class TheCheckItselfTest(unittest.TestCase):
         self.assertTrue(mismatches(dict(good, peers=[dict(good["peers"][0], hint=None)]), MESH))
         self.assertEqual(mismatches(dict(good, peers=[dict(good["peers"][0], carries=None)]), MESH), [])
         self.assertTrue(mismatches(dict(good, rejected=dict(good["rejected"], statement=1.5)), MESH))
+        self.assertTrue(mismatches({k: v for k, v in good.items() if k != "read_only_agents"}, MESH))
+        self.assertTrue(mismatches(dict(good, read_only_agents=[{"read_only_agent": "alice-frolic", "key_serial": 1}]),
+                                   MESH))
+        self.assertTrue(mismatches(dict(good, local_api={k: v for k, v in good["local_api"].items()
+                                                         if k != "signature_refusals"}), MESH))
         message = ViewRig({ALICE: True}).gossip("lead_agent=alice-web")
         self.assertEqual(mismatches(message, GOSSIP), [])
         self.assertTrue(mismatches(dict(message, cursor=1), GOSSIP))
         self.assertTrue(mismatches(dict(message, group=dict(message["group"], granges={"djp3": [1, 2]})), GOSSIP))
+        self.assertTrue(mismatches(dict(message, group=dict(message["group"], read_only_agent_digest={"x": [1, 0]})),
+                                   GOSSIP))
+        self.assertTrue(mismatches(dict(message, group={k: v for k, v in message["group"].items()
+                                                        if k != "read_only_agent_digest"}), GOSSIP))
+        signed = {"format_version": 1, "group": "default", "key_serial": 1, "public_key": None}
+        for names, fits in ((("lead_agent",), True), (("read_only_agent",), True),
+                            (("lead_agent", "read_only_agent"), False), ((), False)):
+            entry = {"signed": dict(signed, **dict.fromkeys(names, "alice-web")), "sig": "x"}
+            found = mismatches(dict(message, group=dict(message["group"], key_entries=[entry])), GOSSIP)
+            self.assertEqual(found == [], fits, names)       # one of the two names, never both or neither
 
 
 # ================================================================ the examples of 5.5
@@ -1309,8 +1720,10 @@ class ExamplesTest(unittest.TestCase):
     """The examples at the end of 5.5, replayed: the team of twelve from 6.4,
     Don at 100.64.0.5, Alice at 100.64.0.6, Frank at 100.64.0.9. Don's grange
     has been up for 4063.5 seconds, and its two answers are read at that
-    moment. What the replay cannot give is said where it is left out: the
-    counts of a real afternoon (96 pushes, 147 statements put), and the
+    moment, as a call signed with Don's super user key is answered: the
+    answer shown lists no read-only agent of his own. What the replay cannot
+    give is said where it is left out: the counts of a real afternoon (96
+    pushes, 147 statements put, 3 calls refused for their signature), and the
     numbers of example 3 that hang on which second a heartbeat last arrived."""
 
     UPTIME = 4063.5
@@ -1345,10 +1758,17 @@ class ExamplesTest(unittest.TestCase):
         sim.run_until(1.5)
         sim.start(don)                                       # discovery, then five startup repairs
         sim.run_until(100)
+        cls.don_asks = superuser(GROUP)                      # Don's key, as the caller of a call (R5.47)
         cls.alice_web = Lead(sim.superuser, "alice-web")
         cls.bob_docs = Lead(sim.superuser, "bob-docs", key_serial=2)
-        for lead in (cls.alice_web, cls.bob_docs):           # the super user puts both entries to his own grange
-            assert cls.local.put_key(lead.entry.to_json()) == (204, None)
+        cls.frolic = Reader(sim.superuser, "alice-frolic")
+        cls.viz = Reader(sim.superuser, "alice-grange-viz")
+
+        def put_key(entry) -> tuple:
+            return cls.local.put_key(entry.to_json(), cls.don_asks)
+
+        for one in (cls.alice_web, cls.bob_docs, cls.frolic, cls.viz):   # the super user puts each entry to his own
+            assert put_key(one.entry) == (204, None)                     # grange
         sim.run_until(200)
         forty = cls.bob_docs.statement(bob.store.now_ms() + 60_000, [agent("acme-docs-pr-7 typos", account="bob")],
                                        serial=40)
@@ -1359,17 +1779,17 @@ class ExamplesTest(unittest.TestCase):
         sim.run_until(cls.UPTIME - 95)
         sim.kill(frank)                                      # Frank shuts his lid
         sim.run_until(4000)                                  # still hinted online: he is a neighbour again
-        assert cls.local.put_key(cls.bob_docs.entry.to_json()) == (204, None)    # put again: pushed again (R5.30)
+        assert put_key(cls.bob_docs.entry) == (204, None)    # put again: pushed again (R5.30)
         sim.run_until(put_at)
         cls.clock_at_put = don.store.now_ms()
         cls.twelve = cls.alice_web.statement(cls.EXPIRES_AT, [
             agent("acme-web-pr-98 fix tests", "busy", account="alice"),
             agent("acme-web-pr-102 review", "waiting", account="alice")], serial=12)
-        assert cls.local.put_statement(cls.twelve.to_json()) == (204, None)
+        assert cls.local.put_statement(cls.twelve.to_json(), cls.alice_web.caller) == (204, None)
         sim.run_until(cls.UPTIME - 0.9)
-        assert cls.local.put_key(cls.alice_web.entry.to_json()) == (204, None)   # and this one again, just now
+        assert put_key(cls.alice_web.entry) == (204, None)   # and this one again, just now
         sim.run_until(cls.UPTIME)
-        cls.mesh = cls.local.mesh(GROUP)
+        cls.mesh = cls.local.mesh(cls.local.group_of("", cls.don_asks))
         cls.peers = {p["address"]: p for p in cls.mesh["peers"]}
         cls.attempts = list(sim.attempts)
 
@@ -1381,7 +1801,7 @@ class ExamplesTest(unittest.TestCase):
     def test_the_answer_fits_the_table(self):
         self.assertEqual(mismatches(self.mesh, MESH), [])
         self.assertEqual((self.mesh["grange"], self.mesh["address"], self.mesh["proto"], self.mesh["group"],
-                          self.mesh["groups"]), ("djp3", "100.64.0.5:7789", 4, "default", ["default"]))
+                          self.mesh["groups"]), ("djp3", "100.64.0.5:7789", 5, "default", ["default"]))
         self.assertEqual(self.mesh["uptime_s"], 4063.5)
         self.assertEqual(len(self.mesh["peers"]), 11)                        # eleven peers
         self.assertEqual([p["address"] for p in self.mesh["peers"]], sorted(ip(i) for i in range(1, 13) if i != 5))
@@ -1400,7 +1820,23 @@ class ExamplesTest(unittest.TestCase):
                          [keys.key_hash(self.alice_web.entry.public_key), keys.key_hash(self.bob_docs.entry.public_key)])
         for row in self.mesh["lead_agents"]:
             self.assertTrue(keys.is_key_hash(row["public_key_hash"]))
-        self.assertEqual(self.mesh["local_api"], {"long_polls": 0, "statements_put": 1, "last_put_age_s": 7.2})
+        self.assertEqual(self.mesh["local_api"], {"long_polls": 0, "statements_put": 1, "last_put_age_s": 7.2,
+                                                  "signature_refusals": 0})
+
+    def test_the_read_only_agents_are_those_of_the_answer_shown(self):
+        """R4.24: Alice's frolic and her grange-viz, each with serial 1, in order of id."""
+        self.assertEqual(self.mesh["read_only_agents"], [
+            {"read_only_agent": "alice-frolic", "key_serial": 1,
+             "public_key_hash": keys.key_hash(self.frolic.entry.public_key)},
+            {"read_only_agent": "alice-grange-viz", "key_serial": 1,
+             "public_key_hash": keys.key_hash(self.viz.entry.public_key)}])
+        for node in self.g.values():                         # and every grange of the group remembers them
+            if node is not self.frank:
+                rows = node.store.mesh_view(GROUP)["read_only_agents"]
+                self.assertEqual([row["read_only_agent"] for row in rows], ["alice-frolic", "alice-grange-viz"],
+                                 node.gid)
+        self.assertEqual(board(self.don.store), board(self.alice.store))     # no board has them (R5.33)
+        self.assertEqual(sorted(board(self.don.store)), ["alice-web"])
 
     def test_the_repairs_sent_are_five_at_startup_and_one_every_three_seconds(self):
         """`sent.repair` 1359 in the answer shown: 5, and 1354 ticks in 4062 seconds."""
@@ -1425,14 +1861,14 @@ class ExamplesTest(unittest.TestCase):
         self.assertGreater(alice["bytes_in"], 0)
 
     def test_example_2_every_change_don_learns_is_pushed_to_her(self):
-        """She is his successor. The four pushes of this replay: two key
-        entries, a statement of bob-docs come by gossip, and a statement and a
-        key entry put to his own grange; less what came from her."""
+        """She is his successor. The pushes of this replay: four key entries,
+        a statement of bob-docs come by gossip, and a statement and a key
+        entry put to his own grange; less what came from her."""
         alice = self.peers[ALICE]
         pushes = self.sent_by_don(ALICE, "push")
         self.assertEqual(alice["sent"]["push"], len(pushes))
         self.assertTrue(all(ok for *_, ok in pushes))
-        self.assertGreaterEqual(len(pushes), 5)              # the two entries, entry again, statement 12, entry again
+        self.assertGreaterEqual(len(pushes), 7)              # the four entries, entry again, statement 12, entry again
         for other in self.mesh["gossip"]["neighbours"][1:]:
             self.assertLessEqual(self.peers[other]["sent"]["push"], len(pushes) + 1)
 
@@ -1525,11 +1961,14 @@ class ExamplesTest(unittest.TestCase):
         self.assertTrue(all("judy" != p["id"] for p in self.mesh["peers"] if p["address"] != ip(8)))
 
     # ------------------------------------------------------------------- example 8
+    def gossip(self, query: str) -> dict:
+        return self.local.gossip(query, self.don_asks)
+
     def test_example_8_what_gossip_carries_about_one_lead_agent(self):
-        status, answer = self.local.gossip("lead_agent=alice-web")
-        self.assertEqual((status, mismatches(answer, GOSSIP)), (200, []))
+        answer = self.gossip("lead_agent=alice-web")
+        self.assertEqual(mismatches(answer, GOSSIP), [])
         group = answer["group"]
-        self.assertEqual((answer["proto"], group["name"], group["sending_grange"]), (4, "default", "djp3"))
+        self.assertEqual((answer["proto"], group["name"], group["sending_grange"]), (5, "default", "djp3"))
         self.assertEqual(group["key_entries"], [self.alice_web.entry.to_json()])
         self.assertEqual(group["lead_agent_statements"], [self.twelve.to_json()])
         self.assertEqual(group["lead_agent_statements"][0]["signed"]["agents"], [
@@ -1539,24 +1978,103 @@ class ExamplesTest(unittest.TestCase):
         self.assertEqual(sorted(group["granges"]), sorted(n for n in self.NAMES.values() if n != "frank"))
         self.assertEqual(group["granges"]["djp3"], [self.don.store.incarnation, self.don.store.counter, False])
         self.assertEqual(group["lead_agent_digest"], {"alice-web": [1, 12], "bob-docs": [2, 40]})
+        self.assertEqual(group["read_only_agent_digest"], {"alice-frolic": 1, "alice-grange-viz": 1})
 
     def test_example_8_one_whose_last_statement_has_expired_and_one_with_no_key_entry(self):
-        whole = self.local.gossip("lead_agent=alice-web")[1]["group"]
-        status, answer = self.local.gossip("lead_agent=bob-docs")
-        self.assertEqual(status, 200)
+        whole = self.gossip("lead_agent=alice-web")["group"]
+        answer = self.gossip("lead_agent=bob-docs")
         self.assertEqual((answer["group"]["key_entries"], answer["group"]["lead_agent_statements"]),
                          ([self.bob_docs.entry.to_json()], []))
-        status, none = self.local.gossip("lead_agent=carol-api")
-        self.assertEqual(status, 200)
+        none = self.gossip("lead_agent=carol-api")
         self.assertEqual((none["group"]["key_entries"], none["group"]["lead_agent_statements"]), ([], []))
         for other in (answer["group"], none["group"]):                       # the same list and digest
-            self.assertEqual((other["granges"], other["lead_agent_digest"]),
-                             (whole["granges"], whole["lead_agent_digest"]))
+            self.assertEqual((other["granges"], other["lead_agent_digest"], other["read_only_agent_digest"]),
+                             (whole["granges"], whole["lead_agent_digest"], whole["read_only_agent_digest"]))
 
     def test_example_8_no_lead_agent_or_one_that_is_no_id_is_400(self):
-        self.assertEqual(self.local.gossip("")[0], 400)
-        self.assertEqual(self.local.gossip("lead_agent=Not%20An%20Id")[0], 400)
+        for query in ("", "lead_agent=Not%20An%20Id"):
+            refusal = refusal_of(self.gossip, query)
+            self.assertEqual((refusal.status, refusal.reason), (400, "malformed"), query)
         self.assertEqual(self.local.mesh(GROUP)["cursor"], self.mesh["cursor"])          # and asking changed nothing
+
+    def test_the_same_view_of_a_read_only_agent(self):
+        """R5.36, beside example 8: Alice's frolic has an entry and, being a
+        read-only agent, no statement."""
+        whole = self.gossip("lead_agent=alice-web")["group"]
+        answer = self.gossip("read_only_agent=alice-frolic")
+        self.assertEqual(mismatches(answer, GOSSIP), [])
+        group = answer["group"]
+        self.assertEqual((group["key_entries"], group["lead_agent_statements"]), ([self.frolic.entry.to_json()], []))
+        self.assertEqual((group["granges"], group["lead_agent_digest"], group["read_only_agent_digest"]),
+                         (whole["granges"], whole["lead_agent_digest"], whole["read_only_agent_digest"]))
+
+
+# ============================================================== the text of 5.5
+
+class TheRequirementsTest(unittest.TestCase):
+    """The tables these tests hold the answers to are the ones 5.5 prints:
+    the `/v1/mesh` answer shown there and the table under it, and the
+    `/v1/mesh/gossip` answer shown above R5.36."""
+
+    @unittest.skipUnless(REQUIREMENTS.is_file(), "the requirements are not in the image")
+    def setUp(self):
+        text = REQUIREMENTS.read_text(encoding="utf-8")
+        section = text[text.index("### 5.5 Views of the mesh"):text.index("### 5.6 Key entry to grange")]
+        self.mesh = section[section.index("`GET /v1/mesh`:"):section.index("- **R5.20**")]
+        self.gossip = section[section.index("`GET /v1/mesh/gossip?lead_agent=<id>`:"):section.index("- **R5.36**")]
+        self.rows = {}                                       # each field the table names -> what the table says of it
+        for line in self.mesh.splitlines():
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if line.startswith("| `") and len(cells) == 2:
+                for name in re.findall(r"`([a-z_]+)`", cells[0]):
+                    self.rows[name] = cells[1]
+
+    @staticmethod
+    def shown(part: str) -> dict:
+        return json.loads(re.search(r"```json\n(.*?)```", part, re.S).group(1))
+
+    def test_the_mesh_answer_shown_fits_the_table_of_these_tests(self):
+        """Every field of it, at every depth, and none over."""
+        shown = self.shown(self.mesh)
+        self.assertEqual(mismatches(shown, MESH), [])
+        self.assertEqual(shown["proto"], PROTO)
+        self.assertEqual(shown["local_api"]["signature_refusals"], 3)
+        self.assertEqual(shown["read_only_agents"], [
+            {"read_only_agent": "alice-frolic", "key_serial": 1, "public_key_hash": "sha256:\u2026"},
+            {"read_only_agent": "alice-grange-viz", "key_serial": 1, "public_key_hash": "sha256:\u2026"}])
+
+    def test_the_field_table_names_each_field_of_the_answer_and_no_other(self):
+        self.assertEqual(sorted(self.rows), sorted(MESH))
+
+    def test_the_field_table_names_what_each_row_of_a_list_and_the_local_api_hold(self):
+        for name in ("lead_agents", "read_only_agents"):
+            named = set(re.findall(r"`([a-z_]+)`", self.rows[name]))
+            self.assertEqual(set(MESH[name][0]) - named, set(), name)
+        named = set(re.findall(r"`([a-z_]+)`", self.rows["local_api"]))
+        self.assertEqual(named, set(MESH["local_api"]))
+        for name in ("lead_agents", "read_only_agents"):                     # R4.23, R4.24
+            self.assertIn("`null` when the entry is a removal", self.rows[name])
+
+    def test_a_running_grange_answers_with_the_fields_of_the_answer_shown(self):
+        shown, rig = self.shown(self.mesh), ViewRig([ALICE])
+        rig.push_from(rig.peer("alice"), ALICE)
+        answer = rig.mesh()
+        self.assertEqual(sorted(answer), sorted(shown))
+        for name in ("image", "freshness", "local_api", "gossip", "rejected"):
+            self.assertEqual(sorted(answer[name]), sorted(shown[name]), name)
+        self.assertEqual(sorted(answer["peers"][0]), sorted(shown["peers"][0]))
+        self.assertEqual(sorted(answer["peers"][0]["entry"]), sorted(shown["peers"][0]["entry"]))
+
+    def test_the_gossip_answer_shown_has_the_fields_of_a_message(self):
+        """R5.36: the fields a message has, and no others. Its key entry and
+        its statement are cut short in the text."""
+        shown = self.shown(self.gossip)
+        self.assertEqual(sorted(shown), sorted(GOSSIP))
+        self.assertEqual(sorted(shown["group"]), sorted(GOSSIP["group"]))
+        self.assertEqual(shown["proto"], PROTO)
+        whole = dict(shown, group=dict(shown["group"], key_entries=[], lead_agent_statements=[]))
+        self.assertEqual(mismatches(whole, GOSSIP), [])
+        self.assertEqual(shown["group"]["read_only_agent_digest"], {"alice-frolic": 1, "alice-grange-viz": 1})
 
 
 if __name__ == "__main__":
