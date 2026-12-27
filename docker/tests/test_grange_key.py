@@ -21,14 +21,24 @@ import time
 import unittest
 from unittest import mock
 
+from grange import keys
+from grange.calls import Caller
 from grange.model import parse_key_entry
 
 import toolsupport
-from toolsupport import (AGENTS, ENCRYPTED, PASSPHRASES, REPO, TOOLS, ToolCase, at_a_terminal, checks, inside, key_text,
-                         mode, openssl, removal_text)
+from toolsupport import (AGENTS, ENCRYPTED, PASSPHRASES, REPO, TOOLS, ToolCase, at_a_terminal, call_text, checks,
+                         inside, key_text, mode, openssl, read_only_key_text, read_only_removal_text, removal_text)
 
 grange_key = toolsupport.grange_key
 LARGEST_SERIAL = 9007199254740991                                      # R4.11
+
+
+def said(printed: str) -> list:
+    """The lines a run printed, without those that only say which call openssl
+    is about to be asked to sign: each signature has a line of its own before
+    its prompt (R8.16), and a test of what a tool said when it stopped is not
+    about those."""
+    return [line for line in printed.strip().splitlines() if not line.startswith("signing the call")]
 
 
 @toolsupport.needs_the_host
@@ -76,8 +86,9 @@ class KeyToolTest(ToolCase):
                    self.key_tool("reload-key", "alice-web", "--private-key", alice, "--passphrase-from",
                                  "env:GK_WRONG")[1],
                    self.key_tool("reload-key", "alice-web", "--private-key", alice, superuser=self.another)[1],
-                   self.key_tool("new-key", "bob-docs", passphrase="env:GK_WRONG")[1]]
-        secrets = [*PASSPHRASES.values(), "PRIVATE KEY", *inside(alice), *inside(self.private("bob-docs")),
+                   self.key_tool("new-key", "bob-docs", passphrase="env:GK_WRONG")[1],
+                   self.key_tool("new-key", "alice-frolic", "--read-only")[1]]
+        secrets = [*PASSPHRASES.values(), "PRIVATE KEY", *inside(alice), *inside(self.private("alice-frolic")),
                    *inside(self.superuser), *inside(self.another)]
         for text in printed:
             self.assertTrue(text.strip())
@@ -283,8 +294,10 @@ class KeyToolTest(ToolCase):
     def test_a_serial_that_one_key_has_had_is_not_given_to_a_second(self):
         """R8.16, R4.14: two entries with one serial and different keys are
         never made. SERIAL= that another key of the lead agent has had stops
-        the tool before it makes or signs anything, whether that key's entry
-        is known from the grange, from a file, or from both."""
+        the tool before it makes a key or signs an entry, whether that key's
+        entry is known from the grange, from a file, or from both. The call
+        that reads what the grange remembers is the one thing it has signed
+        by then (R8.16): openssl signs once, and checks no entry's signature."""
         self.key_tool("new-key", "alice-web", "--serial", "3")
         self.key_tool("new-key", "bob-docs")
         alices, third = self.dir / "alice-web-private.pem", self.lead_dir("alice-web") / "alice-web-entry-3.json"
@@ -296,7 +309,8 @@ class KeyToolTest(ToolCase):
             code, printed = self.key_tool(*run)
             self.assertStopped(code, printed)
             did = self.openssl_did()
-            self.assertEqual(("genpkey" in did, "-sign" in did, self.puts), (False, False, puts), did)
+            self.assertEqual(("genpkey" in did, did.count("-sign"), "-verify" in did, self.puts),
+                             (False, 1, False, puts), did)
         stopped_with_nothing_made_or_signed("new-key", "alice-web", "--serial", "3")
         self.assertEqual((self.files("alice-web"), self.store.key_entry("default", "alice-web")),
                          (["alice-web-entry-3.json"], first))
@@ -358,12 +372,12 @@ class KeyToolTest(ToolCase):
         self.watch_openssl()
         code, printed = self.key_tool("new-key", "alice-web")
         self.assertStopped(code, printed)
-        self.assertEqual(len(printed.strip().splitlines()), 1, printed)
+        self.assertEqual(len(said(printed)), 1, printed)
         self.assertNotIn("genpkey", self.openssl_did())
         self.assertEqual(self.files("alice-web"), [f"alice-web-entry-{LARGEST_SERIAL}.json"])
         code, printed = self.key_tool("reload-key", "alice-web", "--private-key", self.private("bob-docs"), "--replace")
         self.assertStopped(code, printed)
-        self.assertNotIn("-sign", self.openssl_did())
+        self.assertNotIn("-verify", self.openssl_did())                # no entry was signed, which is checked at once
         self.assertEqual((self.store.key_entry("default", "alice-web"), self.puts), (first, puts))
         code, printed = self.key_tool("reload-key", "alice-web", "--private-key", alices)
         self.assertEqual((code, self.remembered()), (0, [("alice-web", LARGEST_SERIAL), ("bob-docs", 1)]), printed)
@@ -469,16 +483,22 @@ class KeyToolTest(ToolCase):
         self.assertEqual(self.remembered("staging"), [("alice", 1)])
 
     def test_the_one_group_is_the_one_the_env_file_names(self):
+        """R8.16: the group is read from `.env`, since a call cannot be signed
+        before its group is known (R5.44). A grange that does not carry that
+        group refuses the tool's first call, the one that reads, with 401 and
+        its code (R5.46), and the tool stops there with no key made. With
+        nothing to ask, the entry is made for the group `.env` names."""
         self.env.write_text(f"GRANGE_GROUP='staging'\nGRANGE_SUPERUSER_PUBLIC_KEY={self.superuser_public}\n")
         code, printed = self.key_tool("new-key", "alice-web")
-        entry = self.entry("alice-web", 1, "staging")
-        self.assertEqual(parse_key_entry(entry).group, "staging")
-        self.assertEqual(code, 1, printed)                             # and this grange carries `default` alone
-        status, answer = self.ask("PUT", "/v1/key", entry)
-        self.assertEqual(status, 409)
-        self.assertIn("409", printed)
-        self.assertIn(answer["error"], printed)
-        self.assertEqual(self.remembered(), [])
+        self.assertStopped(code, printed)                              # this grange carries `default` alone
+        self.assertIn("401", printed)
+        self.assertIn("group_not_carried", printed)
+        self.assertEqual((self.tree(), self.remembered(), self.puts), ([], [], []))
+        self.assertEqual([call[:2] for call in self.calls], [("GET", "/v1/mesh?group=staging")])
+        self.stop()
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual(code, 1, printed)                             # not put: nothing answers
+        self.assertEqual(parse_key_entry(self.entry("alice-web", 1, "staging")).group, "staging")
 
     def test_a_group_name_that_is_not_one_is_said_before_anything_is_made(self):
         """Section 7: a group's name follows the rule for GRANGE_ID, and a
@@ -513,14 +533,18 @@ class KeyToolTest(ToolCase):
         self.assertEqual(self.files("bob-docs"), ["bob-docs-entry-1.json", "bob-docs-private.pem"])
         self.assertEqual(bobs.read_bytes(), before)                    # his key is not touched
 
-    def test_a_mistyped_passphrase_keeps_the_new_key_and_says_how_to_go_on(self):
+    def test_a_mistyped_passphrase_stops_it_at_the_first_thing_signed(self):
+        """R8.16: the call that reads what the grange remembers is signed
+        first, with the super user's key. A passphrase that is not that key's
+        stops the tool there: no call is sent, no key is made, and it says
+        that nothing was."""
         code, printed = self.key_tool("new-key", "alice-web", passphrase="env:GK_WRONG")
         self.assertStopped(code, printed)
-        self.assertEqual((self.remembered(), self.files("alice-web"), self.puts), ([], ["alice-web-private.pem"], []))
-        self.assertIn("reload-key", printed)
+        self.assertIn("passphrase", printed)
+        self.assertIn("nothing was made", printed)
+        self.assertEqual((self.remembered(), self.tree(), self.puts, self.calls), ([], [], [], []))
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
         alice = self.private("alice-web")
-        self.assertIn(str(alice), printed)
-        self.assertEqual(self.key_tool("reload-key", "alice-web", "--private-key", alice)[0], 0)
         self.assertEqual(self.remembered(), [("alice-web", 1)])
         for wrong in (("--passphrase-from", "env:GK_WRONG"), ("--serial", "2", "--passphrase-from", "env:GK_WRONG")):
             code, printed = self.key_tool("reload-key", "alice-web", "--private-key", alice, *wrong)
@@ -530,6 +554,25 @@ class KeyToolTest(ToolCase):
         self.assertStopped(code, printed)
         self.assertEqual((self.files("alice-web"), self.puts),
                          (["alice-web-entry-1.json", "alice-web-private.pem"], ["/v1/key"]))
+
+    def test_a_passphrase_mistyped_once_the_key_is_made_keeps_the_new_key_and_says_how_to_go_on(self):
+        """At a terminal each signature has its own prompt. The first is
+        answered rightly, a key is made, and the passphrase for the entry's
+        signature is mistyped: the new key is kept, nothing is put, and the
+        tool says that `reload-key` makes its entry."""
+        typed, superusers = PASSPHRASES["GK_TYPED"], PASSPHRASES["GK_SUPERUSER"]
+        code, shown, asked = at_a_terminal(
+            [sys.executable, TOOLS / "grange_key.py", "new-key", "--id=alice-web", "--env-file", self.env,
+             "--superuser-private-key", self.superuser, "--grange-url", self.url, "--out", self.out],
+            [superusers, typed, typed, PASSPHRASES["GK_WRONG"]], self.dir)
+        self.assertEqual((code, asked), (1, 4), shown)
+        self.assertEqual((self.remembered(), self.files("alice-web"), self.puts), ([], ["alice-web-private.pem"], []))
+        self.assertIn("reload-key", shown)
+        alice = self.private("alice-web")
+        self.assertIn(str(alice), shown)
+        self.assertEqual(self.key_tool("reload-key", "alice-web", "--private-key", alice,
+                                       "--passphrase-from", "env:GK_TYPED")[0], 0)
+        self.assertEqual(self.remembered(), [("alice-web", 1)])
 
     def test_a_directory_inside_the_checkout_is_refused(self):
         inside_it = REPO / "docker" / "keys-made-by-a-test"
@@ -577,7 +620,7 @@ class KeyToolTest(ToolCase):
         first = subprocess.Popen(
             [sys.executable, str(TOOLS / "grange_key.py"), "new-key", "--id=alice-web", "--superuser-private-key",
              str(self.superuser), "--superuser-passphrase-from", "env:GK_SUPERUSER", "--env-file", str(self.env),
-             "--grange-url", self.url, "--out", str(self.out), "--wait", "0", "--new-passphrase-from",
+             "--grange-url", self.url, "--out", str(self.out), "--new-passphrase-from",
              f"file:{told_later}"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             env=toolsupport.command_env(), cwd=str(self.dir))
@@ -632,6 +675,10 @@ class KeyToolTest(ToolCase):
             self.assertFalse([word for word in plain if word.startswith("--group")])
             self.assertIn('--group="staging"', passed(target, "GROUP=staging"))
         self.assertNotIn("--replace", passed("new-key", "REPLACE=1"))
+        for target in ("new-key", "reload-key", "remove-key"):         # READ_ONLY is passed on for 1 alone (R8.16)
+            self.assertEqual(["--read-only" in passed(target, *setting) for setting in
+                              ((), ("READ_ONLY=0",), ("READ_ONLY=",), ("READ_ONLY=yes",), ("READ_ONLY=1",))],
+                             [False, False, False, False, True], target)
         removing = passed("remove-key", "REPLACE=1", "SERIAL=4", "OUT=/elsewhere")
         self.assertEqual([word for word in removing if word.startswith(("--replace", "--private-key"))], [])
         self.assertTrue({'--serial="4"', '--out="/elsewhere"'} <= set(removing), removing)
@@ -749,27 +796,30 @@ class KeyToolTest(ToolCase):
         self.assertEqual((self.out.exists(), self.puts), (False, []))
 
     def test_at_a_terminal_openssl_asks_for_each_passphrase_and_shows_none(self):
-        """The example of R8.16: a new passphrase twice and the super user
-        key's once for `new-key`, and each key's once for `reload-key`. The
-        tool is given no source for any of them here, so openssl asks."""
+        """The example of R8.16: for `new-key` a new passphrase twice and the
+        super user key's three times, to read what the grange remembers, to
+        sign the entry, and to put it; for `reload-key` the agent key's once
+        and the super user key's three times. The tool is given no source for
+        any of them here, so openssl asks. The call that reads is signed
+        first, so the super user key's passphrase is the first asked for."""
         def run(command: str, lead: str, typed: list, *more) -> tuple:
             return at_a_terminal([sys.executable, TOOLS / "grange_key.py", command, f"--id={lead}", "--env-file",
                                   self.env, "--superuser-private-key", self.superuser, "--grange-url", self.url,
-                                  "--out", self.out, "--wait", "0", *more], typed, self.dir)
+                                  "--out", self.out, *more], typed, self.dir)
         typed, superusers = PASSPHRASES["GK_TYPED"], PASSPHRASES["GK_SUPERUSER"]
-        code, shown, asked = run("new-key", "alice-web", [typed, typed, superusers])
-        self.assertEqual((code, asked, self.remembered()), (0, 3, [("alice-web", 1)]), shown)
+        code, shown, asked = run("new-key", "alice-web", [superusers, typed, typed, superusers, superusers])
+        self.assertEqual((code, asked, self.remembered()), (0, 5, [("alice-web", 1)]), shown)
         alice = self.private("alice-web")
         self.assertEqual(parse_key_entry(self.entry("alice-web", 1)).public_key,
                          self.public_half(alice, "env:GK_TYPED"))
         self.assertIn(str(alice), shown)
-        again = run("reload-key", "alice-web", [typed, superusers], "--private-key", alice)
+        again = run("reload-key", "alice-web", [superusers, typed, superusers, superusers], "--private-key", alice)
         self.assertEqual((again[0], again[2], self.remembered(), self.puts),
-                         (0, 2, [("alice-web", 1)], ["/v1/key"] * 2), again[1])
-        mistyped = run("reload-key", "alice-web", [PASSPHRASES["GK_WRONG"]], "--private-key", alice)
-        self.assertEqual((mistyped[0], mistyped[2]), (1, 1), mistyped[1])
-        unlike = run("new-key", "bob-docs", [typed, PASSPHRASES["GK_WRONG"]])    # the second time, another
-        self.assertEqual((unlike[0], unlike[2], self.files("bob-docs")), (1, 2, []), unlike[1])
+                         (0, 4, [("alice-web", 1)], ["/v1/key"] * 2), again[1])
+        mistyped = run("reload-key", "alice-web", [superusers, PASSPHRASES["GK_WRONG"]], "--private-key", alice)
+        self.assertEqual((mistyped[0], mistyped[2]), (1, 2), mistyped[1])
+        unlike = run("new-key", "bob-docs", [superusers, typed, PASSPHRASES["GK_WRONG"]])    # the second time, another
+        self.assertEqual((unlike[0], unlike[2], self.files("bob-docs")), (1, 3, []), unlike[1])
         self.assertEqual((self.remembered(), self.puts), ([("alice-web", 1)], ["/v1/key"] * 2))
         for text in (shown, again[1], mistyped[1], unlike[1]):
             for secret in (*PASSPHRASES.values(), "PRIVATE KEY", *inside(alice), *inside(self.superuser)):
@@ -781,7 +831,7 @@ class KeyToolTest(ToolCase):
         command = [sys.executable, str(TOOLS / "grange_key.py"), "new-key", "--id=alice-web",
                    "--superuser-private-key", str(self.superuser), "--superuser-passphrase-from", "env:GK_SUPERUSER",
                    "--new-passphrase-from", "env:GK_LEAD", "--env-file", str(self.env), "--grange-url", self.url,
-                   "--out", str(self.out), "--wait", "0"]
+                   "--out", str(self.out)]
         for code, lines in ((0, 0), (1, 1)):                           # the second finds the private key there
             done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
                                   env=toolsupport.command_env(), cwd=str(self.dir))
@@ -836,12 +886,14 @@ class RemoveKeyTest(ToolCase):
             self.assertNotIn(secret, printed)
 
     def test_it_makes_no_key_and_reads_none_of_the_lead_agents(self):
-        """openssl signs once and checks once, and nothing else."""
+        """openssl signs three times and checks once, and nothing else
+        (R8.16): the call that reads what the grange remembers, the removal,
+        whose signature is checked at once, and the call that sends it."""
         self.with_a_key()
         self.watch_openssl()
         self.assertEqual(self.key_tool("remove-key", "alice-web")[0], 0)
         did = self.openssl_did()
-        self.assertEqual([what for what in did if what != "version"], ["-sign", "-verify"])
+        self.assertEqual([what for what in did if what != "version"], ["-sign", "-sign", "-verify", "-sign"])
 
     def test_run_again_it_signs_the_same_removal(self):
         """A removal made again keeps its serial, so sending it again changes nothing where it is remembered,
@@ -988,13 +1040,14 @@ class RemoveKeyTest(ToolCase):
         self.assertEqual((self.out.exists(), self.removals), (False, []))
 
     def test_at_a_terminal_openssl_asks_for_the_super_user_keys_passphrase_alone(self):
-        """The example of R8.16: he is asked for the super user key's passphrase, once."""
+        """The example of R8.16: he is asked for the super user key's
+        passphrase three times, and for no other."""
         self.with_a_key()
         code, shown, asked = at_a_terminal(
             [sys.executable, TOOLS / "grange_key.py", "remove-key", "--id=alice-web", "--env-file", self.env,
-             "--superuser-private-key", self.superuser, "--grange-url", self.url, "--out", self.out, "--wait", "0"],
-            [PASSPHRASES["GK_SUPERUSER"]], self.dir)
-        self.assertEqual((code, asked, self.remembered()), (0, 1, [("alice-web", 2)]), shown)
+             "--superuser-private-key", self.superuser, "--grange-url", self.url, "--out", self.out],
+            [PASSPHRASES["GK_SUPERUSER"]] * 3, self.dir)
+        self.assertEqual((code, asked, self.remembered()), (0, 3, [("alice-web", 2)]), shown)
         for secret in (*PASSPHRASES.values(), "PRIVATE KEY", *inside(self.superuser)):
             self.assertNotIn(secret, shown)
 
@@ -1092,6 +1145,244 @@ class HeardFromTheGroupTest(ToolCase):
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual((code, self.remembered()), (0, [("alice-web", 5)]), printed)
         self.assertNotIn("waiting", printed)
+
+
+@toolsupport.needs_the_host
+class ReadOnlyAgentTest(ToolCase):
+    """R8.16, R4.24: READ_ONLY=1 with any of the three commands says that ID
+    is a read-only agent's. The key is made the same way and is the same kind
+    of key. What differs is the entry, which names a `read_only_agent` and is
+    signed over a text of its own, and a removal likewise."""
+
+    def test_new_key_makes_the_same_pair_and_an_entry_that_names_a_read_only_agent(self):
+        code, printed = self.key_tool("new-key", "alice-frolic", "--read-only")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.tree(), ["default/alice-frolic/alice-frolic-entry-1.json",   # the same names and place
+                                       "default/alice-frolic/alice-frolic-private.pem"])
+        written = self.entry("alice-frolic", 1)
+        public_key = written["signed"].pop("public_key")
+        self.assertEqual(written["signed"],
+                         {"format_version": 1, "group": "default", "read_only_agent": "alice-frolic", "key_serial": 1})
+        entry = parse_key_entry(self.entry("alice-frolic", 1))
+        self.assertEqual((entry.kind, entry.agent_id), (keys.READ_ONLY_AGENT, "alice-frolic"))
+        self.assertTrue(entry.verified_by(self.superuser_public))
+        text = read_only_key_text("default", "alice-frolic", 1, public_key)        # written out from R4.24
+        self.assertTrue(checks(self.superuser_public, entry.sig, text))
+        self.assertFalse(checks(self.superuser_public, entry.sig, key_text("default", "alice-frolic", 1, public_key)))
+        self.assertEqual(public_key, self.public_half(self.private("alice-frolic")))
+        self.assertIn("ENCRYPTED", self.private("alice-frolic").read_text())       # a passphrase, as any key has
+        self.assertEqual(self.listed("alice-frolic", kind="read_only_agent"),
+                         {"read_only_agent": "alice-frolic", "key_serial": 1,
+                          "public_key_hash": keys.key_hash(public_key)})
+        self.assertEqual((self.remembered(), self.board()), ([], {}))              # no lead agent, and on no board
+        self.assertIn("read-only agent", printed)
+        self.assertIn("entry file", printed)                                       # it goes with the key (R8.16)
+
+    def test_a_lead_agents_entry_says_that_its_entry_file_goes_with_the_key(self):
+        """R8.16 (Don, 2026-12-27): the entry file goes with the key, and the tool says so when it ends."""
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual(code, 0, printed)
+        self.assertIn("entry file", printed)
+        self.assertIn("no secret", printed)
+
+    def test_reload_key_keeps_the_serial_and_a_new_key_takes_the_next(self):
+        self.assertEqual(self.key_tool("new-key", "alice-frolic", "--read-only")[0], 0)
+        frolics = self.private("alice-frolic")
+        code, printed = self.key_tool("reload-key", "alice-frolic", "--read-only", "--private-key", frolics)
+        self.assertEqual((code, self.listed("alice-frolic", kind="read_only_agent")["key_serial"]), (0, 1), printed)
+        self.start()                                                   # a grange that has forgotten
+        code, printed = self.key_tool("reload-key", "alice-frolic", "--read-only", "--private-key", frolics)
+        self.assertEqual((code, self.listed("alice-frolic", kind="read_only_agent")["key_serial"]), (0, 1), printed)
+        frolics.rename(self.dir / "handed-over.pem")
+        code, printed = self.key_tool("new-key", "alice-frolic", "--read-only")
+        self.assertEqual((code, self.listed("alice-frolic", kind="read_only_agent")["key_serial"]), (0, 2), printed)
+
+    def test_reload_key_stops_at_a_key_other_than_the_one_the_grange_remembers(self):
+        """The tool learns which key the grange remembers from `public_key_hash` in /v1/mesh (R8.16)."""
+        self.assertEqual(self.key_tool("new-key", "alice-frolic", "--read-only")[0], 0)
+        self.assertEqual(self.key_tool("new-key", "alice-grange-viz", "--read-only")[0], 0)
+        other = self.private("alice-grange-viz")
+        code, printed = self.key_tool("reload-key", "alice-frolic", "--read-only", "--private-key", other)
+        self.assertStopped(code, printed)
+        self.assertIn("REPLACE=1", printed)
+        code, printed = self.key_tool("reload-key", "alice-frolic", "--read-only", "--private-key", other, "--replace")
+        self.assertEqual((code, self.listed("alice-frolic", kind="read_only_agent")["key_serial"]), (0, 2), printed)
+
+    def test_remove_key_signs_a_removal_over_its_own_text_and_the_grange_takes_it(self):
+        self.assertEqual(self.key_tool("new-key", "alice-frolic", "--read-only")[0], 0)
+        code, printed = self.key_tool("remove-key", "alice-frolic", "--read-only")
+        self.assertEqual(code, 0, printed)
+        written = self.removal("alice-frolic", 2)
+        self.assertEqual(written["signed"], {"format_version": 1, "group": "default", "read_only_agent": "alice-frolic",
+                                             "key_serial": 2, "public_key": None})
+        self.assertTrue(checks(self.superuser_public, written["sig"],
+                               read_only_removal_text("default", "alice-frolic", 2)))
+        self.assertFalse(checks(self.superuser_public, written["sig"], removal_text("default", "alice-frolic", 2)))
+        self.assertEqual(self.listed("alice-frolic", kind="read_only_agent"),
+                         {"read_only_agent": "alice-frolic", "key_serial": 2, "public_key_hash": None})
+        self.assertEqual(self.removals, ["/v1/key"])
+
+    def test_an_id_is_given_to_one_kind(self):
+        """R8.16, R4.24: the tool stops when the id has files there of the
+        other kind, or when the local grange remembers an entry of the other
+        kind for it, before it makes a key or signs an entry."""
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.assertEqual(self.key_tool("new-key", "alice-frolic", "--read-only")[0], 0)
+        for run in (("new-key", "alice-web", "--read-only"), ("remove-key", "alice-web", "--read-only"),
+                    ("new-key", "alice-frolic"), ("remove-key", "alice-frolic"),
+                    ("reload-key", "alice-frolic", "--private-key", self.private("alice-frolic"))):
+            before = self.tree(), list(self.puts), list(self.removals)
+            code, printed = self.key_tool(*run)
+            with self.subTest(run=run):
+                self.assertStopped(code, printed)
+                self.assertIn("one kind", printed)
+                self.assertEqual((self.tree(), self.puts, self.removals), before)
+        # With the files gone the grange alone knows, and that is enough.
+        shutil.rmtree(self.out)
+        code, printed = self.key_tool("new-key", "alice-web", "--read-only")
+        self.assertStopped(code, printed)
+        self.assertIn("remembers an entry for alice-web as a lead agent", printed)
+        self.assertEqual(self.tree(), [])
+        # And with the grange gone the files alone know.
+        self.assertEqual(self.key_tool("new-key", "bob-docs")[0], 0)
+        self.stop()
+        code, printed = self.key_tool("new-key", "bob-docs", "--read-only")
+        self.assertStopped(code, printed)
+        self.assertIn("one kind", printed)
+
+    def test_the_two_kinds_have_serials_of_their_own(self):
+        """R4.24: an id means one thing among lead agents and another among
+        read-only agents, each with its own serials. Here two ids, one of
+        each kind: the serial of the one says nothing of the other's."""
+        self.assertEqual(self.key_tool("new-key", "alice-web", "--serial", "7")[0], 0)
+        code, printed = self.key_tool("new-key", "alice-frolic", "--read-only")
+        self.assertEqual((code, self.listed("alice-frolic", kind="read_only_agent")["key_serial"]), (0, 1), printed)
+        self.assertEqual(self.remembered(), [("alice-web", 7)])
+
+
+@toolsupport.needs_the_host
+class TheToolsOwnCallsTest(ToolCase):
+    """R8.16, R5.44: every call is signed, and the tool signs its calls with
+    the super user's private key. It signs two: one reads /v1/mesh for the
+    group, and one puts the entry or sends the removal."""
+
+    def signed_by_the_super_user(self, call: tuple, body: bytes = b"") -> None:
+        """A call the in-process grange saw carries a super user's four
+        headers. That its signature checked is the grange's own answer."""
+        method, target, kind, signed_at = call
+        self.assertEqual(kind, "superuser", call)
+        self.assertRegex(signed_at, r"^[1-9][0-9]{12}$")
+        self.assertLess(abs(int(signed_at) - toolsupport.now_ms()), 60_000)
+
+    def test_it_makes_two_calls_and_each_is_signed_with_the_super_user_key(self):
+        for run, last in ((("new-key", "alice-web"), ("PUT", "/v1/key")),
+                          (("reload-key", "alice-web", "--private-key", None), ("PUT", "/v1/key")),
+                          (("remove-key", "alice-web"), ("DELETE", "/v1/key"))):
+            run = tuple(self.private("alice-web") if word is None else word for word in run)
+            del self.calls[:]
+            code, printed = self.key_tool(*run)
+            with self.subTest(run=run[0]):
+                self.assertEqual(code, 0, printed)
+                self.assertEqual([call[:2] for call in self.calls], [("GET", "/v1/mesh?group=default"), last])
+                for call in self.calls:
+                    self.signed_by_the_super_user(call)
+        self.assertEqual(self.stats.signature_refusals, 0)             # the grange refused none of them
+
+    def test_it_asks_for_nothing_but_the_mesh_of_the_group(self):
+        """Up to release 1.3.0 the tool read /v1/mesh/gossip as well. The
+        serial and the hash of the key in /v1/mesh are all it needs (R8.16),
+        so that three signatures are enough."""
+        self.two_groups()
+        code, printed = self.key_tool("new-key", "alice-web", "--group", "staging", superuser=self.another)
+        self.assertEqual(code, 0, printed)
+        self.assertEqual([call[:2] for call in self.calls], [("GET", "/v1/mesh?group=staging"), ("PUT", "/v1/key")])
+        self.assertFalse([call for call in self.calls if "gossip" in call[1]])
+
+    def test_openssl_signs_three_times_in_a_run(self):
+        """R8.16 (Don, 2026-12-27): with the entry itself that is three
+        signatures by the super user's key in a run, and openssl asks for
+        that key's passphrase at each."""
+        self.watch_openssl()
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.assertEqual([what for what in self.openssl_did() if what != "version"],
+                         ["-sign", "genpkey", "-sign", "-verify", "-sign"])
+        self.assertEqual(self.key_tool("reload-key", "alice-web", "--private-key", self.private("alice-web"))[0], 0)
+        self.assertEqual([what for what in self.openssl_did() if what != "version"],
+                         ["-sign", "pkey", "-sign", "-verify", "-sign"])
+
+    def test_the_signature_of_a_call_is_over_the_text_of_r5_45(self):
+        """The text is written out here from R5.45, and the grange's own
+        check of a signature is asked whether the tool's is over it."""
+        seen = []
+        real = grange_key.Grange.send
+
+        def watching(grange, method, target, data=None, headers=None):
+            seen.append((method, target, data or b"", dict(headers or {})))
+            return real(grange, method, target, data, headers)
+        with mock.patch.object(grange_key.Grange, "send", watching):
+            self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.assertEqual(len(seen), 2)
+        for method, target, data, headers in seen:
+            self.assertEqual(sorted(name for name in headers if name.startswith("Grange-")),
+                             ["Grange-Group", "Grange-Signature", "Grange-Signed-At", "Grange-Signer-Kind"])
+            text = call_text(Caller("default", "superuser"), int(headers["Grange-Signed-At"]), method, target, data)
+            self.assertTrue(checks(self.superuser_public, headers["Grange-Signature"], text), (method, target))
+        self.assertEqual(json.loads(seen[1][2]), self.entry("alice-web", 1))        # the body put is the entry file's
+
+    def test_a_grange_that_did_not_answer_the_read_is_not_asked_again(self):
+        """R8.16: the tool signs no second call, writes the entry file, and
+        says that the entry was not put."""
+        self.stop()
+        self.watch_openssl()
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual(code, 1, printed)
+        self.assertIn("did not answer", printed)
+        self.assertEqual([what for what in self.openssl_did() if what != "version"],
+                         ["-sign", "genpkey", "-sign", "-verify"])              # the read, the key, the entry
+        self.assertEqual(self.files("alice-web"), ["alice-web-entry-1.json", "alice-web-private.pem"])
+
+    def test_a_grange_that_refuses_the_read_stops_it_before_anything_is_made(self):
+        """R8.16: a grange that refuses the first call stops the tool before
+        it makes or signs anything else, with the grange's refusal said. Here
+        the key that signs is not the super user's of the group: 401,
+        `signature_invalid` (R5.46)."""
+        self.watch_openssl()
+        code, printed = self.key_tool("new-key", "alice-web", superuser=self.another)
+        self.assertStopped(code, printed)
+        self.assertIn("401", printed)
+        self.assertIn("signature_invalid", printed)
+        self.assertEqual([what for what in self.openssl_did() if what != "version"], ["-sign"])
+        self.assertEqual((self.tree(), self.puts, self.remembered()), ([], [], []))
+        self.assertEqual(self.stats.signature_refusals, 1)
+
+    def test_while_it_waits_for_the_group_it_sends_the_same_signed_call_again(self):
+        """R8.16: a grange answers a call for as long as its time of signing
+        is within 60 seconds (R5.46), so the wait costs no signature."""
+        view = toolsupport.GroupView(last_ok_age_s=None)
+        self.start(group_view=view)
+        self.watch_openssl()
+        with mock.patch.object(grange_key, "GROUP_WAIT_SECONDS", 0.5), \
+                mock.patch.object(grange_key, "GROUP_POLL_SECONDS", 0.05):
+            code, printed = self.key_tool("new-key", "alice-web")
+        self.assertStopped(code, printed)
+        reads = [call for call in self.calls if call[:2] == ("GET", "/v1/mesh?group=default")]
+        self.assertGreater(len(reads), 2)
+        self.assertEqual(len(reads), len(self.calls))                  # and nothing else was asked
+        self.assertEqual(len({call[3] for call in reads}), 1)          # one time of signing: one signature
+        self.assertEqual([what for what in self.openssl_did() if what != "version"], ["-sign"])
+
+    def test_a_signature_that_took_too_long_is_made_again(self):
+        """R5.46 gives a call 60 seconds from when it was signed, and the
+        time is written before openssl asks for the passphrase. A passphrase
+        typed slowly uses that up, so the tool signs the call afresh, and
+        gives up after three tries with nothing sent."""
+        self.watch_openssl()
+        with mock.patch.object(grange_key, "SIGNING_SECONDS", -1.0):   # every signature took too long
+            code, printed = self.key_tool("new-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertEqual([what for what in self.openssl_did() if what != "version"], ["-sign"] * 3)
+        self.assertEqual((self.calls, self.tree()), ([], []))
+        self.assertIn("signing it again", printed)
 
 
 if __name__ == "__main__":

@@ -73,14 +73,18 @@ update: git-status  ## what to run when a container reports it is out of date
 #   make reload-key ID=alice-web PRIVATE_KEY=<file> SUPERUSER_PRIVATE_KEY=<file>  [GROUP=<name>] [OUT=<dir>] [SERIAL=<n>]
 #                                                                                 [REPLACE=1]
 #   make remove-key ID=alice-web SUPERUSER_PRIVATE_KEY=<file>                     [GROUP=<name>] [OUT=<dir>] [SERIAL=<n>]
+# READ_ONLY=1 with any of the three says that ID is a read-only agent's, a program that reads a
+# grange and puts nothing on a board (R4.24): make new-key ID=alice-frolic READ_ONLY=1 ...
+# The tool signs its own two calls to the grange with the super user's key (R5.44), so openssl
+# asks for that key's passphrase three times in a run.
 KEY_TOOL = python3 tools/grange_key.py
 KEY_ARGS = --id="$(ID)" --superuser-private-key="$(SUPERUSER_PRIVATE_KEY)" $(if $(GROUP),--group="$(GROUP)") \
-           $(if $(OUT),--out="$(OUT)") $(if $(SERIAL),--serial="$(SERIAL)")
-new-key:             ## make a lead agent's key pair and its entry, and put the entry to this grange
+           $(if $(OUT),--out="$(OUT)") $(if $(SERIAL),--serial="$(SERIAL)") $(if $(filter 1,$(READ_ONLY)),--read-only)
+new-key:             ## make a key pair and its entry for a lead agent, or a read-only agent, and put the entry
 	@$(KEY_TOOL) new-key $(KEY_ARGS)
-reload-key:          ## make an entry again from a lead agent's private key file, and put it
+reload-key:          ## make an entry again from a private key file, and put it
 	@$(KEY_TOOL) reload-key $(KEY_ARGS) --private-key="$(PRIVATE_KEY)" $(if $(filter 1,$(REPLACE)),--replace)
-remove-key:          ## sign a removal of a lead agent's key, and send it to this grange (R5.43)
+remove-key:          ## sign a removal of a key, and send it to this grange (R5.43)
 	@$(KEY_TOOL) remove-key $(KEY_ARGS)
 
 # ---------------------------------------------------------------- tests (R8.8)

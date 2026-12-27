@@ -36,8 +36,9 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
-from grange import keys
+from grange import calls, keys
 from grange.api_local import NO_CORE, LocalApp, make_handler
+from grange.calls import Caller
 from grange.clock import SystemClock
 from grange.config import Config
 from grange.httpbase import Server
@@ -208,6 +209,27 @@ def removal_text(group: str, lead: str, serial: int) -> bytes:
     return f"agent-grange key removal v1\n{group}\n{lead}\n{serial}\n".encode("utf-8")
 
 
+def read_only_key_text(group: str, agent: str, serial: int, public_key: str) -> bytes:
+    """The signed text of a read-only agent's key entry, written out from R4.24."""
+    return f"agent-grange read-only key v1\n{group}\n{agent}\n{serial}\n{public_key}\n".encode("utf-8")
+
+
+def read_only_removal_text(group: str, agent: str, serial: int) -> bytes:
+    """The signed text of a removal of a read-only agent's key, written out from R4.24."""
+    return f"agent-grange read-only key removal v1\n{group}\n{agent}\n{serial}\n".encode("utf-8")
+
+
+def call_text(caller: Caller, signed_at: int, method: str, target: str, body: bytes = b"") -> bytes:
+    """The signed text of a call, written out from R5.45: nine lines, or
+    seven for a super user's key, the last the SHA-256 of the body."""
+    import hashlib
+    rows = ["agent-grange call v1", caller.group, caller.kind]
+    if caller.kind != "superuser":
+        rows += [caller.agent_id, str(caller.key_serial)]
+    rows += [str(signed_at), method, target, hashlib.sha256(body).hexdigest()]
+    return "".join(row + "\n" for row in rows).encode("utf-8")
+
+
 def statement_text(signed: dict) -> bytes:
     """The signed text of a statement, written out from R4.15."""
     def base64_of(text: str) -> str:
@@ -292,22 +314,27 @@ class ToolCase(unittest.TestCase):
         """An in-process grange on a localhost port of its own, as this
         machine's own would answer, in place of the one before it. It
         remembers nothing, as a grange that has just started does. `puts`
-        lists the path of every PUT that reaches it, and `removals` that of
-        every DELETE. With no `group_view` it knows of no other grange, as one
-        alone in its group does; a GroupView says what it has heard."""
+        lists the path of every PUT that reaches it, `removals` that of
+        every DELETE, and `calls` every call: (method, request target, the
+        kind of key it says signed it, its time of signing). With no
+        `group_view` it knows of no other grange, as one alone in its group
+        does; a GroupView says what it has heard."""
         self.stop()
         cfg = Config(grange_id="djp3", groups=tuple(groups or (("default", self.superuser_public),)))
         self.store = Store(cfg, clock or SystemClock(), log=lambda m: None)
-        puts, removals = self.puts, self.removals = [], []
+        self.stats = Stats(self.store.clock)
+        puts, removals, seen = self.puts, self.removals, self.calls = [], [], []
 
-        class Handler(make_handler(LocalApp(self.store, Stats(self.store.clock), BUILD, core=group_view))):
-            def do_PUT(self):
-                puts.append(urlsplit(self.path).path)
-                super().do_PUT()
-
-            def do_DELETE(self):
-                removals.append(urlsplit(self.path).path)
-                super().do_DELETE()
+        class Handler(make_handler(LocalApp(self.store, self.stats, BUILD, core=group_view))):
+            def _call(self):
+                path = urlsplit(self.path).path
+                seen.append((self.command, self.path, self.headers.get(calls.KIND_HEADER),
+                             self.headers.get(calls.SIGNED_AT_HEADER)))
+                if self.command == "PUT":
+                    puts.append(path)
+                elif self.command == "DELETE":
+                    removals.append(path)
+                super()._call()
 
         self.server = Server(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -331,11 +358,45 @@ class ToolCase(unittest.TestCase):
     def env_of_groups(self, groups: dict) -> None:
         self.env.write_text(f"GRANGE_ID=djp3\nGRANGE_GROUPS='{json.dumps(groups)}'\n")
 
-    def ask(self, method: str, path: str, body=None) -> tuple:
-        """(status, the JSON answered or None), from the in-process grange."""
+    def sign(self, private: Path, passphrase: str, text: bytes) -> str:
+        """A signature made by `openssl` alone, in base64, with the private
+        key file and where its passphrase is read from."""
+        text_file, sig_file = self.dir / "a-text", self.dir / "a-signature"
+        text_file.write_bytes(text)
+        done = openssl("pkeyutl", "-sign", "-inkey", str(private), "-passin", passphrase, "-in", str(text_file),
+                       "-out", str(sig_file))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return base64.b64encode(sig_file.read_bytes()).decode("ascii")
+
+    def call_headers(self, caller: Caller, method: str, path: str, data: bytes = b"", private: Path = None,
+                     passphrase: str = None, signed_at: int = None) -> dict:
+        """The headers of a signed call (R5.44) as a program that builds its
+        own would make them: the text of R5.45 written out here, signed by
+        `openssl` with a private key file, and nothing of the tools. With no
+        key given it is the super user's of `default`."""
+        signed_at = now_ms() if signed_at is None else signed_at
+        if private is None:
+            private, passphrase = self.superuser, "env:GK_SUPERUSER"
+        headers = {"Grange-Group": caller.group, "Grange-Signer-Kind": caller.kind}
+        if caller.kind != "superuser":
+            headers.update({"Grange-Signer-Id": caller.agent_id, "Grange-Key-Serial": str(caller.key_serial)})
+        headers["Grange-Signed-At"] = str(signed_at)
+        headers["Grange-Signature"] = self.sign(private, passphrase, call_text(caller, signed_at, method, path, data))
+        return headers
+
+    def ask(self, method: str, path: str, body=None, caller: Caller = None, private: Path = None,
+            passphrase: str = None, headers: dict = None) -> tuple:
+        """(status, the JSON answered or None), from the in-process grange,
+        in a call signed as `call_headers` signs one: by the super user of
+        `default` unless a caller and its key are given. `headers` sends
+        those in place of signing; an empty dict sends the call unsigned."""
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        if headers is None:
+            headers = self.call_headers(caller or Caller("default", "superuser"), method, path, data or b"",
+                                        private, passphrase)
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
         try:
-            conn.request(method, path, body=None if body is None else json.dumps(body).encode("utf-8"))
+            conn.request(method, path, body=data, headers=headers)
             answer = conn.getresponse()
             data = answer.read()
         finally:
@@ -344,17 +405,15 @@ class ToolCase(unittest.TestCase):
 
     def board(self, group: str = "default") -> dict:
         """lead agent id -> what GET /v1/agents lists for it in a group (R5.5)."""
-        status, picture = self.ask("GET", "/v1/agents")
-        self.assertEqual(status, 200)
+        picture = self.store.picture(group)
         listed = [g["lead_agents"] for g in picture["groups"] if g["name"] == group]
         self.assertEqual(len(listed), 1, picture)
         return {lead["lead_agent"]: lead for lead in listed[0]}
 
-    def listed(self, lead: str, group: str = "default"):
-        """What `lead_agents` of GET /v1/mesh says of a lead agent (R5.20), or None."""
-        status, mesh = self.ask("GET", f"/v1/mesh?group={group}")
-        self.assertEqual(status, 200)
-        found = [item for item in mesh["lead_agents"] if item["lead_agent"] == lead]
+    def listed(self, lead: str, group: str = "default", kind: str = "lead_agent"):
+        """What `lead_agents` of GET /v1/mesh says of a lead agent (R5.20),
+        or `read_only_agents` of a read-only agent, or None."""
+        found = [item for item in self.store.mesh_view(group)[kind + "s"] if item[kind] == lead]
         return found[0] if found else None
 
     def remembered(self, group: str = "default") -> list:
@@ -368,8 +427,6 @@ class ToolCase(unittest.TestCase):
         argv = [command, f"--id={lead}", "--superuser-private-key", superuser or self.superuser,
                 "--superuser-passphrase-from", passphrase, "--env-file", self.env, "--grange-url", url or self.url,
                 "--out", out or self.out, *more]
-        if "--wait" not in more:
-            argv += ["--wait", "0"]                    # nothing here is worth waiting for
         if command == "new-key":
             argv += ["--new-passphrase-from", "env:GK_LEAD"]
         elif command == "reload-key" and "--passphrase-from" not in more:
@@ -458,5 +515,10 @@ class ToolCase(unittest.TestCase):
         return {"signed": signed, "sig": base64.b64encode(sig.read_bytes()).decode("ascii")}
 
     def put_statement(self, statement: dict) -> int:
-        """The status the grange answers to a statement put to it."""
-        return self.ask("PUT", "/v1/statement", statement)[0]
+        """The status the grange answers to a statement put to it, in a call
+        the super user of its group signs, who may put any statement of the
+        group (R5.47)."""
+        group = statement["signed"]["group"]
+        private = self.superuser if group == "default" else self.another
+        return self.ask("PUT", "/v1/statement", statement, Caller(group, "superuser"), private,
+                        "env:GK_SUPERUSER")[0]

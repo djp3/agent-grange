@@ -1,28 +1,34 @@
 #!/usr/bin/env python3
-"""The super user's tool (R8.16): a lead agent's key, and the entry that carries it.
+"""The super user's tool (R8.16): a lead agent's key or a read-only agent's,
+and the entry that carries it.
 
-  make new-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>
+  make new-key ID=<id> SUPERUSER_PRIVATE_KEY=<file>
       makes an ML-DSA-44 key pair for the lead agent, signs an entry for it,
       and puts the entry to the local grange
 
-  make reload-key ID=<lead agent id> PRIVATE_KEY=<file> SUPERUSER_PRIVATE_KEY=<file>
-      makes an entry again from a lead agent's private key that already
-      exists, and puts it
+  make reload-key ID=<id> PRIVATE_KEY=<file> SUPERUSER_PRIVATE_KEY=<file>
+      makes an entry again from a private key that already exists, and puts it
 
-  make remove-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>
-      signs a removal of the lead agent's key (R4.23): an entry with no key
-      and the next serial, sent to the local grange with DELETE /v1/key. It
-      makes no key, reads none of the lead agent's, and deletes nothing
+  make remove-key ID=<id> SUPERUSER_PRIVATE_KEY=<file>
+      signs a removal of the key (R4.23): an entry with no key and the next
+      serial, sent to the local grange with DELETE /v1/key. It makes no key,
+      reads none of the agent's, and deletes nothing
 
-GROUP=<name> says which group the entry is for; it may be left out when the
-local grange carries one group. Gossip takes the entry from the local grange
-to every grange of the group (R5.30).
+READ_ONLY=1 says that ID is a read-only agent's (R4.24): a program that reads
+a grange and puts nothing on a board. The key is the same kind of key; the
+entry says which kind it is for. GROUP=<name> says which group the entry is
+for; it may be left out when the local grange carries one group. Gossip takes
+the entry from the local grange to every grange of the group (R5.30).
+
+Every call to a grange is signed (R5.44), and the tool signs its two with the
+super user's key: one that reads what the local grange remembers, and one that
+puts what was made. With the entry itself that is three signatures in a run.
 
 Every private key file has a passphrase. `openssl` reads and writes those
 files and asks for the passphrases at the terminal; this program never sees a
 passphrase or the inside of a private key, keeps neither, and prints neither.
-It talks to no password manager: getting a new private key to the lead
-agent's user, and deleting it here, is for the super user to do.
+It talks to no password manager: getting a new private key and its entry file
+to the agent's user, and deleting the key here, is for the super user to do.
 
 Host-side, Python 3.9 or later, the standard library and the `openssl`
 command, version 3.5 or later (R8.8). Nothing of it is in the image.
@@ -39,6 +45,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -49,8 +56,9 @@ from typing import Optional
 HERE = Path(__file__).resolve().parent.parent           # docker/
 REPO = HERE.parent
 sys.path.insert(0, str(HERE / "content"))
-from grange import keys  # noqa: E402
-from grange.config import ConfigError, is_grange_id, parse_groups  # noqa: E402
+from grange import calls, keys  # noqa: E402
+from grange.calls import Caller  # noqa: E402
+from grange.config import SIGNED_AT_WINDOW_MS, ConfigError, is_grange_id, parse_groups  # noqa: E402
 from grange.model import KeyEntry, ValidationError, parse_key_entry  # noqa: E402
 
 DEFAULT_OUT = Path("~/agent-grange-keys")
@@ -61,12 +69,27 @@ OPENSSL_NEEDED = (3, 5)
 HEARD_SECONDS = 30.0
 GROUP_WAIT_SECONDS = 15.0
 GROUP_POLL_SECONDS = 0.5
+# R5.46: a grange takes a call for 60 seconds from when it was signed. A passphrase typed slowly uses
+# that time up, so a call whose signing took longer than this is signed again before it is sent. What
+# is left covers the wait above, in which one signed call is sent again, and clocks that differ.
+SIGNING_SECONDS = 30.0
+SIGNING_TRIES = 3
+KIND_WORDS = {keys.LEAD_AGENT: "lead agent", keys.READ_ONLY_AGENT: "read-only agent"}
 # What stands before the 1312 bytes of an ML-DSA-44 public key in the form `openssl` writes it.
 SPKI_HEAD = bytes.fromhex("30820532300b06096086480165030403110382052100")
 
 
 class Stop(Exception):
     """A reason to stop, said in one or two lines. Nothing is put after one."""
+
+
+class Refused(Stop):
+    """A grange refused a call the tool cannot go on without. `status` and
+    `answer` are what it answered, for a program that reads the code (R5.42)."""
+
+    def __init__(self, message: str, status: int, answer):
+        super().__init__(message)
+        self.status, self.answer = status, answer
 
 
 def say(text: str = "") -> None:
@@ -184,6 +207,68 @@ class OpenSSL:
             raise Stop(f"openssl {args[0]} did not finish: {why}")
 
 
+def sign_text(openssl: OpenSSL, private_key: Path, text: bytes, passphrase_from: Optional[str]) -> str:
+    """The signature of `private_key` over `text`, in base64. The text and
+    the signature pass through a directory of their own that is gone when
+    this returns."""
+    with tempfile.TemporaryDirectory(prefix="grange-sign-") as scratch:
+        text_file, sig_file = Path(scratch) / "text", Path(scratch) / "sig"
+        text_file.write_bytes(text)
+        openssl.run("pkeyutl", "-sign", "-inkey", str(private_key), "-in", str(text_file), "-out", str(sig_file),
+                    passphrase_from=passphrase_from)
+        return base64.b64encode(sig_file.read_bytes()).decode("ascii")
+
+
+class Signing:
+    """How a tool signs its calls to a grange (R5.44, R5.45): with which
+    private key, and as which caller. `whose` names the key for the line
+    printed before openssl asks for its passphrase."""
+
+    def __init__(self, openssl: OpenSSL, private_key: Path, passphrase_from: Optional[str], caller: Caller,
+                 whose: str):
+        self.openssl, self.private_key, self.passphrase_from = openssl, private_key, passphrase_from
+        self.caller, self.whose = caller, whose
+
+    def headers(self, method: str, target: str, body: bytes = b"", why: Optional[str] = "") -> dict:
+        """The six headers of one call, or the four of a super user's, signed
+        now over what is about to be sent. The time of signing is read before
+        openssl asks for the passphrase, so a passphrase that took too long is
+        asked for again and the call signed afresh. `why` says what the call
+        is for in the line printed before openssl asks, so that a person at
+        the terminal knows what each prompt is for; nothing is printed when
+        openssl is told where to read the passphrase, or when `why` is None."""
+        caller = self.caller
+        for _ in range(SIGNING_TRIES):
+            signed_at = int(time.time() * 1000)
+            text = keys.call_text(caller.group, caller.kind, caller.agent_id, caller.key_serial, signed_at, method,
+                                  target, body)
+            if why is not None and self.passphrase_from is None:
+                say(f"signing the call {why or method + ' ' + target}; openssl asks for {self.whose} passphrase")
+            signature = sign_text(self.openssl, self.private_key, text, self.passphrase_from)
+            took = time.time() - signed_at / 1000
+            if took <= SIGNING_SECONDS:
+                out = {calls.GROUP_HEADER: caller.group, calls.KIND_HEADER: caller.kind}
+                if caller.kind != keys.SUPERUSER:
+                    out[calls.ID_HEADER] = caller.agent_id
+                    out[calls.SERIAL_HEADER] = str(caller.key_serial)
+                out[calls.SIGNED_AT_HEADER] = str(signed_at)
+                out[calls.SIGNATURE_HEADER] = signature
+                return out
+            print(f"that took {took:.0f} seconds, and a grange takes a call for {SIGNED_AT_WINDOW_MS // 1000} "
+                  "seconds from when it is signed; signing it again", file=sys.stderr, flush=True)
+        raise Stop(f"the call could not be signed within {SIGNING_SECONDS:g} seconds of being written, in "
+                   f"{SIGNING_TRIES} tries. Nothing was sent.")
+
+
+def refusal_words(answer) -> str:
+    """Why a grange refused, in its own words, with its code when it gave one (R5.42)."""
+    if not isinstance(answer, dict):
+        return "no reason given"
+    words = answer.get("error") or answer.get("summary") or "no reason given"
+    code = answer.get("refusal_reason")
+    return f"{words} ({code})" if code else words
+
+
 # -------------------------------------------------------------------------- keys
 
 def public_line(pem_text: str) -> str:
@@ -211,17 +296,40 @@ def public_pem(line: str) -> str:
 
 # ------------------------------------------------------------------------ grange
 
+class Known:
+    """What is known of one entry of an agent: its serial, and the hash of
+    its key as /v1/mesh writes it (R5.20), which is None for a removal."""
+
+    def __init__(self, key_serial: int, key_hash: Optional[str]):
+        self.key_serial, self.key_hash = key_serial, key_hash
+
+    @property
+    def removed(self) -> bool:
+        return self.key_hash is None
+
+    @classmethod
+    def of(cls, entry: KeyEntry) -> "Known":
+        return cls(entry.key_serial, entry.public_key_hash())
+
+
 class Grange:
-    """The local grange's API, as far as the tool needs it."""
+    """A grange's local API, as far as the tools need it. Every call is
+    signed (R5.44), with the key `signing` names."""
 
-    def __init__(self, url: str):
+    def __init__(self, url: str, signing: Optional[Signing] = None):
         self.url = url.rstrip("/")
+        self.signing = signing
+        self.answered = False               # whether it answered the read of read()
+        self.mesh: Optional[dict] = None    # its /v1/mesh for the group, from the last read
+        self._read: Optional[tuple] = None  # (target, headers) of that read, to send again
 
-    def _ask(self, method: str, path: str, body=None):
-        data = None if body is None else json.dumps(body).encode("utf-8")
+    def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None):
+        """(status, the JSON answered or None), or (None, None) when nothing answers."""
+        sent = dict(headers or {})
+        if data is not None:
+            sent["Content-Type"] = "application/json"
         try:
-            request = urllib.request.Request(self.url + path, data=data, method=method,
-                                             headers={"Content-Type": "application/json"})
+            request = urllib.request.Request(self.url + target, data=data, method=method, headers=sent)
             with urllib.request.urlopen(request, timeout=5) as answer:
                 raw = answer.read()
                 return answer.status, (json.loads(raw) if raw else None)
@@ -235,17 +343,61 @@ class Grange:
         except (OSError, ValueError):
             return None, None
 
-    def remembered(self, group: str, lead: str) -> Optional[dict]:
+    def call(self, method: str, target: str, body=None, why: str = ""):
+        """One signed call: (status, answer). `body` is JSON to send, or None."""
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        return self.send(method, target, data, self.signing.headers(method, target, data or b"", why))
+
+    def read(self, group: str, why: str) -> None:
+        """The one read a tool makes of the grange (R8.16): /v1/mesh for the
+        group, signed once. It says whether the grange has heard from the
+        group, and what it remembers for every lead agent and read-only agent:
+        the serial, and the hash of the key. A grange that does not answer is
+        noted and not asked again. One that refuses stops the tool here."""
+        target = "/v1/mesh?group=" + urllib.parse.quote(group, safe="")
+        try:
+            self._read = (target, self.signing.headers("GET", target, b"", why))
+        except Stop as stop:                            # a mistyped passphrase, most often: nothing has been done yet
+            raise Stop(f"{stop}. That was the call that reads what the grange remembers, the first thing signed; "
+                       "nothing was made, signed, or sent.") from None
+        self.read_again()
+
+    def read_again(self) -> None:
+        """The same signed call sent again, which a grange answers for as
+        long as its time of signing is within 60 seconds (R5.46)."""
+        target, headers = self._read
+        status, answer = self.send("GET", target, None, headers)
+        if status is None:
+            self.answered, self.mesh = False, None
+            return
+        if status != 200 or not isinstance(answer, dict):
+            hint = ""
+            if isinstance(answer, dict) and answer.get("refusal_reason") == "signature_invalid":
+                hint = (" The private key that signed the call is not the other half of the key this grange has "
+                        "for the signer.")
+            raise Refused(f"the grange at {self.url} refused the call that reads what it remembers, with {status}: "
+                          f"{refusal_words(answer)}.{hint} Nothing was made or signed after that.", status, answer)
+        self.answered, self.mesh = True, answer
+
+    def listed(self, agent_id: str, kind: str = keys.LEAD_AGENT) -> Optional[dict]:
         """What the grange lists for a lead agent in `lead_agents` of
-        /v1/mesh: its key serial and the statement serial it has taken. None
-        when it remembers no entry for it, or does not answer."""
-        status, mesh = self._ask("GET", "/v1/mesh?group=" + urllib.parse.quote(group, safe=""))
-        if status != 200 or not isinstance(mesh, dict):
-            return None
-        for item in mesh.get("lead_agents", []):
-            if isinstance(item, dict) and item.get("lead_agent") == lead:
+        /v1/mesh, or for a read-only agent in `read_only_agents`. None when
+        it remembers no entry for it, or did not answer."""
+        rows = (self.mesh or {}).get(kind + "s")
+        for item in rows if isinstance(rows, list) else []:
+            if isinstance(item, dict) and item.get(kind) == agent_id:
                 return item
         return None
+
+    def remembered(self, agent_id: str, kind: str = keys.LEAD_AGENT) -> Optional[Known]:
+        """The entry the grange remembers for an agent of one kind, as far as
+        /v1/mesh shows it, or None."""
+        item = self.listed(agent_id, kind)
+        serial = item.get("key_serial") if item is not None else None
+        if not isinstance(serial, int) or isinstance(serial, bool):
+            return None
+        key_hash = item.get("public_key_hash")
+        return Known(serial, key_hash if isinstance(key_hash, str) else None)
 
     def out_of_touch(self, group: str) -> Optional[str]:
         """R8.16: why what the grange remembers of a group cannot be counted
@@ -254,9 +406,9 @@ class Grange:
         group in the last HEARD_SECONDS (`last_ok_age_s` in /v1/mesh), or when
         no peer it knows of may carry the group (every `carries` false, or no
         peer). None too when it does not answer: then nothing is put either,
-        and the tool says so when it tries."""
-        status, mesh = self._ask("GET", "/v1/mesh?group=" + urllib.parse.quote(group, safe=""))
-        if status != 200 or not isinstance(mesh, dict):
+        and the tool says so when it ends."""
+        mesh = self.mesh
+        if not isinstance(mesh, dict):
             return None
         gossip = mesh.get("gossip") if isinstance(mesh.get("gossip"), dict) else {}
         age = gossip.get("last_ok_age_s")
@@ -268,30 +420,6 @@ class Grange:
         if isinstance(age, (int, float)) and not isinstance(age, bool):
             return f"last heard from another grange of {group!r} {age:.0f} seconds ago"
         return f"has not heard from another grange of {group!r} since it started"
-
-    def remembered_entry(self, group: str, lead: str) -> Optional[KeyEntry]:
-        """The key entry the grange remembers for a lead agent, whole, from
-        /v1/mesh/gossip (R5.36). None when it remembers none, or does not answer."""
-        query = urllib.parse.urlencode({"group": group, "lead_agent": lead})
-        status, message = self._ask("GET", "/v1/mesh/gossip?" + query)
-        entries = message.get("group", {}).get("key_entries", []) if status == 200 and isinstance(message, dict) else []
-        for item in entries:
-            try:
-                entry = parse_key_entry(item)
-            except ValidationError:
-                continue
-            if entry.lead_agent == lead and entry.group == group:
-                return entry
-        return None
-
-    def put(self, entry: dict):
-        return self._ask("PUT", "/v1/key", entry)
-
-    def remove(self, removal: dict):
-        return self._ask("DELETE", "/v1/key", removal)
-
-    def put_statement(self, statement: dict):
-        return self._ask("PUT", "/v1/statement", statement)
 
 
 # -------------------------------------------------------------------- the files
@@ -327,22 +455,30 @@ def one_at_a_time(directory: Path, gid: str):
         os.close(lock)
 
 
-def entries_on_file(directory: Path, group: str, lead: str) -> list:
-    """The entry files for this lead agent already in its directory, and the
-    removal files, each of which is an entry with no key (R4.23)."""
+def entries_on_file(directory: Path, group: str, agent_id: str, kind: str = keys.LEAD_AGENT) -> list:
+    """What is known from the entry files for this agent already in its
+    directory, and from the removal files, each of which is an entry with no
+    key (R4.23). An id is given to one kind (R4.24): a file there for the
+    same id under the other kind stops the tool."""
     found = []
-    for path in sorted([*directory.glob(f"{lead}-entry-*.json"), *directory.glob(f"{lead}-removal-*.json")]):
+    for path in sorted([*directory.glob(f"{agent_id}-entry-*.json"), *directory.glob(f"{agent_id}-removal-*.json")]):
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
             signed = value.get("signed") if isinstance(value, dict) else None
-            if isinstance(signed, dict) and "lead_agent" not in signed and "grange" in signed:
+            if (isinstance(signed, dict) and "lead_agent" not in signed and "read_only_agent" not in signed
+                    and "grange" in signed):
                 # An entry made with release 1.1.0 names its id as `grange`. Its signed text is the same.
                 value = dict(value, signed={("lead_agent" if k == "grange" else k): v for k, v in signed.items()})
             entry = parse_key_entry(value)
         except (OSError, ValueError, ValidationError):
             continue
-        if entry.lead_agent == lead and entry.group == group:
-            found.append(entry)
+        if entry.agent_id != agent_id or entry.group != group:
+            continue
+        if entry.kind != kind:
+            raise Stop(f"{path} is an entry for {agent_id} as a {KIND_WORDS[entry.kind]}, and this run is for a "
+                       f"{KIND_WORDS[kind]}. An id is given to one kind (R4.24): choose another id, or run it "
+                       f"{'without' if kind == keys.READ_ONLY_AGENT else 'with'} READ_ONLY=1.")
+        found.append(Known.of(entry))
     return found
 
 
@@ -360,6 +496,7 @@ def wait_for_the_group(grange: Grange, group: str, lead: str) -> None:
     deadline = time.monotonic() + GROUP_WAIT_SECONDS
     while time.monotonic() < deadline:
         time.sleep(max(0.0, min(GROUP_POLL_SECONDS, deadline - time.monotonic())))
+        grange.read_again()                             # the same signed call, sent again (R5.46)
         why = grange.out_of_touch(group)
         if why is None:
             say("it has heard from the group; going on")
@@ -371,41 +508,56 @@ def wait_for_the_group(grange: Grange, group: str, lead: str) -> None:
                f"{lead} has had.")
 
 
-def serial_for(given: Optional[int], grange: Grange, directory: Path, group: str, lead: str,
-               public_key: Optional[str]) -> int:
+NO_ENTRY_HAS_IT = ""                                    # the hash of a key that is in no entry yet: a new key's
+
+
+def key_hash_of(public_key: Optional[str]) -> Optional[str]:
+    """The hash /v1/mesh would show for a key (R5.20), and None for no key, which is a removal."""
+    return None if public_key is None else keys.key_hash(public_key)
+
+
+def serial_for(given: Optional[int], grange: Grange, directory: Path, group: str, agent_id: str, kind: str,
+               key_hash: Optional[str]) -> int:
     """R8.16: the one given. Otherwise the serial of the newest entry there
-    is for the lead agent, in what the local grange remembers and in the entry
+    is for the agent, in what the local grange remembers and in the entry
     and removal files, when that entry has the key being signed: an entry made
     again for a key that has not changed keeps its serial, since a lead agent
-    names its key's serial in every statement (R4.17). One more when that
-    entry has another key, which is a new key. 1 when there is none.
+    names its key's serial in every statement (R4.17) and every caller in
+    every call (R5.44). One more when that entry has another key, which is a
+    new key. 1 when there is none.
 
-    `public_key` is None for a removal, which is an entry with no key (R4.23).
-    So a removal made again keeps its serial, a removal after a key has the
-    next one, and so has a key after a removal, whichever key it is. With no
-    entry anywhere there is nothing whose serial a removal could follow, and
-    the serial has to be given."""
+    `key_hash` is that of the key being signed, as /v1/mesh writes one, and
+    None for a removal, which is an entry with no key (R4.23). So a removal
+    made again keeps its serial, a removal after a key has the next one, and
+    so has a key after a removal, whichever key it is. With no entry anywhere
+    there is nothing whose serial a removal could follow, and the serial has
+    to be given."""
     if given is not None and not 1 <= given < keys.SERIAL_LIMIT:
         raise Stop(f"SERIAL={given} is not a serial: 1 to {keys.SERIAL_LIMIT - 1}")
-    found = entries_on_file(directory, group, lead)
-    remembered = grange.remembered_entry(group, lead)
+    other = keys.READ_ONLY_AGENT if kind == keys.LEAD_AGENT else keys.LEAD_AGENT
+    if grange.listed(agent_id, other) is not None:
+        raise Stop(f"the grange at {grange.url} remembers an entry for {agent_id} as a {KIND_WORDS[other]}, and "
+                   f"this run is for a {KIND_WORDS[kind]}. An id is given to one kind (R4.24): choose another id.")
+    found = entries_on_file(directory, group, agent_id, kind)
+    remembered = grange.remembered(agent_id, kind)
     if remembered is not None:
         found.append(remembered)
     if given is not None:
-        if any(e.key_serial == given and e.public_key != public_key for e in found):
-            raise Stop(f"SERIAL={given} is the serial of another entry of {lead} in {group}. Two entries must not "
-                       "share a serial (R4.14); leave SERIAL= out, or give one no entry has had.")
+        if any(e.key_serial == given and e.key_hash != key_hash for e in found):
+            raise Stop(f"SERIAL={given} is the serial of another entry of {agent_id} in {group}. Two entries must "
+                       "not share a serial (R4.14); leave SERIAL= out, or give one no entry has had.")
         return given
     if not found:
-        if public_key is None:
-            raise Stop(f"there is no entry for {lead} in {group}: the grange at {grange.url} remembers none, and "
-                       f"there is no entry file in {directory}. If other granges remember a key for it, say which "
-                       "serial the removal is to have with SERIAL=, one higher than the key's.")
+        if key_hash is None:
+            raise Stop(f"there is no entry for {agent_id} in {group}: the grange at {grange.url} remembers none, "
+                       f"and there is no entry file in {directory}. If other granges remember a key for it, say "
+                       "which serial the removal is to have with SERIAL=, one higher than the key's.")
         return 1
     newest = max(found, key=lambda e: e.key_serial)
-    serial = newest.key_serial if newest.public_key == public_key else newest.key_serial + 1
+    serial = newest.key_serial if newest.key_hash == key_hash else newest.key_serial + 1
     if serial >= keys.SERIAL_LIMIT:
-        raise Stop(f"{lead} in {group} has had serial {newest.key_serial}, the last there is; no new key can follow it")
+        raise Stop(f"{agent_id} in {group} has had serial {newest.key_serial}, the last there is; no new key can "
+                   "follow it")
     return serial
 
 
@@ -419,18 +571,18 @@ def sign_and_put(args, openssl: OpenSSL, env: dict, grange: Grange, directory: P
     openssl could not sign at all, a mistyped passphrase for one. Returns the
     exit code. With no public key what is made is a removal (R4.23): its own
     signed text, a removal file, and DELETE /v1/key in place of the put."""
-    group, superuser_public = args.group, args.superuser_public
+    group, superuser_public, kind = args.group, args.superuser_public, args.kind
     removal = public_key is None
     what = "removal" if removal else "entry"
-    serial = serial_for(args.serial, grange, directory, group, args.id, public_key)
-    text = (keys.removal_text(keys.FORMAT_VERSION, group, args.id, serial) if removal
-            else keys.signed_text(keys.FORMAT_VERSION, group, args.id, serial, public_key))
+    serial = serial_for(args.serial, grange, directory, group, args.id, kind, key_hash_of(public_key))
+    text = (keys.removal_text(keys.FORMAT_VERSION, group, args.id, serial, kind) if removal
+            else keys.signed_text(keys.FORMAT_VERSION, group, args.id, serial, public_key, kind))
     text_file, sig_file, pub_file = (directory / name for name in (".signed-text", ".signature", ".superuser-public"))
     try:
         text_file.write_bytes(text)
         pub_file.write_text(public_pem(superuser_public), encoding="ascii")
-        say(f"signing {'a removal of the key of' if removal else 'an entry for'} {args.id}, serial {serial}, in "
-            f"group {group!r}; openssl asks for the super user key's passphrase")
+        say(f"signing {'a removal of the key of' if removal else 'an entry for'} the {KIND_WORDS[kind]} {args.id}, "
+            f"serial {serial}, in group {group!r}; openssl asks for the super user key's passphrase")
         try:
             openssl.run("pkeyutl", "-sign", "-inkey", str(args.superuser_private_key), "-in", str(text_file),
                         "-out", str(sig_file), passphrase_from=args.superuser_passphrase_from)
@@ -448,8 +600,8 @@ def sign_and_put(args, openssl: OpenSSL, env: dict, grange: Grange, directory: P
         for path in (text_file, sig_file, pub_file):
             path.unlink(missing_ok=True)
 
-    entry = KeyEntry(group=group, lead_agent=args.id, key_serial=serial, public_key=public_key,
-                     sig=signature).to_json()
+    entry = KeyEntry(group=group, agent_id=args.id, key_serial=serial, public_key=public_key,
+                     sig=signature, kind=kind).to_json()
     try:
         parse_key_entry(entry)                          # what any grange will ask of it (R4.11)
     except ValidationError as e:
@@ -461,37 +613,37 @@ def sign_and_put(args, openssl: OpenSSL, env: dict, grange: Grange, directory: P
     if args.no_put:
         say("not put to any grange, as asked")
         return 0
-    return put(grange, entry, group, args.id, serial, args.wait, removal)
+    return put(grange, entry, group, args.id, serial, removal)
 
 
-def put(grange: Grange, entry: dict, group: str, lead: str, serial: int, wait: float, removal: bool = False) -> int:
+def put(grange: Grange, entry: dict, group: str, agent_id: str, serial: int, removal: bool = False) -> int:
     """Send what was made to the local grange, a removal with DELETE /v1/key
-    (R5.43) and an entry with PUT /v1/key, and say what it answered."""
+    (R5.43) and an entry with PUT /v1/key, in a call signed just before it is
+    sent, and say what the grange answered. A 204 is the grange's word that
+    it remembers what was sent (R5.30). A grange that did not answer the
+    read is not asked again, and no call is signed for it (R8.16)."""
     what, again = ("removal", "remove-key") if removal else ("entry", "reload-key")
-    status, answer = grange.remove(entry) if removal else grange.put(entry)
+    sent = "sent" if removal else "put"
+    if not grange.answered:
+        say(f"the grange at {grange.url} did not answer, so the {what} was not {sent}. "
+            f"Start it and run `make {again}` for {agent_id}.")
+        return 1
+    method = "DELETE" if removal else "PUT"
+    status, answer = grange.call(method, "/v1/key", entry,
+                                 why=f"that {'sends the removal' if removal else 'puts the entry'}")
     if status is None:
-        say(f"the grange at {grange.url} did not answer, so the {what} was not {'sent' if removal else 'put'}. "
-            f"Start it and run `make {again}` for {lead}.")
+        say(f"the grange at {grange.url} did not answer, so the {what} was not {sent}. "
+            f"Start it and run `make {again}` for {agent_id}.")
         return 1
     if status != 204:
-        why = answer.get("error") if isinstance(answer, dict) else None
-        say(f"the grange at {grange.url} refused the {what} with {status}: {why or 'no reason given'}")
+        say(f"the grange at {grange.url} refused the {what} with {status}: {refusal_words(answer)}")
         return 1
-    say(f"the grange at {grange.url} took the {what} (204)")
-    deadline = time.monotonic() + wait
-    while True:
-        item = grange.remembered(group, lead)
-        if item is not None or time.monotonic() >= deadline:
-            break
-        time.sleep(0.25)
-    if item is None:
-        say(f"it does not list {lead} yet; look at `lead_agents` in /v1/mesh")
-    elif removal:
-        say(f"it now remembers serial {item.get('key_serial')} for {lead} in {group}, with no key, "
-            "and gossip takes the removal to the other granges of the group")
+    if removal:
+        say(f"the grange at {grange.url} took the removal (204): it remembers serial {serial} for {agent_id} in "
+            f"{group}, with no key, and gossip takes the removal to the other granges of the group")
     else:
-        say(f"it now remembers key serial {item.get('key_serial')} for {lead} in {group}, "
-            "and gossip takes the entry to the other granges of the group")
+        say(f"the grange at {grange.url} took the entry (204): it remembers key serial {serial} for {agent_id} in "
+            f"{group}, and gossip takes the entry to the other granges of the group")
     return 0
 
 
@@ -502,15 +654,15 @@ def new_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
     private_file = directory / f"{args.id}-private.pem"
     public_file = directory / ".new-public"
     # A new key matches no entry there is, so whether a serial can be given is known now, before a key is made.
-    serial_for(args.serial, grange, directory, args.group, args.id, public_key="")
+    serial_for(args.serial, grange, directory, args.group, args.id, args.kind, NO_ENTRY_HAS_IT)
     try:                                                # the name is taken in one step, or not at all
         os.close(os.open(private_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
         raise Stop(f"{private_file} is already there, and this tool does not write over a private key. "
                    "Move it to where you keep secrets first, or use `make reload-key` to make its entry "
                    "again.") from None
-    say(f"making a key pair for the lead agent {args.id}; openssl asks for a new passphrase for its private key, "
-        "twice")
+    say(f"making a key pair for the {KIND_WORDS[args.kind]} {args.id}; openssl asks for a new passphrase for its "
+        "private key, twice")
     try:
         openssl.run("genpkey", "-algorithm", "ML-DSA-44", "-aes256", "-out", str(private_file),
                     "-outpubkey", str(public_file), passphrase_from=args.new_passphrase_from, option="-pass")
@@ -527,9 +679,11 @@ def new_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
                                       "as PRIVATE_KEY= to make its entry.")
     say()
     say(f"The private key is {private_file}")
-    say("It is the only secret here. Get it, and its passphrase, to the lead agent's user over a channel you")
-    say("trust with secrets, and delete this file or move it to where you keep secrets. To make its entry again")
-    say("later, bring the file back and run `make reload-key`.")
+    say(f"It is the only secret here. Get it, and its passphrase, to the {KIND_WORDS[args.kind]}'s user over a")
+    say("channel you trust with secrets, and delete this file or move it to where you keep secrets. The entry file")
+    say("beside it goes with the key: it is no secret, and it says the group, the kind of key, the id, and the")
+    say("serial that a program signs its calls under. To make the entry again later, bring the private key file")
+    say("back and run `make reload-key`.")
     return code
 
 
@@ -544,12 +698,12 @@ def reload_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
         public_key = public_line(public_file.read_text(encoding="ascii"))
     finally:
         public_file.unlink(missing_ok=True)
-    remembered = grange.remembered_entry(args.group, args.id)
-    if (remembered is not None and not remembered.removed and remembered.public_key != public_key
+    remembered = grange.remembered(args.id, args.kind)
+    if (remembered is not None and not remembered.removed and remembered.key_hash != keys.key_hash(public_key)
             and not args.replace):
         raise Stop(f"the grange remembers another key for {args.id} than the one in {private_file}. If this is the "
-                   "wrong file, nothing has been changed. If it is a new key for that lead agent, say so with "
-                   "REPLACE=1.")
+                   f"wrong file, nothing has been changed. If it is a new key for that {KIND_WORDS[args.kind]}, "
+                   "say so with REPLACE=1.")
     code = sign_and_put(args, openssl, env, grange, directory, public_key)
     say()
     say(f"{private_file} was only read. If you brought it out of where you keep secrets for this, delete it now.")
@@ -566,13 +720,16 @@ def remove_key(args, openssl: OpenSSL, env: dict, grange: Grange) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    top = argparse.ArgumentParser(prog="grange_key.py", description="A lead agent's key and its entry (R8.16).")
+    top = argparse.ArgumentParser(prog="grange_key.py",
+                                  description="A lead agent's key or a read-only agent's, and its entry (R8.16).")
     commands = top.add_subparsers(dest="command", required=True)
     for name, about in (("new-key", "make a key pair and its entry, and put the entry"),
                         ("reload-key", "make an entry again from a private key file, and put it"),
-                        ("remove-key", "sign a removal of a lead agent's key, and send it")):
+                        ("remove-key", "sign a removal of a key, and send it")):
         p = commands.add_parser(name, help=about)
-        p.add_argument("--id", required=True, help="the lead agent the key is for")
+        p.add_argument("--id", required=True, help="the lead agent the key is for, or the read-only agent")
+        p.add_argument("--read-only", action="store_true",
+                       help="the id is a read-only agent's: a program that reads a grange and puts nothing (R4.24)")
         p.add_argument("--group", help="the group the entry is for; not needed when the grange carries one")
         p.add_argument("--superuser-private-key", required=True, type=Path,
                        help="the super user's private key file, which has a passphrase")
@@ -581,14 +738,12 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the grange's .env")
         p.add_argument("--grange-url", help="the local grange's API (default: 127.0.0.1 and GRANGE_PORT)")
         p.add_argument("--no-put", action="store_true", help="write the entry file and put nothing")
-        p.add_argument("--wait", type=float, default=5.0, metavar="SECONDS",
-                       help="how long to wait for the grange to list the entry after the put (default 5)")
         p.add_argument("--superuser-passphrase-from", metavar="SOURCE",
                        help="for running unattended: where openssl reads that passphrase, as env:NAME or file:PATH")
         if name == "new-key":
             p.add_argument("--new-passphrase-from", metavar="SOURCE", help="the same, for the new key's passphrase")
         elif name == "reload-key":
-            p.add_argument("--private-key", required=True, help="the lead agent's private key file")
+            p.add_argument("--private-key", required=True, help="the agent's private key file")
             p.add_argument("--passphrase-from", metavar="SOURCE", help="the same, for that key's passphrase")
             p.add_argument("--replace", action="store_true",
                            help="this key is to replace the one the grange remembers")
@@ -599,15 +754,17 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     before = os.umask(0o077)                            # whatever is written here is its owner's alone
     try:
+        args.kind = keys.READ_ONLY_AGENT if args.read_only else keys.LEAD_AGENT
         if not is_grange_id(args.id):
-            raise Stop(f"ID={args.id!r} is not a lead agent id: 1 to 56 lowercase letters, digits, or hyphens, "
-                       "not starting or ending with a hyphen")
+            raise Stop(f"ID={args.id!r} is not a {KIND_WORDS[args.kind]} id: 1 to 56 lowercase letters, digits, or "
+                       "hyphens, not starting or ending with a hyphen")
         if not Path(args.superuser_private_key).expanduser().is_file():
             raise Stop(f"{args.superuser_private_key} is not there; SUPERUSER_PRIVATE_KEY= is the super user's "
                        "private key file")
         args.superuser_private_key = Path(args.superuser_private_key).expanduser()
         if args.command == "reload-key" and not Path(args.private_key).expanduser().is_file():
-            raise Stop(f"{args.private_key} is not there; PRIVATE_KEY= is the lead agent's private key file")
+            raise Stop(f"{args.private_key} is not there; PRIVATE_KEY= is the {KIND_WORDS[args.kind]}'s private "
+                       "key file")
         env = read_env(args.env_file)
         groups = groups_of(env, args.env_file)
         args.group = group_for(args.group, groups, args.env_file)
@@ -618,9 +775,13 @@ def main(argv=None) -> int:
         public_pem(args.superuser_public)                # and it is a key: said now, not after a key is made
         openssl = OpenSSL(find_openssl())
         port = env.get("GRANGE_PORT") or DEFAULT_PORT
-        grange = Grange(args.grange_url or f"http://127.0.0.1:{port}")
+        # R5.47: the super user's key alone puts an entry, so it is the key the tool's calls are signed with.
+        signing = Signing(openssl, args.superuser_private_key, args.superuser_passphrase_from,
+                          Caller(args.group, keys.SUPERUSER), "the super user key's")
+        grange = Grange(args.grange_url or f"http://127.0.0.1:{port}", signing)
         args.directory = key_directory(args.out, args.group, args.id)
         with one_at_a_time(args.directory, args.id):
+            grange.read(args.group, why=f"that reads what the grange at {grange.url} remembers")
             if args.serial is None:                     # a serial given is the super user's word (R8.16)
                 wait_for_the_group(grange, args.group, args.id)
             command = {"new-key": new_key, "reload-key": reload_key, "remove-key": remove_key}[args.command]

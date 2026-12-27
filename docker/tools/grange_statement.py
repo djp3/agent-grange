@@ -5,7 +5,9 @@
 
 It builds a statement of the lead agent's agents (requirements 4.5), has
 `openssl` sign it with the lead agent's private key, and puts it to the local
-grange with PUT /v1/statement.
+grange with PUT /v1/statement. Its two calls, the one that reads the serials
+the grange has for the lead agent and the put, are signed with the same key
+(R5.44).
 
   --agents           a JSON list of {"github_account", "agent_name", "state"}, in a file, or `-` for
                      standard input. An empty list says the lead agent has no agents.
@@ -13,7 +15,9 @@ grange with PUT /v1/statement.
                      300, at most 72 hours). A lead agent signs again before then to stay on the
                      boards (R4.20).
   --group            the group; not needed when the grange carries one.
-  --key-serial       the serial of the lead agent's key; by default the one the grange remembers.
+  --key-serial       the serial of the lead agent's key. A call names it (R5.44), so without it the
+                     program signs its first call under serial 1, and when the grange remembers
+                     another it says which, and the program signs again under that one.
   --statement-serial the statement's serial; by default one more than the one the grange has taken
                      for the lead agent, or the time in milliseconds when it has taken none, so that
                      a grange that has restarted does not lead to a serial being used again.
@@ -33,7 +37,6 @@ import base64
 import json
 import os
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -41,10 +44,11 @@ HERE = Path(__file__).resolve().parent.parent           # docker/
 sys.path.insert(0, str(HERE / "content"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from grange import keys  # noqa: E402
+from grange.calls import Caller  # noqa: E402
 from grange.config import MAX_EXPIRES_AHEAD_MS, is_grange_id  # noqa: E402
 from grange.model import Statement, ValidationError, parse_agents, parse_statement  # noqa: E402
-from grange_key import (DEFAULT_PORT, Grange, OpenSSL, Stop, find_openssl, group_for, groups_of,  # noqa: E402
-                        read_env, say)
+from grange_key import (DEFAULT_PORT, Grange, OpenSSL, Refused, Signing, Stop, find_openssl,  # noqa: E402
+                        group_for, groups_of, read_env, refusal_words, say, sign_text)
 
 
 MAX_STANDS_FOR = MAX_EXPIRES_AHEAD_MS // 1000             # seconds
@@ -63,15 +67,36 @@ def read_agents(source: str) -> tuple:
         raise Stop(f"the list of agents is not one a statement can hold: {e.message}") from None
 
 
-def sign(openssl: OpenSSL, private_key: Path, text: bytes, passphrase_from) -> str:
-    """The signature over `text`, in base64. The text and the signature pass
-    through a directory of their own that is gone when this returns."""
-    with tempfile.TemporaryDirectory(prefix="grange-statement-") as scratch:
-        text_file, sig_file = Path(scratch) / "text", Path(scratch) / "sig"
-        text_file.write_bytes(text)
-        openssl.run("pkeyutl", "-sign", "-inkey", str(private_key), "-in", str(text_file), "-out", str(sig_file),
-                    passphrase_from=passphrase_from)
-        return base64.b64encode(sig_file.read_bytes()).decode("ascii")
+def signing_as(openssl: OpenSSL, private_key: Path, passphrase_from, group: str, lead: str, key_serial: int):
+    """How this lead agent signs a call under one serial of its key (R5.44)."""
+    return Signing(openssl, private_key, passphrase_from, Caller(group, keys.LEAD_AGENT, lead, key_serial),
+                   "the lead agent key's")
+
+
+def read_grange(grange: Grange, openssl: OpenSSL, private_key: Path, passphrase_from, group: str, lead: str,
+                key_serial) -> int:
+    """The grange's /v1/mesh for the group, read in a call signed with the
+    lead agent's key, and the key serial that call was signed under. A call
+    names its key's serial (R5.44). Given one, the program signs under it.
+    Given none, it signs under 1, and a grange that remembers another says
+    which in its refusal (R5.46), so the program signs again under that one.
+    A grange that does not answer is left at that; one that refuses for any
+    other reason stops the program."""
+    serial = key_serial if key_serial is not None else 1
+    for _ in range(2):
+        grange.signing = signing_as(openssl, private_key, passphrase_from, group, lead, serial)
+        try:
+            grange.read(group, why=f"that reads what the grange at {grange.url} has taken for {lead}")
+            return serial
+        except Refused as refused:
+            answer = refused.answer if isinstance(refused.answer, dict) else {}
+            named = answer.get("key_serial_remembered")
+            if (key_serial is None and refused.status == 401 and answer.get("refusal_reason") == "key_serial_mismatch"
+                    and isinstance(named, int) and not isinstance(named, bool) and named != serial):
+                serial = named                              # the grange has said which (R5.46)
+                continue
+            raise
+    raise Stop(f"the grange at {grange.url} did not take a call signed under key serial {serial}")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -111,14 +136,21 @@ def main(argv=None) -> int:
         agents = read_agents(args.agents)
         openssl = OpenSSL(find_openssl())
         grange = Grange(args.grange_url or f"http://127.0.0.1:{env.get('GRANGE_PORT') or DEFAULT_PORT}")
+        if args.key_serial is not None and not 1 <= args.key_serial < keys.SERIAL_LIMIT:
+            raise Stop(f"--key-serial {args.key_serial!r} is not a serial: 1 to {keys.SERIAL_LIMIT - 1}")
 
-        listed = grange.remembered(group, lead)             # what the grange lists for the lead agent, or None
-        key_serial = args.key_serial
-        if key_serial is None:
-            if listed is None:
-                raise Stop(f"the grange at {grange.url} remembers no key entry for {lead} in {group}, or does not "
-                           "answer; put the entry first, or give --key-serial")
-            key_serial = listed["key_serial"]
+        if args.key_serial is not None and args.statement_serial is not None:
+            # Both serials are given, so there is nothing to read: the one call is the put.
+            key_serial, listed = args.key_serial, None
+            grange.signing = signing_as(openssl, private_key, args.passphrase_from, group, lead, key_serial)
+            grange.answered = True
+        else:
+            key_serial = read_grange(grange, openssl, private_key, args.passphrase_from, group, lead,
+                                     args.key_serial)
+            listed = grange.listed(lead)                    # what the grange lists for the lead agent, or None
+            if args.key_serial is None and not grange.answered:
+                raise Stop(f"the grange at {grange.url} does not answer, so the serial of the key of {lead} in "
+                           f"{group} is not known; start it, or give --key-serial")
         serial = args.statement_serial
         if serial is None:
             taken = listed.get("statement_serial") if listed is not None and listed.get("key_serial") == key_serial \
@@ -131,8 +163,10 @@ def main(argv=None) -> int:
 
         text = keys.statement_text(keys.FORMAT_VERSION, group, lead, key_serial, serial, expires_at,
                                    (a.fields() for a in agents))
+        if not args.no_put and args.passphrase_from is None:    # somebody is there to be asked
+            say(f"signing statement {serial} of {lead}; openssl asks for the lead agent key's passphrase")
         try:
-            signature = sign(openssl, private_key, text, args.passphrase_from)
+            signature = sign_text(openssl, private_key, text, args.passphrase_from)
         except Stop as stop:
             raise Stop(f"{stop}. Nothing was put.") from None
         statement = Statement(group=group, lead_agent=lead, key_serial=key_serial, statement_serial=serial,
@@ -141,13 +175,15 @@ def main(argv=None) -> int:
         if args.no_put:
             print(json.dumps(statement, indent=2), flush=True)
             return 0
-        status, answer = grange.put_statement(statement)
+        if not grange.answered:                             # not asked again, and no call signed for it
+            say(f"the grange at {grange.url} did not answer, so the statement was not put")
+            return 1
+        status, answer = grange.call("PUT", "/v1/statement", statement, why="that puts the statement")
         if status is None:
             say(f"the grange at {grange.url} did not answer, so the statement was not put")
             return 1
         if status != 204:
-            why = answer.get("error") if isinstance(answer, dict) else None
-            say(f"the grange at {grange.url} refused the statement with {status}: {why or 'no reason given'}")
+            say(f"the grange at {grange.url} refused the statement with {status}: {refusal_words(answer)}")
             return 1
         say(f"the grange at {grange.url} took statement {serial} of {lead} in {group}, with {len(agents)} agent(s), "
             f"to stand for {args.stands_for:g} seconds (204)")
