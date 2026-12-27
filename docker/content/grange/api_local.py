@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import math
 import re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 from . import calls, keys
 from .calls import ROUTES, Caller
@@ -61,8 +61,8 @@ class LocalApp:
         self.sidecar = sidecar if sidecar is not None else NoSidecar()
 
     def group_of(self, query: str, caller: Caller) -> str:
-        """R5.19: the group a mesh route is asked about, which is the group
-        the call is signed for (R5.47). `group=` may be left out. Given, it
+        """R5.5, R5.19: the group the board or a mesh route is asked about,
+        which is the group the call is signed for (R5.47). `group=` may be left out. Given, it
         names that group: a name that breaks the rule for one is refused with
         400, and another group with 403. A refusal names no group but the
         call's own (R5.42)."""
@@ -230,13 +230,12 @@ def parse_long_poll(query: str):
 
 
 def split_target(target: str) -> tuple:
-    """(path, query) of a request target, or (None, "") for one that cannot
-    be split, which is then no route."""
-    try:
-        parts = urlsplit(target)
-    except ValueError:
-        return None, ""
-    return parts.path, parts.query
+    """(path, query) of a request target, exactly as it was sent: all before
+    the first `?`, and all after it. Nothing is decoded and nothing dropped,
+    so a route is asked for by its own path and by no other spelling of it:
+    `//v1/agents` is no route, as `/v1/nothing` is none."""
+    path, _, query = target.partition("?")
+    return path, query
 
 
 def make_handler(app: LocalApp, health_unsigned: bool = False):
@@ -264,27 +263,35 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                 return b"", "chunked bodies are not supported; send Content-Length"
             raw = (self.headers.get("Content-Length") or "").strip()
-            if re.fullmatch(r"[0-9]{1,18}", raw) is None:
+            if re.fullmatch(r"[0-9]+", raw) is None:
                 return b"", "Content-Length is required"
-            length = int(raw)
-            if length > MAX_CALL_BODY_BYTES:
-                self.send_json(413, {"error": f"body of {length} bytes exceeds the {MAX_CALL_BODY_BYTES}-byte limit",
+            digits = raw.lstrip("0")                     # compared by its digits first: the number may be of any length
+            if len(digits) > len(str(MAX_CALL_BODY_BYTES)) or int(digits or "0") > MAX_CALL_BODY_BYTES:
+                self.send_json(413, {"error": f"a body of {digits[:20]}{'...' if len(digits) > 20 else ''} bytes "
+                                              f"exceeds the {MAX_CALL_BODY_BYTES}-byte limit",
                                      "refusal_reason": BODY_TOO_LARGE}, close=True)
                 return None, None
-            return self.rfile.read(length), None
+            return self.rfile.read(int(digits or "0")), None
+
+        def _target(self) -> bytes:
+            """The request target as the request line has it (R5.45), in its
+            own bytes. The server's own reading of the line, `self.path`,
+            is not that: it takes slashes off a target that begins with two."""
+            words = self.raw_requestline.split()
+            return words[1] if len(words) >= 2 else self.path.encode("iso-8859-1")
 
         def _call(self):
             if self.refuse_if_stale():
                 return
-            path, query = split_target(self.path)
+            target = self._target()
+            path, query = split_target(target.decode("iso-8859-1"))
             if health_unsigned and self.command == "GET" and path == "/health":
                 return self.send_json(200, app.health())
             body, no_length = self._whole_body()
             if body is None:
                 return
             try:
-                # The request line is read as ISO 8859-1, so this gives back the bytes it had.
-                caller = calls.check(app.store, self.headers, self.command, self.path.encode("iso-8859-1"), body)
+                caller = calls.check(app.store, self.headers, self.command, target, body)
             except Refusal as refusal:
                 app.stats.signature_refused()
                 return self.send_json(refusal.status, refusal.body(), headers=calls.CHALLENGE,
@@ -320,11 +327,12 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
                 answer = app.sidecar.tailnet()        # may wait up to 2 s on a read of the daemon
                 return None if self.refuse_if_stale() else (200, answer)
             if path == "/v1/agents":
+                group = app.group_of(query, caller)   # a `group=` here names the call's group or is refused (R5.47)
                 try:
                     after, wait = parse_long_poll(query)
                 except ValidationError as e:
                     return e.status, {"error": e.message}
-                picture = app.store.wait_for(after, wait, caller.group)
+                picture = app.store.wait_for(after, wait, group)
                 return None if self.refuse_if_stale() else (200, picture)     # the image may go stale in the wait
             if path == "/v1/tailnet/ping":
                 if len(body) > MAX_PING_BODY_BYTES:

@@ -485,10 +485,15 @@ class Store:
 
     def _key_for_a_put(self, group: str, what: str) -> str:
         """The super user key of the group something put is for, or the
-        Refusal that says why this grange takes nothing for it (R5.1, R5.29)."""
+        Refusal that says why this grange takes nothing for it (R5.1, R5.29).
+        No call reaches either refusal: a call is signed for a group this
+        grange carries with a super user key, or it is refused with 401
+        before anything it carries is looked at (R5.46), and what it carries
+        is for that group (R5.47). They stand for whatever else asks the
+        Store, and name no group but the one asked about (R5.42)."""
         if not self.cfg.carries(group):
             raise Refusal(409, f"this grange does not carry the group {group!r}, so it takes no {what} for it",
-                          reason=GROUP_NOT_CARRIED, groups=list(self.cfg.group_names))
+                          reason=GROUP_NOT_CARRIED)
         key = self.cfg.superuser_key(group)
         if not key:
             raise Refusal(409, f"this grange has no super user key for the group {group!r}, so it takes no {what} "
@@ -715,25 +720,27 @@ class Store:
 
     def _fit(self, msg: GossipMessage, entries: list, statements: list) -> tuple:
         """As many key entries and statements as fit the caps go in `msg` now
-        (R5.17), entries first, since a statement needs its entry, and among
-        the entries those of lead agents before those of read-only agents.
-        Returns what is left over."""
+        (R5.17). Lead agents' entries go first, since a statement needs its
+        entry; then the statements, which are what a board shows; and then
+        read-only agents' entries, in what room is left, so that a grange
+        which has just started has its whole board from its first answer
+        however many read-only agents there are. Returns what is left over."""
         budget = MAX_GOSSIP_BYTES - json_size(msg.to_json()) - 64
         kept_e, kept_s, left_e, left_s = [], [], [], []
-        for entry in sorted(entries, key=lambda e: e.read_only):        # a stable sort: each kind keeps its order
-            size = json_size(entry.to_json()) + 1
-            if len(kept_e) < MAX_KEY_ENTRIES_PER_MESSAGE and size <= budget:
-                kept_e.append(entry)
-                budget -= size
-            else:
-                left_e.append(entry)
-        for stmt in statements:
-            size = json_size(stmt.to_json()) + 1
-            if len(kept_s) < MAX_STATEMENTS_PER_MESSAGE and size <= budget:
-                kept_s.append(stmt)
-                budget -= size
-            else:
-                left_s.append(stmt)
+
+        def take(items, kept, left, most, counted) -> None:
+            nonlocal budget
+            for item in items:
+                size = json_size(item.to_json()) + 1
+                if len(counted) < most and size <= budget:
+                    kept.append(item)
+                    budget -= size
+                else:
+                    left.append(item)
+
+        take([e for e in entries if not e.read_only], kept_e, left_e, MAX_KEY_ENTRIES_PER_MESSAGE, kept_e)
+        take(statements, kept_s, left_s, MAX_STATEMENTS_PER_MESSAGE, kept_s)
+        take([e for e in entries if e.read_only], kept_e, left_e, MAX_KEY_ENTRIES_PER_MESSAGE, kept_e)
         msg.key_entries, msg.statements = tuple(kept_e), tuple(kept_s)
         return left_e, left_s
 

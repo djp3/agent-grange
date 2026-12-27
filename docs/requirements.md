@@ -831,7 +831,9 @@ With ten agents named as these are it is 4214, and with none 3387.
   same slow clock, that grange takes them and no other does: the lead agent is
   on its own machine's board and on no one else's, and nothing is refused. If
   that grange's clock is right, the put is refused, and the refusal gives both
-  times (R5.1).
+  times: the call itself is refused when the two clocks are more than 60
+  seconds apart (R5.46), and the statement when they are closer than that
+  (R5.1).
 
 ### 4.6 Worked example: statements
 
@@ -878,7 +880,8 @@ Alice has two machines, with the granges `alice` and `alice-desk`. Bob has one,
    Bob's grange for the board. 401, `call_not_signed`, where up to release
    1.3.0 it was answered. It puts a list of agents to `PUT /v1/farm`: 401
    again, since a call is refused for its signature before its path is looked
-   at (R5.46). Bob's own lead agent, `bob-docs`, then puts a statement for
+   at (R5.46). Bob's own lead agent, `bob-docs`, which has a key that Don
+   signed and every grange remembers, then puts a statement for
    `alice-web` that it signed with its own key, in a call signed with that
    key. 403, `not_the_signers_statement`: a lead agent puts its own statement
    and no other (R5.47). Had the call been let through, the statement would
@@ -1033,8 +1036,10 @@ nothing unsigned puts an agent on a board.
   ```
 
   so it signs 16 without asking anything. A lead agent whose machine's clock is
-  ten minutes slow is answered `expired` with both times, and can say by how
-  much the two clocks differ.
+  ten minutes slow has its call refused with 401, `signed_too_long_ago`, with
+  both times, and can say by how much the two clocks differ. One whose clock
+  is half a minute slow, and whose statement stands for less than that, is
+  answered `expired` with both times.
 - **R5.2** When a lead agent puts. A lead agent puts a statement at every
   change in its agents, and again before the one that stands expires, with the
   same agents if nothing has changed (R4.20). How often that is, is the lead
@@ -1094,7 +1099,10 @@ nothing unsigned puts an agent on a board.
 - **R5.5** The response is always the whole board of one group: the group the
   call is signed for (R5.47). `groups` holds that one group, and in it every
   lead agent this grange holds a statement of, in order of id. A group with no
-  statement has an empty `lead_agents`. Up to release 1.3.0 the answer held
+  statement has an empty `lead_agents`. `group=<name>` may be given, and then
+  it names that group, as on the two views of R5.19: another group is refused
+  with 403, and a name that breaks the rule for one with 400. Up to release
+  1.3.0 the answer held
   every group this grange carries. A key is signed into one group and reads no
   other, so a program that shows several groups holds a key in each and asks
   once for each; `groups` stays a list, so that such a program reads every
@@ -1377,8 +1385,10 @@ its own messages (R5.39).
   in `/health`. Only a group's super user can sign an entry into it, so only
   that super user can reach either cap. Senders trim to the caps:
   as many key entries and statements as fit go in this exchange and the rest
-  follow in later ones, the entries of lead agents before those of read-only
-  agents. Over-limit messages, which only a violator sends, are
+  follow in later ones. The entries of lead agents go first, then the
+  statements, and then the entries of read-only agents in what room is left,
+  so that a board is whole from the first answer however many read-only agents
+  a group has. Over-limit messages, which only a violator sends, are
   rejected with 413 and logged once per peer. At the design size, taken as 100
   lead agents with 10 agents each, a statement is 4214 bytes and a key entry
   about 5.1 KB, so the answer to a grange that has just started is about
@@ -1479,7 +1489,8 @@ none of them.
   sends no pings.
 
 `GET /v1/mesh`: what this grange knows itself, of one group. One of the eleven
-`peers` is shown; commit ids are shortened here.
+`peers` is shown, and two each of the group's lead agents and read-only
+agents; commit ids are shortened here.
 
 ```json
 {
@@ -2025,14 +2036,21 @@ grange, each in a call signed with his key (R5.47).
    `alice-web` with `key_serial` 1.
 2. Carol's laptop is closed. When she opens it, her grange's first repair
    brings it every entry it lacks, this one included (R5.40).
-3. Bob puts an entry for `bob-docs` that he signed with a key of his own, to
-   his own grange, in a call signed with his lead agent's key. 403,
-   `key_kind_not_allowed`: the super user's key alone puts an entry (R5.47).
-   Had the call been let through, the entry would have been refused with 403
-   all the same, since Don's key did not sign it. Nothing is remembered.
-4. A device with the grange tag sends Don's grange a message with that entry in
-   `key_entries`. The message is refused with 403 and nothing in it is merged,
-   `rejected.key` on Don's grange goes up by one, and nothing changes.
+3. Don has put an entry for Bob's lead agent `bob-docs` as well, with serial
+   1, and every grange remembers it. Bob signs an entry for `bob-docs` himself,
+   with a key of his own and serial 2, and puts it to his own grange in a call
+   signed with his lead agent's key. 403, `key_kind_not_allowed`: the super
+   user's key alone puts an entry (R5.47). Had the call been let through, the
+   entry would have been refused with 403 all the same, since Don's key did
+   not sign it. What every grange remembers for `bob-docs` is still Don's
+   entry, serial 1. Before Don had put that entry, Bob's call would have been
+   answered 401, `no_key_entry`, since a grange could not have checked it.
+4. A device with the grange tag sends Don's grange a message with Bob's entry,
+   serial 2, in `key_entries`. Its serial is higher than the one remembered,
+   so its signature is checked: the message is refused with 403 and nothing in
+   it is merged, `rejected.key` on Don's grange goes up by one, and nothing
+   changes. With serial 1 it would have been passed over as no newer, and not
+   counted (R5.41).
 5. Alice's lead agent has put a statement since step 1, and every grange holds
    it. Alice runs `make update`. Her grange starts with nothing remembered. It
    sends its first repair request to Bob's grange, and the digest in it lists
@@ -2116,7 +2134,8 @@ signature's is 3248.
   lead agent's key or a read-only agent's, the id and then the key serial, and
   for a super user's neither line; the time of signing; the method, in
   capitals; the request target, which is the path and the query exactly as the
-  request line has them; and the SHA-256 of the body, in 64 hexadecimal digits
+  request line has them, byte for byte, with nothing decoded and no slash taken
+  away; and the SHA-256 of the body, in 64 hexadecimal digits
   in lowercase, which for a call with no body is the SHA-256 of nothing. Grange
   builds this text from the headers and from the request as it arrived, and the
   caller builds it from what it is about to send. Each line is there so that a
@@ -3243,7 +3262,11 @@ for that reason.
   another grange, no group's name that it did not already have, and not which
   routes the port has. Such a caller can make a grange check signatures that do
   not check, each of which costs the grange under a tenth of a millisecond, and
-  v1 puts no limit on how many it asks.
+  v1 puts no limit on how many it asks. It can also hold a connection open
+  without finishing a request, for up to 40 seconds each, and enough of those
+  keep a grange from answering anyone until they end (R8.12 bounds what a
+  grange gives them). That is one more reason the port is opened only on a
+  network its user trusts (R9.22).
 
 ### 9.3 Privacy
 
@@ -3689,6 +3712,11 @@ for that reason.
 - What program a lead agent is in the first rollout: farm with a key, or the
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
+- Whether `groups` in `/v1/mesh` should still name every group a grange
+  carries (R5.20), now that a call is answered for its own group alone and a
+  refusal names no other group (decision 99, R5.42). As it stands a key signed
+  into one group learns the names of the others its grange carries, and
+  nothing else of them. Don's to say.
 - Whether Docker Desktop for Mac publishes the port on one address of the
   machine, as Docker Engine on Linux does. The check by hand of R10.9 settles
   it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
@@ -4037,4 +4065,17 @@ for that reason.
   for a view, `group_not_carried` are gone. Three things work differently for
   whoever calls: `/v1/agents` gives one group; a put under a removed key is
   refused with 401 before the statement is looked at; and
-  `tools/query_server.py` gives way to `tools/grange_call.py`.
+  `tools/query_server.py` gives way to `tools/grange_call.py`. From the build,
+  the same day: the tool of R8.16 signs its read first, prints a line before
+  each prompt, and signs a call again when its passphrase took more than 30
+  seconds; the program of R8.17 learns its key serial from a refusal when it is
+  told none; the program of R8.19 takes the entry file in place of the group,
+  the kind, the id, and the serial, and can print the headers and send nothing;
+  the request target is signed and matched byte for byte (R5.45); `group=` on
+  `/v1/agents` is held to the call's group as on the two views (R5.5); in a
+  trimmed answer the statements go before read-only agents' entries (R5.17);
+  and R8.18 says what compose itself refuses. The examples of 4.6 and 5.6 now
+  say that Bob's lead agent has an entry, which their steps 7 and 3 need, and
+  R4.21 and the example of R5.42 that a clock more than a minute off has the
+  call itself refused. R9.24 records that a caller with no key can hold
+  connections open.
