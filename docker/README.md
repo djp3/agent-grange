@@ -1,6 +1,7 @@
 # agent-grange: the service
 
-One grange runs on each developer's machine. A **lead agent**, such as
+A developer runs a grange on their machine, or as many granges as they want,
+each with an id of its own. A **lead agent**, such as
 **agent-farm**, signs a statement of its agents and puts it to any grange of
 its group. Granges check the signature, gossip the statement to each other
 over a Tailscale tailnet run by headscale, serve the merged picture to
@@ -42,7 +43,8 @@ has the key refuses it: you are in nobody's list, and your board stays empty.
 `rejected.superuser`. A team with several groups sets `GRANGE_GROUPS` in place
 of the one key (see [Configuration](#configuration)).
 
-`GRANGE_ID` is your id on every board: 1 to 56 lowercase letters, digits, or
+`GRANGE_ID` is this grange's id in the mesh, and no two granges may share
+one: 1 to 56 lowercase letters, digits, or
 hyphens, not starting or ending with a hyphen. `make up` builds the image,
 checks `.env`, starts the sidecar, which joins the tailnet with the key (no
 browser, no approval), then the grange, and waits until both are healthy. An

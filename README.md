@@ -1,13 +1,19 @@
 # agent-grange
 
-The communication plane for three programs: **agent-farm**, which watches each
-developer's Claude Code sessions; **agent-frolic**, the team's board of pull
-requests; and **agent-grange-viz**, a dashboard of the mesh itself. Each
-developer runs one grange. A lead agent, such as farm, signs a statement of its
-agents and puts it to any grange of its group. Granges check the signature,
-gossip the statement to each other over a Tailscale tailnet run by headscale,
-serve the merged picture to frolic, and show grange-viz how the mesh and its
-own Tailscale sidecar are doing. A grange checks signatures and signs nothing.
+The communication plane for three programs:
+
+- **agent-farm**, which watches each developer's Claude Code and Codex
+  sessions and reports the ones the developer picks;
+- **agent-frolic**, the team's board of pull requests;
+- **agent-grange-viz**, a dashboard of the mesh itself.
+
+A developer runs one grange, or as many as they want, and no grange has a key.
+What a developer holds is the key of a lead agent, such as farm. The lead agent
+signs a statement of its agents and puts it to any grange of its group. Granges
+check the signature, gossip the statement to each other over a Tailscale tailnet
+run by headscale, serve the merged picture to frolic, and show grange-viz how
+the mesh and its own Tailscale sidecar are doing. A grange checks signatures and
+signs nothing.
 
 The current release is **1.2.0**. Its [release notes](../../releases/tag/v1.2.0)
 say what changed and what it breaks.
@@ -42,11 +48,14 @@ Three layers, each answering a different question.
 
 ## The words
 
+- **Grange**: checks signatures and carries what passes. A developer runs one,
+  or as many as they want, each with an id of its own. None of them has a key.
 - **Group**: a mesh of its own, with its own granges, lead agents, and super
   user. A grange carries up to 16.
 - **Super user**: one for each group. Makes a key pair for each lead agent and
   signs the public half.
 - **Lead agent**: a program that speaks for some agents, such as agent-farm.
+  Its private key is the one key a developer holds.
 - **Statement**: a lead agent's signed list of its agents. It expires at a time
   the lead agent names, at most 72 hours ahead, and the agents leave every
   board then unless the lead agent has signed again.
