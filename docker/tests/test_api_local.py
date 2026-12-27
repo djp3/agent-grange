@@ -70,8 +70,8 @@ REFUSALS = {
 STATEMENT_ONLY = {"no_key_entry", "key_removed", "key_serial_mismatch", "expired", "expires_too_far_ahead",
                   "not_newer"}
 ENTRY_ONLY = {"key_serial_lower"}
-REMOVAL_ONLY = {"key_serial_not_higher"}
-ENTRY_OR_REMOVAL = {"too_many_lead_agents"}
+REMOVAL_ONLY: set = set()
+ENTRY_OR_REMOVAL = {"key_serial_not_higher", "too_many_lead_agents"}
 STATEMENT_CODES = set(REFUSALS) - ENTRY_ONLY - REMOVAL_ONLY - ENTRY_OR_REMOVAL
 ENTRY_CODES = set(REFUSALS) - STATEMENT_ONLY - REMOVAL_ONLY
 REMOVAL_CODES = set(REFUSALS) - STATEMENT_ONLY - ENTRY_ONLY
@@ -957,17 +957,18 @@ class WhatARefusalSaysTest(Signed):
         seen = {self.assert_in_the_table(self.put_statement(stmt)) for stmt in statements}
         self.assertEqual(seen, STATEMENT_CODES - BEFORE_ANY_CHECK)
         entries = (self.boss.entry("alice-web", group="other"), self.boss.entry("alice-web", group="scratch"),
-                   self.outsider.entry("alice-web"), self.boss.entry("bob-docs", key_serial=2))
+                   self.outsider.entry("alice-web"), self.boss.entry("bob-docs", key_serial=2),
+                   self.boss.entry("dave-ops", key_serial=1))                # the serial of its removal (R4.23)
         seen = {self.assert_in_the_table(self.put_key(entry)) for entry in entries}
         self.assertEqual(seen, ENTRY_CODES - BEFORE_ANY_CHECK - {"too_many_lead_agents"})    # that one has its own test
 
     def test_the_table_has_a_row_for_each_route(self):
-        """R5.42: six rows are a statement's alone, one an entry's alone, one a
-        removal's alone, one an entry's or a removal's, and five are for all three."""
+        """R5.42: six rows are a statement's alone, one an entry's alone, none a
+        removal's alone, two an entry's or a removal's, and five are for all three."""
         self.assertEqual((len(REFUSALS), len(STATEMENT_ONLY), len(ENTRY_ONLY), len(REMOVAL_ONLY),
-                          len(ENTRY_OR_REMOVAL)), (14, 6, 1, 1, 1))
+                          len(ENTRY_OR_REMOVAL)), (14, 6, 1, 0, 2))
         self.assertEqual((len(STATEMENT_CODES), len(ENTRY_CODES), len(REMOVAL_CODES),
-                          len(STATEMENT_CODES & ENTRY_CODES & REMOVAL_CODES)), (11, 7, 7, 5))
+                          len(STATEMENT_CODES & ENTRY_CODES & REMOVAL_CODES)), (11, 8, 7, 5))
         self.assertEqual({status for status, _ in REFUSALS.values()}, {400, 403, 409, 413})
 
 
@@ -2223,7 +2224,7 @@ class HttpRefusalsTest(Http):
         self.assertEqual(seen, STATEMENT_CODES)
 
     def test_each_row_of_the_table_for_an_entry(self):
-        """Seven rows, and none of a statement's. The cap of R5.17 is reached through LocalApp, to save a
+        """Eight rows, and none of a statement's. The cap of R5.17 is reached through LocalApp, to save a
         thousand requests, and the entry beyond it is put over HTTP."""
         key = self.lead.signer.public
         seen = set()
@@ -2245,6 +2246,9 @@ class HttpRefusalsTest(Http):
         self.assertEqual(put(self.boss.entry("alice-web", public_key=key, key_serial=7)), (204, None))
         refused(put(self.boss.entry("alice-web", public_key=key, key_serial=6)), "key_serial_lower",
                 key_serial_remembered=7)
+        self.assertEqual(self.app.remove_key(self.boss.removal("alice-web", key_serial=8).to_json()), (204, None))
+        refused(put(self.boss.entry("alice-web", public_key=key, key_serial=8)), "key_serial_not_higher",
+                key_serial_remembered=8)                                  # the serial of the removal (R4.23)
         for i in range(999):
             self.assertEqual(self.app.put_key(self.boss.entry(f"lead-{i:04d}", public_key=key).to_json()),
                              (204, None))

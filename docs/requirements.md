@@ -532,7 +532,9 @@ The whole entry, with the super user key it verifies against, is in
   the same entry, whatever the bytes of its signature, and changes nothing. Two
   entries with one serial and different keys are equally current, which the
   super user avoids by never giving a second key a serial that a first has had
-  (R8.16). A grange that is put such an entry takes it in place of the one it
+  (R8.16). A removal is never one of two such entries (Don, 2026-12-27): it
+  gives way only to a higher serial (R4.23). A grange that is put such an
+  entry takes it in place of the one it
   remembers, drops the statement it holds as it does for a higher serial,
   since the key it now remembers did not sign it, and forgets the serials of
   the statements it had taken under the first key. The other granges keep the
@@ -594,9 +596,12 @@ The whole entry, with the super user key it verifies against, is in
   gossip, as any entry with a lower serial is. A removal bans nothing (Don,
   2026-12-26): the super user gives the lead agent a key again, the same key
   or another, by signing an entry with a serial higher still, and every grange
-  takes it in the removal's place. An entry with the serial of the removal and
-  a key is one of the two entries with one serial that R4.14 warns of, and the
-  tool of R8.16 never makes it. Example: Alice's lead agent `alice-web` has
+  takes it in the removal's place. An entry with a key and the serial of the
+  removal does not take its place (Don, 2026-12-27). Put, it is refused with
+  409 and the code `key_serial_not_higher` (R5.29). From gossip it is passed
+  over, as any entry whose serial is not higher is. So a grange that remembers
+  a removal keeps it until an entry with a higher serial comes, and the tool
+  of R8.16 never makes such an entry. Example: Alice's lead agent `alice-web` has
   the entry of 4.4, serial 1, and her machine is lost. Don signs a removal
   with serial 2 and sends it to his own grange. Within the 5 seconds of R6.14
   every grange remembers it, `alice-web` is on no board, and `/v1/mesh` lists
@@ -605,7 +610,9 @@ The whole entry, with the super user key it verifies against, is in
   401, `key_removed`, before the statement is looked at (R5.46). They put the
   entry of serial 1 again: 401 as well, since the call is signed with a
   removed key whatever it carries. A device with the grange tag that sends
-  either in a gossip message has both passed over (R5.41). A week later Alice
+  either in a gossip message has both passed over (R5.41). An entry for a key
+  with serial 2, the removal's own, put in a call the super user signs, is
+  refused too: 409, `key_serial_not_higher`. A week later Alice
   has a new machine. Don makes her a new key, which the tool signs with serial
   3, and every grange takes it; her lead agent signs with key serial 3 and is
   back on the boards.
@@ -998,7 +1005,7 @@ nothing unsigned puts an agent on a board.
   | 409 | `expires_too_far_ahead` | statement: it expires more than 72 hours ahead of this grange's clock | `expires_at`, `grange_clock` |
   | 409 | `not_newer` | statement: this grange has taken one as new or newer | `key_serial_taken`, `statement_serial_taken`: those of the newest it has taken |
   | 409 | `key_serial_lower` | entry: its serial is lower than the one remembered | `key_serial_remembered` |
-  | 409 | `key_serial_not_higher` | removal: its serial is not higher than the one remembered, and it is not the removal remembered | `key_serial_remembered` |
+  | 409 | `key_serial_not_higher` | entry or removal: a removal's serial is not higher than the one remembered, and it is not the removal remembered; an entry has the serial of the removal remembered | `key_serial_remembered` |
   | 409 | `too_many_lead_agents` | entry or removal of a lead agent: it would be one lead agent more than the cap of R5.17 | `lead_agents_remembered` |
   | 409 | `too_many_read_only_agents` | entry or removal of a read-only agent: it would be one read-only agent more than the cap of R5.17 | `read_only_agents_remembered` |
 
@@ -1945,7 +1952,8 @@ route answers 503 while the image is stale (R5.16).
   with 413. It is a well-formed entry (R4.11), or 400. Its
   group is the group the call is signed for, or 403 (R5.47). It is verified
   (R4.12), or 403. Its serial is not lower than that of the entry this
-  grange remembers for the same lead agent (R4.14), or 409. It is for a lead
+  grange remembers for the same lead agent (R4.14), or 409, and higher when
+  that entry is a removal (R4.23), or 409. It is for a lead
   agent this grange remembers an entry for, or there is room for one more
   under the cap of R5.17, or 409, which is counted as R5.17 says. Which lead agent the entry is for does not
   matter. A read-only agent's entry is taken by the same checks, held against
@@ -2852,8 +2860,24 @@ private key comes from. Its entry file has the middle three (R8.16).
     lead agent in that group: in what the local grange remembers (the entry
     itself, from `/v1/mesh/gossip`), and in the
     entry files already under `OUT=`, which count because a grange forgets on a
-    restart. When that entry has the public key that is being signed, the
-    serial is that entry's own (Don, 2026-12-23). A lead agent names its key's
+    restart. What the local grange remembers counts only when it has heard
+    from the rest of the group (Don, 2026-12-27). Before it works out a serial,
+    the tool reads `gossip` and `peers` in `/v1/mesh` (R5.20). When a peer may
+    carry the group (its `carries` is not `false`) and the local grange has had
+    no successful exchange about the group in the last 30 seconds
+    (`last_ok_age_s`), it may not know the newest entry. An entry or removal
+    given a serial worked out from it could then share that serial with one
+    the other granges hold, and they would pass it over (R4.14). The tool waits
+    up to 15 seconds for an exchange. If none comes, it stops before it makes
+    or signs anything, and says why and that `SERIAL=` may be given instead,
+    higher than any serial the lead agent has had. With `SERIAL=` given it does
+    not wait. Example: Don's laptop has been off the tailnet for an hour, and
+    the entry for `alice-web` with serial 2 was signed on his other machine.
+    His grange remembers serial 1, and there is no file for serial 2 under
+    `OUT=`, so a removal would get serial 2, which every other grange would
+    pass over. The tool waits 15 seconds, sees no exchange, and stops with
+    nothing signed. When the newest entry has the public key that is being
+    signed, the serial is that entry's own (Don, 2026-12-23). A lead agent names its key's
     serial in each statement (R4.17), so an entry made again for a key that has
     not changed must not move the serial, or every statement the lead agent
     signs would be refused until it signed with the new one. When that entry
@@ -3578,15 +3602,17 @@ for that reason.
 | 88 | how a removal is sent and written (Don, 2026-12-26) | `DELETE /v1/key` with the removal as its body (R5.43); `"public_key": null` in the signed fields; and `make remove-key`, which signs one and sends it (R8.16) | `PUT /v1/key` taking a removal as one more entry, and `PUT /v1/key/removal`; a field `key_removed` or `removed` in place of `public_key`; the route alone, with the command left for later |
 | 89 | the names a removal brings (Don, 2026-12-26) | `public_key_hash` for each lead agent in `/v1/mesh`, `null` after a removal (R5.20); the refusal codes `key_removed` for a statement and `key_serial_not_higher` for a removal (R5.42) | `key_removed` or `has_public_key` as a true or false field in `/v1/mesh`; `no_key_entry` and `key_serial_lower`, the codes there were, used for these too |
 | 90 | the release and the protocol number (Don, 2026-12-26) | release 1.3.0, with `proto` 4, so that granges of two releases refuse each other with 409 and count it (R5.11) | `proto` left at 3, where a grange of 1.2.0 refuses a message with a removal in it as malformed |
-| 91 | who may call a grange's local API (Don, 2026-12-27) | every call is signed by a key the grange can check, a lead agent's, a read-only agent's, or its group's super user's, and always, whatever address the port is published on (R3.13, R5.44 to R5.46). The grange's own health check is the one call answered unsigned (R5.48) | no authentication, as up to release 1.3.0, where any process on the machine read the board (R9.9); a signature asked of calls from other machines alone, which a grange cannot tell from its own machine's on Docker Desktop for Mac, and which leaves two ways in to keep right |
-| 92 | a key for a program that only reads (Don, 2026-12-27) | a read-only agent: a key for each such program, the same ML-DSA-44 key a lead agent has, signed by the same super user, in an entry of its own kind; a grange refuses it every call that writes (R3.14, R4.24, R5.47) | one key shared by every reader, which cannot be taken from one of them alone; a reader calling under its user's lead agent's key, which also puts statements; another kind of signature for readers |
-| 93 | a ping under a read-only agent's key (Don, 2026-12-27) | allowed: it changes nothing a grange holds, and grange-viz sends it (R5.47) | refused as a call that is not a read, which leaves grange-viz needing a lead agent's key |
-| 94 | reaching a grange from another machine (Don, 2026-12-27) | the port the grange already publishes, opened by `GRANGE_PUBLISH_ADDRESS` in `.env` and closed unless that is set (R8.18) | a second listener on the tailnet with a rule of its own at the control server, which was the first plan and not what Don meant; grange-viz reaching another machine's grange through an SSH tunnel only, as decided on 2026-12-03 |
-| 95 | what a signed call leaves unprotected (Don, 2026-12-27) | the answer is neither encrypted nor signed, and that is recorded as a limit: the port is opened only on a network its user trusts (R9.22) | TLS on the port, which puts a certificate's private key in a grange (R3.11) and still leaves a caller to tell one grange's certificate from another's |
-| 96 | how a call is signed (2026-12-27; proposed) | six headers and a signed text of nine lines with a first line of its own, checked for every call, with the time of signing held to 60 seconds either way (R5.44 to R5.46) | a sign-in answered with a token, which a grange would have to make and remember (R3.11); the signed fields as JSON in one header; a list of calls already seen, to refuse one sent twice |
-| 97 | what a call is answered for (2026-12-27; proposed) | the group it is signed for and no other: `/v1/agents` gives that one group, `group=` may only repeat it, and a refusal names no other group (R5.5, R5.19, R5.47) | every group a grange carries to any key it can check, so that a key signed by one group's super user reads the board of another |
-| 98 | read-only agents among the keys a grange remembers (2026-12-27; proposed) | named apart from lead agents, each kind with its own ids, serials, and cap; a first line of its own in the signed text; carried by gossip in `key_entries`, with `read_only_agent_digest` beside the digest of lead agents (R4.24, R5.40) | one list of ids with a field that says the kind, where an entry of one kind could replace or remove the other's; entries of read-only agents kept by the one grange they were put to, where a removal reaches no other |
-| 99 | the release and the protocol number (2026-12-27; proposed) | release 1.4.0, with `proto` 5, since a message carries `read_only_agent_digest`, and entries that a grange of 1.3.0 refuses as malformed | `proto` left at 4 |
+| 91 | when the key tool counts what the local grange remembers (Don, 2026-12-27; found in the review of the change) | only when the local grange has had a successful exchange about the group in the last 30 seconds, or no peer may carry the group; otherwise it waits up to 15 seconds and then stops before it makes or signs anything, unless `SERIAL=` is given (R8.16) | counting it always, as the change first had it, where a grange cut off from the group could lead the tool to give a removal a serial that the other granges already hold, so that they pass it over while the super user is told it is spreading; saying so and signing all the same; stopping only for a grange that remembers nothing for the lead agent |
+| 92 | what an entry with a key and the serial of a removal does (Don, 2026-12-27; found in the review of the change) | it does not take the removal's place: put, it is refused with 409 and `key_serial_not_higher`, and from gossip it is passed over, so a removal gives way only to a higher serial (R4.14, R4.23, R5.29, R5.42) | taken in the removal's place as the one put last, as the change first had it, which gave the lead agent its key back on the grange it was put to while every other grange kept the removal; a refusal code of its own |
+| 93 | who may call a grange's local API (Don, 2026-12-27) | every call is signed by a key the grange can check, a lead agent's, a read-only agent's, or its group's super user's, and always, whatever address the port is published on (R3.13, R5.44 to R5.46). The grange's own health check is the one call answered unsigned (R5.48) | no authentication, as up to release 1.3.0, where any process on the machine read the board (R9.9); a signature asked of calls from other machines alone, which a grange cannot tell from its own machine's on Docker Desktop for Mac, and which leaves two ways in to keep right |
+| 94 | a key for a program that only reads (Don, 2026-12-27) | a read-only agent: a key for each such program, the same ML-DSA-44 key a lead agent has, signed by the same super user, in an entry of its own kind; a grange refuses it every call that writes (R3.14, R4.24, R5.47) | one key shared by every reader, which cannot be taken from one of them alone; a reader calling under its user's lead agent's key, which also puts statements; another kind of signature for readers |
+| 95 | a ping under a read-only agent's key (Don, 2026-12-27) | allowed: it changes nothing a grange holds, and grange-viz sends it (R5.47) | refused as a call that is not a read, which leaves grange-viz needing a lead agent's key |
+| 96 | reaching a grange from another machine (Don, 2026-12-27) | the port the grange already publishes, opened by `GRANGE_PUBLISH_ADDRESS` in `.env` and closed unless that is set (R8.18) | a second listener on the tailnet with a rule of its own at the control server, which was the first plan and not what Don meant; grange-viz reaching another machine's grange through an SSH tunnel only, as decided on 2026-12-03 |
+| 97 | what a signed call leaves unprotected (Don, 2026-12-27) | the answer is neither encrypted nor signed, and that is recorded as a limit: the port is opened only on a network its user trusts (R9.22) | TLS on the port, which puts a certificate's private key in a grange (R3.11) and still leaves a caller to tell one grange's certificate from another's |
+| 98 | how a call is signed (2026-12-27; proposed) | six headers and a signed text of nine lines with a first line of its own, checked for every call, with the time of signing held to 60 seconds either way (R5.44 to R5.46) | a sign-in answered with a token, which a grange would have to make and remember (R3.11); the signed fields as JSON in one header; a list of calls already seen, to refuse one sent twice |
+| 99 | what a call is answered for (2026-12-27; proposed) | the group it is signed for and no other: `/v1/agents` gives that one group, `group=` may only repeat it, and a refusal names no other group (R5.5, R5.19, R5.47) | every group a grange carries to any key it can check, so that a key signed by one group's super user reads the board of another |
+| 100 | read-only agents among the keys a grange remembers (2026-12-27; proposed) | named apart from lead agents, each kind with its own ids, serials, and cap; a first line of its own in the signed text; carried by gossip in `key_entries`, with `read_only_agent_digest` beside the digest of lead agents (R4.24, R5.40) | one list of ids with a field that says the kind, where an entry of one kind could replace or remove the other's; entries of read-only agents kept by the one grange they were put to, where a removal reaches no other |
+| 101 | the release and the protocol number (2026-12-27; proposed) | release 1.4.0, with `proto` 5, since a message carries `read_only_agent_digest`, and entries that a grange of 1.3.0 refuses as malformed | `proto` left at 4 |
 
 ## 12. Open items
 
@@ -3948,7 +3974,16 @@ for that reason.
   R4.11, R4.12, R4.14, R4.17, R5.1, R5.29, R5.30, R5.33, R5.36, R5.41, R5.42,
   R8.16, R9.17, R10.1, R10.2, and R10.8, and the term `removal`. R9.17 no
   longer says that an entry cannot be withdrawn, and says what a removal does
-  not survive: every grange of the group restarting.
+  not survive: every grange of the group restarting. From the review of the
+  change, on 2026-12-27: the tool of R8.16 counts what the local grange
+  remembers only when that grange has heard from the rest of the group in the
+  last 30 seconds, waits up to 15 seconds for it otherwise, and then stops
+  with nothing signed, so that a grange cut off from the group cannot lead it
+  to give a serial the other granges already hold (decision 91). And a
+  removal gives way only to a higher serial: an entry with a key and the
+  removal's serial is refused when put, 409 `key_serial_not_higher`, where it
+  had taken the removal's place as the one put last (R4.14, R4.23, R5.29,
+  R5.42; decision 92).
 - **2026-12-27, signed calls, read-only agents, and the opened port.** A draft
   for release 1.4.0, not yet approved. Don asked for a grange that takes calls
   from other machines, with every call signed by a key the grange can check,
@@ -3958,9 +3993,9 @@ for that reason.
   the port open or closed; the keys are the same ML-DSA-44 keys farm signs
   with, and a grange refuses them every call that writes; a read-only agent's
   key may send a ping; and unencrypted answers are a recorded limit (decisions
-  91 to 95). Proposed, for him to approve or change: how a call is signed, that
+  93 to 97). Proposed, for him to approve or change: how a call is signed, that
   a call is answered for its own group alone, how read-only agents' entries are
-  kept and carried, the names, and the release number (decisions 96 to 99, and
+  kept and carried, the names, and the release number (decisions 98 to 101, and
   section 12). New R3.13, R3.14, R4.24, R5.44 to R5.48 with section 5.7 and its
   example, R8.18, R8.19, R9.22 to R9.24, and R10.9. Changed: sections 1 and 2,
   R3.3, R3.7, R3.10, R4.11, R4.12, R4.14, R4.21, R4.23, the example of 4.6,
