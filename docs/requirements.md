@@ -485,7 +485,9 @@ The whole entry, with the super user key it verifies against, is in
   the same entry, whatever the bytes of its signature, and changes nothing. Two
   entries with one serial and different keys are equally current, which the
   super user avoids by never giving a second key a serial that a first has had
-  (R8.16). A grange that is put such an entry takes it in place of the one it
+  (R8.16). A removal is never one of two such entries (Don, 2026-12-27): it
+  gives way only to a higher serial (R4.23). A grange that is put such an
+  entry takes it in place of the one it
   remembers, drops the statement it holds as it does for a higher serial,
   since the key it now remembers did not sign it, and forgets the serials of
   the statements it had taken under the first key. The other granges keep the
@@ -547,15 +549,20 @@ The whole entry, with the super user key it verifies against, is in
   gossip, as any entry with a lower serial is. A removal bans nothing (Don,
   2026-12-26): the super user gives the lead agent a key again, the same key
   or another, by signing an entry with a serial higher still, and every grange
-  takes it in the removal's place. An entry with the serial of the removal and
-  a key is one of the two entries with one serial that R4.14 warns of, and the
-  tool of R8.16 never makes it. Example: Alice's lead agent `alice-web` has
+  takes it in the removal's place. An entry with a key and the serial of the
+  removal does not take its place (Don, 2026-12-27). Put, it is refused with
+  409 and the code `key_serial_not_higher` (R5.29). From gossip it is passed
+  over, as any entry whose serial is not higher is. So a grange that remembers
+  a removal keeps it until an entry with a higher serial comes, and the tool
+  of R8.16 never makes such an entry. Example: Alice's lead agent `alice-web` has
   the entry of 4.4, serial 1, and her machine is lost. Don signs a removal
   with serial 2 and sends it to his own grange. Within the 5 seconds of R6.14
   every grange remembers it, `alice-web` is on no board, and `/v1/mesh` lists
   it with `key_serial` 2 and a `public_key_hash` of `null`. Whoever has the
   machine puts a statement signed with the old key: 409, `key_removed`. They
-  put the entry of serial 1 again: 409, `key_serial_lower`. A week later Alice
+  put the entry of serial 1 again: 409, `key_serial_lower`. An entry for a key
+  with serial 2, the removal's own, is refused too: 409,
+  `key_serial_not_higher`. A week later Alice
   has a new machine. Don makes her a new key, which the tool signs with serial
   3, and every grange takes it; her lead agent signs with key serial 3 and is
   back on the boards.
@@ -848,7 +855,7 @@ puts an agent on a board.
   | 409 | `expires_too_far_ahead` | statement: it expires more than 72 hours ahead of this grange's clock | `expires_at`, `grange_clock` |
   | 409 | `not_newer` | statement: this grange has taken one as new or newer | `key_serial_taken`, `statement_serial_taken`: those of the newest it has taken |
   | 409 | `key_serial_lower` | entry: its serial is lower than the one remembered | `key_serial_remembered` |
-  | 409 | `key_serial_not_higher` | removal: its serial is not higher than the one remembered, and it is not the removal remembered | `key_serial_remembered` |
+  | 409 | `key_serial_not_higher` | entry or removal: a removal's serial is not higher than the one remembered, and it is not the removal remembered; an entry has the serial of the removal remembered | `key_serial_remembered` |
   | 409 | `too_many_lead_agents` | entry or removal: it would be one lead agent more than the cap of R5.17 | `lead_agents_remembered` |
 
   The checks come in the order of R5.1, R5.29, and R5.43, so a refusal names
@@ -1744,7 +1751,8 @@ is stale (R5.16).
   with 413 before it is read. It is a well-formed entry (R4.11), or 400. This
   grange carries the entry's group, with a super user key for it, or 409. It is
   verified (R4.12), or 403. Its serial is not lower than that of the entry this
-  grange remembers for the same lead agent (R4.14), or 409. It is for a lead
+  grange remembers for the same lead agent (R4.14), or 409, and higher when
+  that entry is a removal (R4.23), or 409. It is for a lead
   agent this grange remembers an entry for, or there is room for one more
   under the cap of R5.17, or 409, which is counted as R5.17 says. Which lead agent the entry is for does not
   matter. A removal (R4.23) is not put here: it is refused with 400, and the
@@ -2395,8 +2403,24 @@ lists is its concern (R5.4).
     lead agent in that group: in what the local grange remembers (`lead_agents`
     in `/v1/mesh`, and the entry itself from `/v1/mesh/gossip`), and in the
     entry files already under `OUT=`, which count because a grange forgets on a
-    restart. When that entry has the public key that is being signed, the
-    serial is that entry's own (Don, 2026-12-23). A lead agent names its key's
+    restart. What the local grange remembers counts only when it has heard
+    from the rest of the group (Don, 2026-12-27). Before it works out a serial,
+    the tool reads `gossip` and `peers` in `/v1/mesh` (R5.20). When a peer may
+    carry the group (its `carries` is not `false`) and the local grange has had
+    no successful exchange about the group in the last 30 seconds
+    (`last_ok_age_s`), it may not know the newest entry. An entry or removal
+    given a serial worked out from it could then share that serial with one
+    the other granges hold, and they would pass it over (R4.14). The tool waits
+    up to 15 seconds for an exchange. If none comes, it stops before it makes
+    or signs anything, and says why and that `SERIAL=` may be given instead,
+    higher than any serial the lead agent has had. With `SERIAL=` given it does
+    not wait. Example: Don's laptop has been off the tailnet for an hour, and
+    the entry for `alice-web` with serial 2 was signed on his other machine.
+    His grange remembers serial 1, and there is no file for serial 2 under
+    `OUT=`, so a removal would get serial 2, which every other grange would
+    pass over. The tool waits 15 seconds, sees no exchange, and stops with
+    nothing signed. When the newest entry has the public key that is being
+    signed, the serial is that entry's own (Don, 2026-12-23). A lead agent names its key's
     serial in each statement (R4.17), so an entry made again for a key that has
     not changed must not move the serial, or every statement the lead agent
     signs would be refused until it signed with the new one. When that entry
@@ -2975,6 +2999,8 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 | 88 | how a removal is sent and written (Don, 2026-12-26) | `DELETE /v1/key` with the removal as its body (R5.43); `"public_key": null` in the signed fields; and `make remove-key`, which signs one and sends it (R8.16) | `PUT /v1/key` taking a removal as one more entry, and `PUT /v1/key/removal`; a field `key_removed` or `removed` in place of `public_key`; the route alone, with the command left for later |
 | 89 | the names a removal brings (Don, 2026-12-26) | `public_key_hash` for each lead agent in `/v1/mesh`, `null` after a removal (R5.20); the refusal codes `key_removed` for a statement and `key_serial_not_higher` for a removal (R5.42) | `key_removed` or `has_public_key` as a true or false field in `/v1/mesh`; `no_key_entry` and `key_serial_lower`, the codes there were, used for these too |
 | 90 | the release and the protocol number (Don, 2026-12-26) | release 1.3.0, with `proto` 4, so that granges of two releases refuse each other with 409 and count it (R5.11) | `proto` left at 3, where a grange of 1.2.0 refuses a message with a removal in it as malformed |
+| 91 | when the key tool counts what the local grange remembers (Don, 2026-12-27; found in the review of the change) | only when the local grange has had a successful exchange about the group in the last 30 seconds, or no peer may carry the group; otherwise it waits up to 15 seconds and then stops before it makes or signs anything, unless `SERIAL=` is given (R8.16) | counting it always, as the change first had it, where a grange cut off from the group could lead the tool to give a removal a serial that the other granges already hold, so that they pass it over while the super user is told it is spreading; saying so and signing all the same; stopping only for a grange that remembers nothing for the lead agent |
+| 92 | what an entry with a key and the serial of a removal does (Don, 2026-12-27; found in the review of the change) | it does not take the removal's place: put, it is refused with 409 and `key_serial_not_higher`, and from gossip it is passed over, so a removal gives way only to a higher serial (R4.14, R4.23, R5.29, R5.42) | taken in the removal's place as the one put last, as the change first had it, which gave the lead agent its key back on the grange it was put to while every other grange kept the removal; a refusal code of its own |
 
 ## 12. Open items
 
@@ -3308,4 +3334,13 @@ makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
   R4.11, R4.12, R4.14, R4.17, R5.1, R5.29, R5.30, R5.33, R5.36, R5.41, R5.42,
   R8.16, R9.17, R10.1, R10.2, and R10.8, and the term `removal`. R9.17 no
   longer says that an entry cannot be withdrawn, and says what a removal does
-  not survive: every grange of the group restarting.
+  not survive: every grange of the group restarting. From the review of the
+  change, on 2026-12-27: the tool of R8.16 counts what the local grange
+  remembers only when that grange has heard from the rest of the group in the
+  last 30 seconds, waits up to 15 seconds for it otherwise, and then stops
+  with nothing signed, so that a grange cut off from the group cannot lead it
+  to give a serial the other granges already hold (decision 91). And a
+  removal gives way only to a higher serial: an entry with a key and the
+  removal's serial is refused when put, 409 `key_serial_not_higher`, where it
+  had taken the removal's place as the one put last (R4.14, R4.23, R5.29,
+  R5.42; decision 92).

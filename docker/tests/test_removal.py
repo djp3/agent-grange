@@ -327,6 +327,24 @@ class AfterARemovalTest(Removing):
         self.assertEqual(self.kept(), before)
         self.assertEqual(self.s.key_entry(GROUP, "alice-web"), self.removal)
 
+    def test_a_key_with_the_removals_serial_is_refused_when_put_and_passed_over_from_gossip(self):
+        """R4.14, R4.23, R5.29 (decision 92): a removal gives way only to a higher serial. An entry signed with
+        the removal's serial, for the removed key or another, does not take its place on this grange."""
+        before = self.kept()
+        for public_key in (self.lead.signer.public, self.outsider.public):
+            entry = self.boss.entry("alice-web", public_key=public_key, key_serial=2)
+            self.assertTrue(entry.verified_by(self.boss.public))
+            refusal = self.refusal(self.s.put_key, entry)
+            self.assertEqual((refusal.status, refusal.reason, refusal.detail),
+                             (409, "key_serial_not_higher", {"key_serial_remembered": 2}))
+            self.assertEqual(self.s.take_push(message(entries=[entry]), SOURCE), 0)
+        self.assertEqual(self.kept(), before)
+        self.assertEqual(self.s.key_entry(GROUP, "alice-web"), self.removal)
+        self.assertIsNone(self.row()["public_key_hash"])
+        refusal = self.refusal(self.s.put_statement,
+                               self.lead.signer.statement("alice-web", 6, self.later(), [], key_serial=2))
+        self.assertEqual(refusal.reason, "key_removed")
+
     def test_what_is_passed_over_is_passed_over_unchecked(self):
         """R5.41: an older entry, or a removal that is not newer, with a signature that would not check."""
         forged_entry = self.outsider.entry("alice-web", key_serial=1)
@@ -633,6 +651,20 @@ class HttpRemovalTest(Http):
         self.assertEqual(seen, REMOVAL_CODES)
         self.assertEqual(self.remove(self.boss.removal("alice-web", key_serial=8).to_json()), (204, None))
 
+    def test_a_key_with_the_serial_of_the_removal_is_409_key_serial_not_higher(self):
+        """R5.29, R5.42, the example of R4.23: put after the removal, an entry for a key with the removal's
+        serial is refused with its code and changes nothing; one with a higher serial is taken."""
+        self.assertEqual(self.put("/v1/key", self.lead.entry.to_json()), (204, None))
+        self.assertEqual(self.remove(self.lead.removal().to_json()), (204, None))
+        tied = self.boss.entry("alice-web", public_key=self.lead.signer.public, key_serial=2)
+        self.assert_refusal(self.put("/v1/key", tied.to_json()), "key_serial_not_higher", key_serial_remembered=2)
+        row = self.request("GET", "/v1/mesh?group=default")[1]["lead_agents"][0]
+        self.assertEqual((row["key_serial"], row["public_key_hash"]), (2, None))
+        higher = self.boss.entry("alice-web", public_key=self.lead.signer.public, key_serial=3)
+        self.assertEqual(self.put("/v1/key", higher.to_json()), (204, None))
+        row = self.request("GET", "/v1/mesh?group=default")[1]["lead_agents"][0]
+        self.assertEqual((row["key_serial"], row["public_key_hash"]), (3, keys.key_hash(self.lead.signer.public)))
+
     def test_a_removal_put_with_put_is_malformed_and_names_the_route(self):
         """R5.29: 400, and the words name `DELETE /v1/key`."""
         answer = self.put("/v1/key", self.lead.removal().to_json())
@@ -670,7 +702,7 @@ class HttpRemovalTest(Http):
 
     def test_the_route_can_give_none_of_a_statements_codes(self):
         self.assertEqual(REMOVAL_CODES & (STATEMENT_CODES - ENTRY_CODES), set())
-        self.assertIn("key_serial_not_higher", REMOVAL_CODES - ENTRY_CODES)
+        self.assertIn("key_serial_not_higher", (REMOVAL_CODES & ENTRY_CODES) - STATEMENT_CODES)   # and an entry's
 
 
 if __name__ == "__main__":

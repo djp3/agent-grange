@@ -56,6 +56,11 @@ from grange.model import KeyEntry, ValidationError, parse_key_entry  # noqa: E40
 DEFAULT_OUT = Path("~/agent-grange-keys")
 DEFAULT_PORT = 7788
 OPENSSL_NEEDED = (3, 5)
+# R8.16: what the local grange remembers counts when it has heard from the rest of the group this lately,
+# and the tool waits this long for that before it stops.
+HEARD_SECONDS = 30.0
+GROUP_WAIT_SECONDS = 15.0
+GROUP_POLL_SECONDS = 0.5
 # What stands before the 1312 bytes of an ML-DSA-44 public key in the form `openssl` writes it.
 SPKI_HEAD = bytes.fromhex("30820532300b06096086480165030403110382052100")
 
@@ -242,6 +247,28 @@ class Grange:
                 return item
         return None
 
+    def out_of_touch(self, group: str) -> Optional[str]:
+        """R8.16: why what the grange remembers of a group cannot be counted
+        on yet, in words that follow "the grange at <url>", or None when it
+        can. It can when the grange has had a successful exchange about the
+        group in the last HEARD_SECONDS (`last_ok_age_s` in /v1/mesh), or when
+        no peer it knows of may carry the group (every `carries` false, or no
+        peer). None too when it does not answer: then nothing is put either,
+        and the tool says so when it tries."""
+        status, mesh = self._ask("GET", "/v1/mesh?group=" + urllib.parse.quote(group, safe=""))
+        if status != 200 or not isinstance(mesh, dict):
+            return None
+        gossip = mesh.get("gossip") if isinstance(mesh.get("gossip"), dict) else {}
+        age = gossip.get("last_ok_age_s")
+        if isinstance(age, (int, float)) and not isinstance(age, bool) and age <= HEARD_SECONDS:
+            return None
+        peers = mesh.get("peers") if isinstance(mesh.get("peers"), list) else []
+        if not any(isinstance(p, dict) and p.get("carries") is not False for p in peers):
+            return None
+        if isinstance(age, (int, float)) and not isinstance(age, bool):
+            return f"last heard from another grange of {group!r} {age:.0f} seconds ago"
+        return f"has not heard from another grange of {group!r} since it started"
+
     def remembered_entry(self, group: str, lead: str) -> Optional[KeyEntry]:
         """The key entry the grange remembers for a lead agent, whole, from
         /v1/mesh/gossip (R5.36). None when it remembers none, or does not answer."""
@@ -317,6 +344,31 @@ def entries_on_file(directory: Path, group: str, lead: str) -> list:
         if entry.lead_agent == lead and entry.group == group:
             found.append(entry)
     return found
+
+
+def wait_for_the_group(grange: Grange, group: str, lead: str) -> None:
+    """R8.16: before a serial is worked out from what the local grange
+    remembers, that grange has to have heard from the rest of the group, or
+    it may not know the newest entry, and a serial worked out from it could
+    be one the other granges already hold, which they would pass over (R4.14).
+    Waits up to GROUP_WAIT_SECONDS for that, and stops when it does not come."""
+    why = grange.out_of_touch(group)
+    if why is None:
+        return
+    say(f"the grange at {grange.url} {why}; waiting up to {GROUP_WAIT_SECONDS:g} seconds for it to hear from "
+        "the group, so that it knows the newest entry")
+    deadline = time.monotonic() + GROUP_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        time.sleep(max(0.0, min(GROUP_POLL_SECONDS, deadline - time.monotonic())))
+        why = grange.out_of_touch(group)
+        if why is None:
+            say("it has heard from the group; going on")
+            return
+    raise Stop(f"the grange at {grange.url} {why}, so it may not know the newest entry for {lead}, and a serial "
+               f"worked out from it could be one the other granges of {group!r} already hold, which they would "
+               "pass over. Nothing was made or signed. Run it again once the grange is back in touch with the "
+               f"group (`last_ok_age_s` under `gossip` in /v1/mesh), or give SERIAL=, higher than any serial "
+               f"{lead} has had.")
 
 
 def serial_for(given: Optional[int], grange: Grange, directory: Path, group: str, lead: str,
@@ -569,6 +621,8 @@ def main(argv=None) -> int:
         grange = Grange(args.grange_url or f"http://127.0.0.1:{port}")
         args.directory = key_directory(args.out, args.group, args.id)
         with one_at_a_time(args.directory, args.id):
+            if args.serial is None:                     # a serial given is the super user's word (R8.16)
+                wait_for_the_group(grange, args.group, args.id)
             command = {"new-key": new_key, "reload-key": reload_key, "remove-key": remove_key}[args.command]
             return command(args, openssl, env, grange)
     except Stop as stop:

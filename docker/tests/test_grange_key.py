@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -996,6 +997,101 @@ class RemoveKeyTest(ToolCase):
         self.assertEqual((code, asked, self.remembered()), (0, 1, [("alice-web", 2)]), shown)
         for secret in (*PASSPHRASES.values(), "PRIVATE KEY", *inside(self.superuser)):
             self.assertNotIn(secret, shown)
+
+
+@toolsupport.needs_the_host
+class HeardFromTheGroupTest(ToolCase):
+    """R8.16, decision 91: what the local grange remembers counts only when it has had a successful exchange
+    about the group in the last 30 seconds, or no peer may carry the group. Otherwise the tool waits up to 15
+    seconds for an exchange, and then stops before it makes or signs anything, unless SERIAL= is given. The
+    grange here is in touch with one peer that carries the group until a test says otherwise, and the wait is
+    made short."""
+
+    def setUp(self):
+        super().setUp()
+        self.view = toolsupport.GroupView(last_ok_age_s=1.0)
+        self.start(group_view=self.view)
+        for name, value in (("GROUP_WAIT_SECONDS", 1.0), ("GROUP_POLL_SECONDS", 0.05)):
+            patcher = mock.patch.object(grange_key, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_grange_in_touch_with_the_group_is_counted_on_without_a_wait(self):
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 1)]), printed)
+        self.view.last_ok_age_s = 30.0                                  # the last 30 seconds, the 30th included
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 2)]), printed)
+        self.assertNotIn("waiting", printed)
+
+    def test_a_removal_from_a_grange_cut_off_from_the_group_is_not_signed(self):
+        """The example of R8.16: Don's grange has been off the tailnet for an hour and remembers serial 1. The
+        removal would get serial 2, which another machine may already have given a key, so nothing is signed."""
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = 3600.0
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertIn("waiting up to", printed)
+        self.assertIn("3600 seconds ago", printed)
+        self.assertIn("SERIAL=", printed)
+        self.assertEqual(self.files("alice-web"), ["alice-web-entry-1.json", "alice-web-private.pem"])
+        self.assertEqual((self.removals, self.remembered()), ([], [("alice-web", 1)]))
+
+    def test_an_exchange_older_than_30_seconds_is_not_enough(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = 31.0
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertEqual((self.removals, self.remembered()), ([], [("alice-web", 1)]))
+
+    def test_no_key_is_made_while_the_grange_has_not_heard_from_the_group_since_it_started(self):
+        self.view.last_ok_age_s = None
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertIn("since it started", printed)
+        self.assertEqual((self.tree(), self.puts, self.remembered()), ([], [], []))
+
+    def test_reload_key_waits_for_the_group_too(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = None
+        code, printed = self.key_tool("reload-key", "alice-web", "--private-key", self.private("alice-web"))
+        self.assertStopped(code, printed)
+        self.assertEqual(self.puts, ["/v1/key"])                       # the first put, and no second
+
+    def test_it_goes_on_once_the_grange_hears_from_the_group(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = None
+        heard = threading.Timer(0.2, setattr, (self.view, "last_ok_age_s", 0.1))
+        heard.start()
+        self.addCleanup(heard.cancel)
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 2)]), printed)
+        self.assertIn("waiting up to", printed)
+        self.assertIn("going on", printed)
+
+    def test_with_no_peer_that_may_carry_the_group_there_is_no_one_to_hear_from(self):
+        self.view.last_ok_age_s = None
+        self.view.carries = [False, False]                              # both said they carry other groups
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 1)]), printed)
+        self.view.carries = []                                          # alone on the tailnet
+        code, printed = self.key_tool("remove-key", "alice-web")
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 2)]), printed)
+        self.assertNotIn("waiting", printed)
+        self.view.carries = [False, None]                               # one not yet known
+        code, printed = self.key_tool("new-key", "bob-docs")
+        self.assertStopped(code, printed)
+        self.assertEqual(self.remembered(), [("alice-web", 2)])
+
+    def test_with_the_serial_given_it_does_not_wait(self):
+        self.assertEqual(self.key_tool("new-key", "alice-web")[0], 0)
+        self.view.last_ok_age_s = None
+        with mock.patch.object(grange_key, "GROUP_WAIT_SECONDS", 60.0):
+            started = time.monotonic()
+            code, printed = self.key_tool("remove-key", "alice-web", "--serial", "5")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((code, self.remembered()), (0, [("alice-web", 5)]), printed)
+        self.assertNotIn("waiting", printed)
 
 
 if __name__ == "__main__":
