@@ -3,15 +3,14 @@
 The communication plane for three programs:
 
 - **agent-grange-viz**, a data visualization of the communication plane itself;
-- **agent-farm**, which watches each developer's Claude Code and Codex sessions and reports the ones the developer picks;
-- **agent-frolic**, the team's board of pull requests;
+- **agent-farm**, which watches each developer's Claude Code and Codex sessions and reports agent statuses;
+- **agent-frolic**, the team's board of github PRs;
 
-A developer runs one or more granges. A developer holds a key for a lead agent, such as used in agent-farm. The lead agent
-signs a statement declaring the state of its agents and puts it to any grange of its group. Granges
+A developer runs a grange and holds a key for a lead agent, such as used in agent-farm. The lead agent
+signs statements declaring the state of its agents and reports it to any grange of its group. Granges
 check the signature, gossip the statement to each other over a Tailscale tailnet
-run by headscale, serve the merged picture to frolic, and show grange-viz how
-the mesh and its own Tailscale sidecar are doing. 
-Granges act as gatekeepers for authenticated messages.
+run by headscale.  This enables programs like frolic to visualize agent state.
+Granges act as gatekeepers for authenticated messages, but don't authenticate anything themselves.
 
 The current release is **1.2.0**. Its [release notes](../../releases/tag/v1.2.0)
 say what changed and what it breaks.
