@@ -765,7 +765,7 @@ class KeyToolTest(ToolCase):
         self.start()
         code, printed = self.key_tool("reload-key", "alice-web", "--private-key", self.private("alice-web"))
         self.assertEqual((code, self.remembered()), (0, [("alice-web", 1)]), printed)
-        code, printed = self.key_tool("new-key", "bob-docs", url="not a url")       # nor does one that is nowhere
+        code, printed = self.key_tool("new-key", "bob-docs", url="https://127.0.0.1:1")   # nor does one that is nowhere
         self.assertStopped(code, printed)
         self.assertEqual((self.files("bob-docs"), self.puts), (["bob-docs-entry-1.json", "bob-docs-private.pem"],
                                                                ["/v1/key"]))
@@ -788,6 +788,11 @@ class KeyToolTest(ToolCase):
             code, printed = self.key_tool("new-key", "alice-web")
             self.assertStopped(code, printed)
             self.assertEqual(len(printed.strip().splitlines()), 1, printed)
+        self.env.write_text(f"GRANGE_ID=djp3\nGRANGE_SUPERUSER_PUBLIC_KEY={self.superuser_public}\n")
+        for url, said in (("not a url", "not a grange's address"), (self.url.replace("https", "http"), "HTTPS")):
+            code, printed = self.key_tool("new-key", "alice-web", url=url)       # R3.15: an address is https://
+            self.assertStopped(code, printed)
+            self.assertIn(said, printed)
         self.env.unlink()                                              # and with no `.env` at all
         self.assertStopped(*self.key_tool("new-key", "alice-web"))
         self.assertEqual((self.out.exists(), self.puts), (False, []))  # no key was made for any of these

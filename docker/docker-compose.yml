@@ -8,7 +8,9 @@
 #              unless that address is set (R3.3, R8.18). The gossip port is
 #              never published (R3.4).
 #   grange     shares the sidecar's network namespace and reads its daemon
-#              socket for discovery and identity checks (R6.8, R5.13).
+#              socket for discovery and identity checks (R6.8, R5.13). Its
+#              port is encrypted, with a TLS key it makes at its first start
+#              and keeps in the volume grange-tls (R3.15, R5.50).
 #   check      a one-shot run of the grange's configuration check. The sidecar
 #              starts only after it exits 0, so an id the grange would refuse
 #              never reaches the control server as a hostname (R8.1).
@@ -103,7 +105,8 @@ services:
       # The only port this project publishes (R9.14): the local API, for farm, frolic, and
       # grange-viz (R3.3). On 127.0.0.1 unless GRANGE_PUBLISH_ADDRESS names another IPv4 address
       # of this machine, or 0.0.0.0 for all of them, which opens the port to whatever can reach
-      # that address (R8.18). Every call is signed wherever it comes from (R3.13).
+      # that address (R8.18). Every connection to it is encrypted (R3.15), and every call on it
+      # is signed wherever it comes from (R3.13).
       - "${GRANGE_PUBLISH_ADDRESS:-127.0.0.1}:${GRANGE_PORT:-7788}:8080"
     labels:
       agent-grange.service: tailscale
@@ -138,6 +141,8 @@ services:
     volumes:
       # Read-only does not limit what a socket allows; the non-root user is the control (R8.7).
       - tailscale-socket:/var/run/tailscale:ro
+      # The TLS key, kept from one start to the next; the one place the grange writes (R5.50, R8.12).
+      - grange-tls:/var/lib/grange-tls
     labels:
       agent-grange.service: grange
     environment:
@@ -175,3 +180,4 @@ services:
 volumes:
   tailscale-state:
   tailscale-socket:
+  grange-tls:

@@ -42,6 +42,7 @@ from keysupport import Lead, Signer, needs_openssl
 
 DEFAULT, STAGING = "default", "staging"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
 FIVE_MINUTES_MS = 300_000
 HEARTBEAT_SECONDS = 10           # R6.2
 REPAIR_SECONDS = 3               # R6.13
@@ -94,7 +95,7 @@ class Node:
     def port(self) -> int:
         """Where this grange's local API listens: on loopback, on a port the system picks."""
         if self.server is None:
-            app = LocalApp(self.store, Stats(self.clock), dict(BUILD))
+            app = LocalApp(self.store, Stats(self.clock), dict(BUILD), tls_public_key_hash=TLS_HASH)
             self.server = Server(("127.0.0.1", 0), make_handler(app))
             threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         return self.server.server_address[1]

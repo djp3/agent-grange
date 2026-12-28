@@ -55,6 +55,7 @@ from test_gossip import ALICE, FRANK, IVAN, OWN, STAGING, TWELVE, Rig, host, ip
 
 STRANGER = "100.64.0.40"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
 ID_BREAKERS = ("Not%20An%20Id", "Alice", "alice%0A", "%20alice", "-alice", "alice-", "a" * 57, "%1B%5B2J", "")
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 
@@ -102,7 +103,7 @@ ENTRY = {"incarnation": INT, "counter": INT, "seen_age_s": NUM, "held_for_s": NU
 MESH = {
     "grange": STR, "address": STR, "proto": INT, "group": STR, "groups": [STR],
     "group_superuser_public_key_hash": Null(STR),
-    "incarnation": INT, "counter": INT, "cursor": INT, "uptime_s": NUM,
+    "incarnation": INT, "counter": INT, "cursor": INT, "uptime_s": NUM, "tls_public_key_hash": STR,
     "image": {"commit": STR, "tag": STR, "tag_commit": Null(STR),
               "verdict": OneOf("fresh", "ahead", "unverifiable", "unknown")},
     "freshness": {"last_polled": Null(STR), "last_summary": STR, "recheck_seconds": NUM, "polls": INT,
@@ -208,7 +209,7 @@ def local_app(store, core, gossip_app, stats, ticker, sidecar=None, fresh_state=
     fresh_cfg = freshness.Config.from_env({"GIT_COMMIT": "a" * 40, "GIT_REPO": "o/r",
                                            "CHECK_TAG": "agent-grange-latest"})
     return LocalApp(store, stats, dict(BUILD), fresh_cfg, fresh_state or FreshnessState(30), core=core,
-                    gossip_app=gossip_app, ticker=ticker, sidecar=sidecar or Sidecar())
+                    gossip_app=gossip_app, ticker=ticker, sidecar=sidecar or Sidecar(), tls_public_key_hash=TLS_HASH)
 
 
 class ViewRig(Rig):
@@ -1691,7 +1692,7 @@ class WithoutACoreTest(unittest.TestCase):
 
     def test_the_mesh_and_the_gossip_view_fit_their_tables(self):
         store = make_store("djp3")
-        app = LocalApp(store, Stats(store.clock), dict(BUILD), None, FreshnessState(30))
+        app = LocalApp(store, Stats(store.clock), dict(BUILD), None, FreshnessState(30), tls_public_key_hash=TLS_HASH)
         mesh = app.mesh(app.group_of("", superuser()))
         self.assertEqual(mismatches(mesh, MESH), [])
         self.assertEqual((mesh["peers"], mesh["refusals"], mesh["image"]["commit"]), ([], [], "a" * 40))

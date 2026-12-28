@@ -51,6 +51,7 @@ from keysupport import Lead, Reader, Signer, needs_openssl
 
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
 OWN, BOB = "100.64.0.6:7789", "100.64.0.9:7789"
 MIB = 1 << 20
 NINE_O_CLOCK = 1798362000000            # 09:00:00 UTC on 2026-12-27, in milliseconds: the time of the example of 5.7
@@ -394,7 +395,7 @@ class Grange(unittest.TestCase):
         self.fresh_state = FreshnessState(30)
         self.sidecar = Sidecar()
         self.app = LocalApp(self.store, self.stats, BUILD, self.fresh_cfg, self.fresh_state, core=OneNeighbour(),
-                            sidecar=self.sidecar)
+                            sidecar=self.sidecar, tls_public_key_hash=TLS_HASH)
         self.lead, self.reader = Lead(self.boss, "alice-web"), Reader(self.boss, "alice-frolic")
         for entry in (self.lead.entry, self.reader.entry):
             self.store.put_key(entry)

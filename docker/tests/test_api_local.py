@@ -50,6 +50,7 @@ KEY_HASH = EXAMPLE["group_superuser_public_key_hash"]
 ENTRY = EXAMPLE["key_entry"]
 STATEMENT = EXAMPLE["statement"]
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
 COUNTERS = ["group", "identity", "key", "overflow", "proto", "statement", "superuser"]
 NO_REJECTIONS = dict.fromkeys(COUNTERS, 0)
 OWN, ALICE, BOB = "100.64.0.5:7789", "100.64.0.6:7789", "100.64.0.9:7789"
@@ -217,7 +218,7 @@ class Local(Refusals, unittest.TestCase):
         self.clock = FakeClock()
         self.store = make_store("djp3", self.clock, groups=self.groups)
         self.stats = Stats(self.clock)
-        self.app = LocalApp(self.store, self.stats, BUILD)
+        self.app = LocalApp(self.store, self.stats, BUILD, tls_public_key_hash=TLS_HASH)
 
     def _put(self, take, value, caller, codes: set) -> tuple:
         try:
@@ -1240,7 +1241,8 @@ class PutKeyTest(Signed):
         self.put_key(self.lead.new_key())
         again = Store(self.store.cfg, self.clock, log=lambda m: None)
         self.assertEqual(again.mesh_view("default")["lead_agents"], [])
-        self.assertEqual(LocalApp(again, Stats(self.clock), BUILD).put_key(first.to_json(), superuser()),
+        again_app = LocalApp(again, Stats(self.clock), BUILD, tls_public_key_hash=TLS_HASH)
+        self.assertEqual(again_app.put_key(first.to_json(), superuser()),
                          (204, None))
 
     def test_an_entry_as_large_as_one_is_fits_the_8_kib_of_the_route(self):
@@ -1465,7 +1467,7 @@ class TheExampleTest(Refusals, unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock(wall=1798034700.0 - 300)
         self.store = make_store("djp3", self.clock, groups=(("default", KEY),))
-        self.app = LocalApp(self.store, Stats(self.clock), BUILD)
+        self.app = LocalApp(self.store, Stats(self.clock), BUILD, tls_public_key_hash=TLS_HASH)
 
     def test_both_are_taken_and_the_board_shows_them_as_5_2_writes_it(self):
         """R5.1, R5.29, and the board of 5.2 (R5.5, R5.9)."""
@@ -1569,7 +1571,8 @@ class GossipParametersTest(Local):
 
     def test_the_group_need_not_be_named_on_a_grange_that_carries_one_either(self):
         """R5.19: the answer is for the call's group, with what this grange sends for it."""
-        app = LocalApp(make_store("djp3", self.clock, groups=(("staging", KEY),)), self.stats, BUILD)
+        app = LocalApp(make_store("djp3", self.clock, groups=(("staging", KEY),)), self.stats, BUILD,
+                       tls_public_key_hash=TLS_HASH)
         body = app.gossip("lead_agent=alice-web", superuser("staging"))
         self.assertEqual(body["group"]["name"], "staging")
         self.assertEqual(body["group"]["group_superuser_public_key_hash"], KEY_HASH)
@@ -1584,7 +1587,7 @@ class GossipViewTest(Signed):
         none has come of `carol`, and the last of `bob-docs` has expired."""
         super().setUp()
         self.gossip_app = GossipApp(self.store, None, self.stats, self.store.cfg, allow_source=lambda ip: True)
-        self.app = LocalApp(self.store, self.stats, BUILD, gossip_app=self.gossip_app)
+        self.app = LocalApp(self.store, self.stats, BUILD, gossip_app=self.gossip_app, tls_public_key_hash=TLS_HASH)
         self.bob, self.carol = Lead(self.boss, "bob-docs", key_serial=2), Lead(self.boss, "carol")
         self.frolic = Reader(self.boss, "alice-frolic", key_serial=3)
         for known in (self.lead, self.bob, self.carol, self.frolic):
@@ -1775,7 +1778,8 @@ class MeshFields:
     def check_mesh(self, mesh: dict) -> None:
         self.assertEqual(sorted(mesh), sorted([
             "grange", "address", "proto", "group", "groups", "group_superuser_public_key_hash", "incarnation",
-            "counter", "cursor", "uptime_s", "image", "freshness", "local_api", "lead_agents", "read_only_agents",
+            "counter", "cursor", "uptime_s", "tls_public_key_hash", "image", "freshness", "local_api", "lead_agents",
+            "read_only_agents",
             "gossip", "duplicate_id", "duplicate_source", "peers", "forgotten", "rejected", "refusals"]))
         json.loads(encode_json(mesh))                           # it can be sent
         self.assertIsInstance(mesh["grange"], str)
@@ -1953,7 +1957,7 @@ class MeshWithNoCoreTest(Local, MeshFields):
         fresh_cfg = freshness.Config.from_env({"GIT_COMMIT": "a" * 40, "GIT_REPO": "o/r",
                                                "CHECK_TAG": "agent-grange-latest"})
         fresh_state = FreshnessState(30)
-        app = LocalApp(self.store, self.stats, BUILD, fresh_cfg, fresh_state)
+        app = LocalApp(self.store, self.stats, BUILD, fresh_cfg, fresh_state, tls_public_key_hash=TLS_HASH)
         mesh = app.mesh("default")
         self.check_mesh(mesh)
         self.assertEqual(mesh["image"], {"commit": "a" * 40, "tag": "agent-grange-latest", "tag_commit": None,
@@ -1970,7 +1974,7 @@ class MeshWithNoCoreTest(Local, MeshFields):
     def test_resumes_are_the_ones_the_ticker_noticed(self):
         """5.5, `gossip.resumes` (R6.22): a gap longer than 5 seconds between two runs."""
         ticker = Ticker(self.store, self.clock, log=lambda m: None)
-        app = LocalApp(self.store, self.stats, BUILD, ticker=ticker)
+        app = LocalApp(self.store, self.stats, BUILD, ticker=ticker, tls_public_key_hash=TLS_HASH)
         self.clock.advance(1)
         ticker.run_once()
         self.assertEqual(app.mesh("default")["gossip"]["resumes"], 0)
@@ -2044,7 +2048,7 @@ class MeshWithACoreTest(Local, MeshFields):
                                     allow_source=lambda ip: ip.startswith("100.64."),
                                     identity=lambda ip: ip != STRANGER_IP)
         self.app = LocalApp(self.store, self.stats, BUILD, core=self.core, gossip_app=self.gossip_app,
-                            sidecar=NeverCalled())
+                            sidecar=NeverCalled(), tls_public_key_hash=TLS_HASH)
 
     def post(self, granges: dict, source: str = ALICE_IP, sender: str = "alice", **fields) -> tuple:
         group = {"name": "default", "group_superuser_public_key_hash": KEY_HASH, "sending_grange": sender,
@@ -2288,7 +2292,8 @@ class HealthTest(Local):
         """R5.14: the freshness block as today."""
         fresh_cfg = freshness.Config.from_env({"GIT_COMMIT": "a" * 40, "GIT_REPO": "o/r",
                                                "CHECK_TAG": "agent-grange-latest"})
-        health = LocalApp(self.store, self.stats, BUILD, fresh_cfg, FreshnessState(30)).health()
+        health = LocalApp(self.store, self.stats, BUILD, fresh_cfg, FreshnessState(30),
+                          tls_public_key_hash=TLS_HASH).health()
         self.assertEqual(sorted(health["freshness"]), ["consecutive_unchanged_polls", "last_polled", "last_summary",
                                                        "polls", "recheck_seconds"])
         self.assertEqual((health["freshness"]["polls"], health["freshness"]["recheck_seconds"]), (0, 30))
@@ -2397,7 +2402,8 @@ class Http(Refusals, unittest.TestCase):
                                                     "CHECK_TAG": "agent-grange-latest"})
         self.fresh_state = FreshnessState(30)
         self.stats = Stats(self.clock)
-        self.app = LocalApp(self.store, self.stats, BUILD, self.fresh_cfg, self.fresh_state)
+        self.app = LocalApp(self.store, self.stats, BUILD, self.fresh_cfg, self.fresh_state,
+                            tls_public_key_hash=TLS_HASH)
         self.server = Server(("127.0.0.1", 0), make_handler(self.app, self.health_unsigned))
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()

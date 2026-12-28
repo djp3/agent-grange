@@ -66,7 +66,8 @@ make up            # build if needed, check .env, start both containers, wait fo
 make down          # stop; a leaving entry tells the mesh at once
 make update        # git pull --ff-only, then make up: the fix when the image is stale
 make logs          # follow the grange's log
-make info          # the git summary the build would bake in
+make info          # the git summary the build would bake in, and the TLS key's hash
+make new-tls-key   # a new TLS key for the running grange; every caller confirms it again
 make ps            # both containers' status, and the check's exit code
 make test          # unit tests and a short simulation, inside the built image
 make test-host     # the same unit tests on your own Python, a fast loop
@@ -85,13 +86,43 @@ Makefile is where the build's git metadata comes from, and an image built
 without it refuses to start. `make test-plain` and `make test-headscale` drive
 Docker from the host and need Python 3.9 or later there; everything else needs
 only Docker. The two drivers make their keys and sign inside the image, so
-the host needs no particular `openssl`. `GRANGE_IMAGE=<name>` has them run
+the host needs no particular `openssl`, and they reach each grange's encrypted
+port through a relay in a container of the image (`tools/tls_relay.py`), so
+the host's TLS library does not matter either. `GRANGE_IMAGE=<name>` has them run
 another image than `agent-grange:local`.
+
+## The encrypted port
+
+Since release 1.5.0 the local API on `127.0.0.1:${GRANGE_PORT}` speaks HTTPS
+and nothing else (requirements section 5.8): TLS 1.3, the hybrid post-quantum
+key exchange X25519MLKEM768 and no other, and a TLS key of the grange's own,
+ML-DSA-44. A connection in plain HTTP is closed with no answer.
+
+- The grange makes its TLS key at its first start and keeps it in the volume
+  `grange-tls`. `make up` and `make info` print its hash, `sha256:` and 64
+  hexadecimal digits, and `/v1/mesh` gives it as `tls_public_key_hash`.
+- No authority vouches for the key. Each program that calls the grange holds
+  the address to the key a person confirmed the first time, as `ssh` does with
+  a host's key: it shows the hash, you compare it with the one `make up`
+  printed, or, for a grange on another machine, the one its user sent you by a
+  way nobody on the network can change, and you confirm it. After that it asks
+  nothing, and it refuses any other key at that address with both hashes.
+- The tools here keep what you confirmed in `~/.agent-grange/known_granges`,
+  one line for each address, readable by you alone. `--tls-key-hash` gives a
+  tool the hash instead, for a script. `grange_statement.py`, which runs as a
+  lead agent with nobody there, never confirms a key itself (R5.51).
+- `make new-tls-key` makes a new key, as when the old one may have been taken,
+  and so does losing the volume. Every program then refuses the grange until
+  you send the new hash and each of its users removes the old line and
+  confirms it again.
+- A program needs a TLS library with X25519MLKEM768 and ML-DSA-44: OpenSSL 3.5
+  or later. macOS's own `/usr/bin/python3` cannot connect; a Python from
+  Homebrew or python.org can, when it is built on OpenSSL 3.5 or later.
 
 ## Read the board
 
-The local API is on `127.0.0.1:${GRANGE_PORT}` (default 7788), and every call
-to it is signed (requirements section 5.7). Plain `curl` is answered 401.
+Every call to the local API is signed (requirements section 5.7). Plain
+`curl` was answered 401, and since release 1.5.0 has its connection closed.
 `tools/grange_call.py` signs one call with a private key and sends it (R8.19).
 Give it the key and the entry file that came with the key, which says the
 group, the kind of key, the id, and the serial:
@@ -113,7 +144,9 @@ call POST '/v1/tailnet/ping?peer=alice'    # one ping to a peer, by id or addres
 It prints the status and the answer. `openssl` asks for the key's passphrase
 each time, or reads it from where `--passphrase-from env:NAME` says. A super
 user reads with `--kind superuser --private-key <their private key file>` in
-place of the entry file. It needs the `openssl` command at 3.5 or later.
+place of the entry file. It needs the `openssl` command at 3.5 or later, and a
+Python built on OpenSSL 3.5 or later. The first time it asks you to confirm the
+grange's TLS key (above).
 
 What a key may ask depends on its kind (R5.47). A read-only agent's key reads
 everything above and sends the ping, and is refused anything that writes. A
@@ -139,9 +172,13 @@ From release 1.4.0, `GRANGE_PUBLISH_ADDRESS` in `.env` is the address of this
 machine that the port is published on. It is `127.0.0.1` unless you set it. Set to another IPv4
 address of this machine, or to `0.0.0.0` for all of them, it lets whatever can
 reach that address call the grange (R8.18). Nothing else changes: every call
-is signed as before, from this machine or another. The answers are not
-encrypted and not signed, so anyone on the path can read a board and could
-change one on its way; open the port only on a network you trust (R9.22).
+is signed as before, from this machine or another. Up to release 1.4.0 the
+answers were not encrypted, so anyone on the path could read a board. Since
+release 1.5.0 the connection is encrypted (above), and a program on another
+machine holds the grange to the TLS key its user confirmed, so send them the
+hash `make info` prints. The answers are still not signed, and whatever
+reaches the address can hold connections open and keep the grange busy, so
+open the port on a network you trust (R9.22, R9.24).
 
 ## How lead agents, frolic, and grange-viz connect
 
@@ -202,7 +239,8 @@ agent's key, made for that one program by the group's super user.
   serial than the one it remembers, so a replaced key cannot be put back, and a
   new key takes the statement the old one signed off the boards (R4.14). Keys
   and signatures are ML-DSA-44 (FIPS 204), a post-quantum signature scheme;
-  the tailnet's encryption is not post-quantum (R9.18). A read-only agent's
+  the tailnet's encryption, between granges, is not post-quantum, and the local
+  API's is (R9.18). A read-only agent's
   entry names a `read_only_agent` and is signed over a text of its own, so a
   key signed for reading can never be passed off as a lead agent's (R4.24). It
   is remembered apart from lead agents' entries, listed under
@@ -360,12 +398,14 @@ docker-compose.yml     the tailscale sidecar and the grange in its namespace (R8
 compose.plain.yml      five granges on a plain Docker network, for make test-plain
 compose.headscale.yml  a local headscale and sidecars, for make test-headscale
 headscale/             that local headscale's config and test policies
-Dockerfile             python:3.12-slim, nothing installed, Python files compiled at build
+Dockerfile             python:3.15-slim, nothing installed, Python files compiled at build
                        (R8.15), runs as uid 10001
 .env.example           every key, one line each
 content/entrypoint.py  launch-time freshness check: start or refuse (exit 78)
 content/freshness.py   the tag comparison, shared by the entrypoint and the server
-content/healthcheck.py Docker HEALTHCHECK; prints the reason into the health log
+content/healthcheck.py Docker HEALTHCHECK, over the encrypted port; prints the reason into
+                       the health log
+content/tls_key.py     the TLS key's hash, and a new key, for the Makefile
 content/server.py      wires the grange package together; startup as in requirements 6.1
 content/grange/        config, model, state (the Store), ticker, gossip core, runtime,
                        local API, gossip endpoint, discovery, tailnet (every call to
@@ -374,8 +414,10 @@ tests/                 unittest modules, replays of the worked examples, tests/s
 tools/                 host-side: mock_github.py, scenario.py, headscale_scenario.py,
                        lead_agents.py (keys and lead agents for those two), list_sims.py,
                        grange_key.py, a super user's key tool, grange_statement.py,
-                       which signs a list of agents and puts it, and grange_call.py,
-                       which signs one call to a grange and sends it
+                       which signs a list of agents and puts it, grange_call.py,
+                       which signs one call to a grange and sends it, known_granges.py,
+                       the TLS keys those three hold granges to, and tls_relay.py, the
+                       drivers' way to an encrypted port
 ```
 
 ## Freshness check
@@ -476,7 +518,12 @@ team is not in the middle of a review.
 - Publishing the gossip port, or binding the grange to all interfaces: gossip
   must stay on the tailnet (R3.4).
 - Setting `GRANGE_PUBLISH_ADDRESS` on a network you do not trust: calls are
-  signed, but answers are neither encrypted nor signed (R9.22).
+  signed and, since release 1.5.0, the connection is encrypted, but answers are
+  not signed, and whatever reaches the address can hold connections open and
+  keep the grange busy (R9.22, R9.24).
+- Confirming a grange's TLS key without comparing it with the hash its user
+  sent: a program holds the address to whatever key it was shown from then on
+  (R9.22).
 - Passing `--advertise-tags` to the sidecar: with the tag owned by the admin,
   headscale refuses the registration. The tag comes from the key.
 - Any restart policy: a refusal would become a crash loop, and the grange is

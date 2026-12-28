@@ -36,6 +36,7 @@ from keysupport import EXAMPLE, Lead, Reader, Signer, needs_openssl
 
 SOURCE = "100.64.0.9:7789"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 READ_ONLY = keys.READ_ONLY_AGENT
 
@@ -824,7 +825,7 @@ class LocalRemovalTest(Removing, Refusals):
 
     def setUp(self):
         super().setUp()
-        self.app = LocalApp(self.s, Stats(self.s.clock), dict(BUILD))
+        self.app = LocalApp(self.s, Stats(self.s.clock), dict(BUILD), tls_public_key_hash=TLS_HASH)
         self.don = superuser(GROUP)
 
     def answer(self, route, value, caller) -> tuple:
@@ -1033,7 +1034,8 @@ class HttpRemovalTest(Refusals, unittest.TestCase):
         fresh_cfg = freshness.Config.from_env({"GIT_COMMIT": "a" * 40, "GIT_REPO": "o/r",
                                                "CHECK_TAG": "agent-grange-latest"})
         self.fresh_state = FreshnessState(30)
-        self.app = LocalApp(self.store, Stats(self.clock), dict(BUILD), fresh_cfg, self.fresh_state)
+        self.app = LocalApp(self.store, Stats(self.clock), dict(BUILD), fresh_cfg, self.fresh_state,
+                            tls_public_key_hash=TLS_HASH)
         self.server = Server(("127.0.0.1", 0), make_handler(self.app))
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()

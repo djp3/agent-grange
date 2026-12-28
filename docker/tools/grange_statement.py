@@ -25,12 +25,17 @@ the grange has for the lead agent and the put, are signed with the same key
                      a grange that has restarted does not lead to a serial being used again.
   --passphrase-from  where openssl reads the key's passphrase, as env:NAME or file:PATH. A lead agent
                      signs with no person there (R9.21). Without it openssl asks at the terminal.
+  --tls-key-hash     the hash of the grange's TLS key to hold it to. Without it, the key a person
+                     confirmed for the address in ~/.agent-grange/known_granges. For the same reason
+                     as the passphrase, this program confirms no key itself: with neither it stops,
+                     and says the hash it was shown (R5.51, R8.20).
 
 It is what the tests use for a lead agent (R10.2), and it serves a lead agent
 that has nothing of its own. It keeps no private key and no passphrase.
 
-Host-side, Python 3.9 or later, the standard library and the `openssl`
-command, version 3.5 or later. Nothing of it is in the image.
+Host-side, Python 3.9 or later built on OpenSSL 3.5 or later, the standard
+library, and the `openssl` command, version 3.5 or later. Nothing of it is in
+the image.
 """
 from __future__ import annotations
 
@@ -50,6 +55,7 @@ from grange.calls import Caller  # noqa: E402
 from grange.config import MAX_EXPIRES_AHEAD_MS, is_grange_id  # noqa: E402
 from grange.model import Statement, ValidationError, parse_agents, parse_statement  # noqa: E402
 from grange_call import caller_from_entry  # noqa: E402
+from known_granges import Holder, Unconfirmed  # noqa: E402
 from grange_key import (DEFAULT_PORT, Grange, OpenSSL, Refused, Signing, Stop, find_openssl,  # noqa: E402
                         group_for, groups_of, read_env, refusal_words, say, sign_text)
 
@@ -116,7 +122,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--passphrase-from", metavar="SOURCE",
                    help="where openssl reads the key's passphrase, as env:NAME or file:PATH")
     p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the grange's .env")
-    p.add_argument("--grange-url", help="the local grange's API (default: 127.0.0.1 and GRANGE_PORT)")
+    p.add_argument("--grange-url", help="the local grange's API (default: https://127.0.0.1 and GRANGE_PORT)")
+    p.add_argument("--tls-key-hash", metavar="HASH",
+                   help="the hash of the grange's TLS key to hold it to, in place of one a person confirmed (R5.51)")
     p.add_argument("--no-put", action="store_true", help="print the statement and put nothing")
     return p
 
@@ -124,6 +132,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     before = os.umask(0o077)
+    grange = None
     try:
         lead = args.lead_agent
         if not is_grange_id(lead):
@@ -150,7 +159,9 @@ def main(argv=None) -> int:
             group = group_for(args.group, groups_of(env, args.env_file), args.env_file)
         agents = read_agents(args.agents)
         openssl = OpenSSL(find_openssl())
-        grange = Grange(args.grange_url or f"http://127.0.0.1:{env.get('GRANGE_PORT') or DEFAULT_PORT}")
+        # R5.51: this program runs with nobody there, so it confirms no TLS key itself.
+        grange = Grange(args.grange_url or f"https://127.0.0.1:{env.get('GRANGE_PORT') or DEFAULT_PORT}",
+                        holder=Holder(args.tls_key_hash, may_ask=False))
         if args.key_serial is not None and not 1 <= args.key_serial < keys.SERIAL_LIMIT:
             raise Stop(f"--key-serial {args.key_serial!r} is not a serial: 1 to {keys.SERIAL_LIMIT - 1}")
 
@@ -206,10 +217,12 @@ def main(argv=None) -> int:
         say(f"the grange at {grange.url} took statement {serial} of {lead} in {group}, with {len(agents)} agent(s), "
             f"to stand for {args.stands_for:g} seconds (204)")
         return 0
-    except Stop as stop:
+    except (Stop, Unconfirmed) as stop:
         print(f"stopped: {stop}", file=sys.stderr, flush=True)
         return 1
     finally:
+        if grange is not None:
+            grange.close()
         os.umask(before)
 
 

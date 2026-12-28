@@ -30,8 +30,13 @@ passphrase or the inside of a private key, keeps neither, and prints neither.
 It talks to no password manager: getting a new private key and its entry file
 to the agent's user, and deleting the key here, is for the super user to do.
 
-Host-side, Python 3.9 or later, the standard library and the `openssl`
-command, version 3.5 or later (R8.8). Nothing of it is in the image.
+The local grange's port is encrypted (R3.15). The first time the tool
+reaches it, it asks the super user at the terminal to confirm the grange's TLS
+key, and keeps it in ~/.agent-grange/known_granges (R5.51, R8.20).
+
+Host-side, Python 3.9 or later built on OpenSSL 3.5 or later, the standard
+library, and the `openssl` command, version 3.5 or later (R8.8). Nothing of it
+is in the image.
 """
 from __future__ import annotations
 
@@ -39,10 +44,12 @@ import argparse
 import base64
 import contextlib
 import fcntl
+import http.client
 import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -56,10 +63,11 @@ from typing import Optional
 HERE = Path(__file__).resolve().parent.parent           # docker/
 REPO = HERE.parent
 sys.path.insert(0, str(HERE / "content"))
-from grange import calls, keys  # noqa: E402
+from grange import calls, keys, tls  # noqa: E402
 from grange.calls import Caller  # noqa: E402
 from grange.config import SIGNED_AT_WINDOW_MS, ConfigError, is_grange_id, parse_groups  # noqa: E402
 from grange.model import KeyEntry, ValidationError, parse_key_entry  # noqa: E402
+from known_granges import Holder, Unconfirmed, address_of  # noqa: E402
 
 DEFAULT_OUT = Path("~/agent-grange-keys")
 DEFAULT_PORT = 7788
@@ -314,36 +322,69 @@ class Known:
 
 class Grange:
     """A grange's local API, as far as the tools need it. Every call is
-    signed (R5.44), with the key `signing` names."""
+    signed (R5.44), with the key `signing` names, on one connection kept open
+    from call to call (R5.52) and held to the grange's TLS key as `holder`
+    says (R5.51)."""
 
-    def __init__(self, url: str, signing: Optional[Signing] = None):
+    def __init__(self, url: str, signing: Optional[Signing] = None, holder: Optional[Holder] = None):
         self.url = url.rstrip("/")
+        try:
+            self.host, self.port, self.address = address_of(self.url)
+        except Unconfirmed as e:
+            raise Stop(str(e)) from None
         self.signing = signing
+        self.holder = holder if holder is not None else Holder()
         self.answered = False               # whether it answered the read of read()
         self.mesh: Optional[dict] = None    # its /v1/mesh for the group, from the last read
         self._read: Optional[tuple] = None  # (target, headers) of that read, to send again
+        self._connection: Optional[tls.HeldConnection] = None
+
+    def close(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
 
     def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None,
              timeout: float = 5):
         """(status, the JSON answered or None), or (None, None) when nothing
-        answers within `timeout` seconds."""
+        answers within `timeout` seconds. A grange whose key the tool may not
+        send to stops the tool."""
         sent = dict(headers or {})
         if data is not None:
             sent["Content-Type"] = "application/json"
-        try:
-            request = urllib.request.Request(self.url + target, data=data, method=method, headers=sent)
-            with urllib.request.urlopen(request, timeout=timeout) as answer:
-                raw = answer.read()
-                return answer.status, (json.loads(raw) if raw else None)
-        except urllib.error.HTTPError as e:
-            with e:
-                raw = e.read()
+        for attempt in (1, 2):
+            kept = self._connection is not None
+            if not kept:
+                self._connection = tls.HeldConnection(self.host, self.port, self.holder.check_for(self.address),
+                                                      timeout=timeout)
+            else:                                       # a kept connection waits as long as this call may
+                self._connection.timeout = timeout
+                if self._connection.sock is not None:
+                    self._connection.sock.settimeout(timeout)
             try:
-                return e.code, json.loads(raw)
+                self._connection.request(method, target, body=data, headers=sent)
+                answer = self._connection.getresponse()
+                raw = answer.read()
+                if answer.will_close:
+                    self.close()
+            except Unconfirmed as e:
+                self.close()
+                raise Stop(str(e)) from None
+            except (OSError, http.client.HTTPException) as e:
+                self.close()
+                if kept and attempt == 1:
+                    continue                    # the grange closed a kept connection: once more on a new one
+                if isinstance(e, ssl.SSLError):
+                    raise Stop(f"the grange at {self.url} did not make an encrypted connection ({e}). A grange of "
+                               f"release 1.4.0 or earlier serves plain HTTP, and this tool needs one of 1.5.0 or "
+                               f"later; and this Python is built on {ssl.OPENSSL_VERSION}, where OpenSSL 3.5 or "
+                               f"later is needed for its key exchange (R5.49)") from None
+                return None, None
+            try:
+                return answer.status, (json.loads(raw) if raw else None)
             except ValueError:
-                return e.code, None
-        except (OSError, ValueError):
-            return None, None
+                return answer.status, None
+        return None, None
 
     def call(self, method: str, target: str, body=None, why: str = ""):
         """One signed call: (status, answer). `body` is JSON to send, or None."""
@@ -742,7 +783,9 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"where the files go (default {DEFAULT_OUT})")
         p.add_argument("--serial", type=int, help="the entry's serial, in place of the next one")
         p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the grange's .env")
-        p.add_argument("--grange-url", help="the local grange's API (default: 127.0.0.1 and GRANGE_PORT)")
+        p.add_argument("--grange-url", help="the local grange's API (default: https://127.0.0.1 and GRANGE_PORT)")
+        p.add_argument("--tls-key-hash", metavar="HASH",
+                       help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.51)")
         p.add_argument("--no-put", action="store_true", help="write the entry file and put nothing")
         p.add_argument("--superuser-passphrase-from", metavar="SOURCE",
                        help="for running unattended: where openssl reads that passphrase, as env:NAME or file:PATH")
@@ -784,14 +827,20 @@ def main(argv=None) -> int:
         # R5.47: the super user's key alone puts an entry, so it is the key the tool's calls are signed with.
         signing = Signing(openssl, args.superuser_private_key, args.superuser_passphrase_from,
                           Caller(args.group, keys.SUPERUSER), "the super user key's")
-        grange = Grange(args.grange_url or f"http://127.0.0.1:{port}", signing)
+        grange = Grange(args.grange_url or f"https://127.0.0.1:{port}", signing, Holder(args.tls_key_hash))
         args.directory = key_directory(args.out, args.group, args.id)
-        with one_at_a_time(args.directory, args.id):
-            grange.read(args.group, why=f"that reads what the grange at {grange.url} remembers")
-            if args.serial is None:                     # a serial given is the super user's word (R8.16)
-                wait_for_the_group(grange, args.group, args.id)
-            command = {"new-key": new_key, "reload-key": reload_key, "remove-key": remove_key}[args.command]
-            return command(args, openssl, env, grange)
+        try:
+            with one_at_a_time(args.directory, args.id):
+                grange.read(args.group, why=f"that reads what the grange at {grange.url} remembers")
+                if args.serial is None:                 # a serial given is the super user's word (R8.16)
+                    wait_for_the_group(grange, args.group, args.id)
+                command = {"new-key": new_key, "reload-key": reload_key, "remove-key": remove_key}[args.command]
+                return command(args, openssl, env, grange)
+        finally:
+            grange.close()
+    except Unconfirmed as e:
+        print(f"stopped: {e}", file=sys.stderr, flush=True)
+        return 1
     except Stop as stop:
         print(f"stopped: {stop}", file=sys.stderr, flush=True)
         return 1

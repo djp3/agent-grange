@@ -35,7 +35,7 @@ from helpers import agent, board, signed_call
 from keysupport import Lead, Reader, Signer, needs_openssl
 from test_example_46 import DEFAULT, FIVE_MINUTES_MS, STAGING, Mesh, clock
 from test_signed_calls import (BOSS, BUILD, EXAMPLE_TARGET, EXAMPLE_TEXT, GROUP, ID, KIND, LEAD, NINE_O_CLOCK, READ,
-                               SERIAL, SIGNATURE, SIGNED_AT, header, wire)
+                               SERIAL, SIGNATURE, SIGNED_AT, TLS_HASH, header, wire)
 
 DAY = 27                         # of December 2026
 GRANGES = ("djp3", "alice", "bob")
@@ -70,7 +70,7 @@ class WorkedExampleTest(unittest.TestCase):
     def start(self, gid: str, repairs: bool = True):
         """A grange starts, with its local API on the listener the published port leads to."""
         store = self.m.start(gid, self.env[gid], repairs=repairs)
-        self.apps[gid] = LocalApp(store, Stats(self.m.nodes[gid].clock), BUILD)
+        self.apps[gid] = LocalApp(store, Stats(self.m.nodes[gid].clock), BUILD, tls_public_key_hash=TLS_HASH)
         self.servers[gid] = []
         self.ports[gid] = self.listen(gid)
         return store

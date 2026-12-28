@@ -24,7 +24,10 @@ writes the signing of another program.
                      when the local grange's `.env` names one group.
   --body             a file with the body to send, or `-` for standard input. It is sent, and
                      signed, byte for byte.
-  --grange-url       the grange's API (default: 127.0.0.1 and GRANGE_PORT of the `.env`).
+  --grange-url       the grange's API (default: https://127.0.0.1 and GRANGE_PORT of the `.env`).
+  --tls-key-hash     the hash of the grange's TLS key to hold it to, for a script; without it the
+                     key confirmed in ~/.agent-grange/known_granges, or, the first time, the one a
+                     person confirms at the terminal (R5.51, R8.20).
   --passphrase-from  where openssl reads the key's passphrase, as env:NAME or file:PATH. Without it
                      openssl asks at the terminal.
   --no-send          print the headers of the signed call as JSON, and send nothing.
@@ -35,8 +38,8 @@ user's alone puts or removes a key entry. A grange takes a call for 60
 seconds from when it was signed (R5.46).
 
 It keeps no private key and no passphrase, and prints neither. Host-side,
-Python 3.9 or later, the standard library and the `openssl` command, version
-3.5 or later. Nothing of it is in the image.
+Python 3.9 or later built on OpenSSL 3.5 or later, the standard library, and
+the `openssl` command, version 3.5 or later. Nothing of it is in the image.
 """
 from __future__ import annotations
 
@@ -54,6 +57,7 @@ from grange import keys  # noqa: E402
 from grange.calls import Caller  # noqa: E402
 from grange.config import WAIT_MAX_SECONDS, is_grange_id  # noqa: E402
 from grange.model import ValidationError, parse_key_entry  # noqa: E402
+from known_granges import Holder, Unconfirmed  # noqa: E402
 from grange_key import (DEFAULT_PORT, Grange, OpenSSL, Signing, Stop, find_openssl, group_for,  # noqa: E402
                         groups_of, read_env)
 
@@ -134,7 +138,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--passphrase-from", metavar="SOURCE",
                    help="where openssl reads the key's passphrase, as env:NAME or file:PATH")
     p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the local grange's .env")
-    p.add_argument("--grange-url", help="the grange's API (default: 127.0.0.1 and GRANGE_PORT)")
+    p.add_argument("--grange-url", help="the grange's API (default: https://127.0.0.1 and GRANGE_PORT)")
+    p.add_argument("--tls-key-hash", metavar="HASH",
+                   help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.51)")
     p.add_argument("--no-send", action="store_true", help="print the signed call's headers as JSON and send nothing")
     return p
 
@@ -162,14 +168,18 @@ def main(argv=None) -> int:
         body = read_body(args.body)
         url = args.grange_url
         if url is None and not args.no_send:
-            url = f"http://127.0.0.1:{read_env(args.env_file).get('GRANGE_PORT') or DEFAULT_PORT}"
+            url = f"https://127.0.0.1:{read_env(args.env_file).get('GRANGE_PORT') or DEFAULT_PORT}"
+        grange = None if args.no_send else Grange(url, holder=Holder(args.tls_key_hash))
         signing = Signing(OpenSSL(find_openssl()), private_key, args.passphrase_from, caller, WHOSE[caller.kind])
         headers = signing.headers(method, args.path, body, why=None if args.no_send else f"{method} {args.path}")
         if args.no_send:
             print(json.dumps(headers, indent=2), flush=True)
             return 0
-        status, answer = Grange(url).send(method, args.path, body if args.body is not None else None, headers,
-                                          timeout=ANSWER_SECONDS)
+        try:
+            status, answer = grange.send(method, args.path, body if args.body is not None else None, headers,
+                                         timeout=ANSWER_SECONDS)
+        finally:
+            grange.close()
         if status is None:
             print(f"the grange at {url} did not answer", flush=True)
             return 1
@@ -177,7 +187,7 @@ def main(argv=None) -> int:
         if answer is not None:
             print(json.dumps(answer, indent=2), flush=True)
         return 0 if 200 <= status < 300 else 1
-    except Stop as stop:
+    except (Stop, Unconfirmed) as stop:
         print(f"stopped: {stop}", file=sys.stderr, flush=True)
         return 1
     finally:
