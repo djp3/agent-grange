@@ -12,8 +12,7 @@ from unittest import mock
 
 import grange
 from grange import config, keys
-from grange.config import (EX_CONFIG, Config, ConfigError, check_signatures, is_grange_id, parse_groups,
-                           parse_peers, parse_publish_address)
+from grange.config import EX_CONFIG, Config, ConfigError, check_signatures, is_grange_id, parse_groups, parse_peers
 
 from keysupport import EXAMPLE, needs_openssl
 
@@ -30,7 +29,7 @@ OTHER_KEY = EXAMPLE["key_entry"]["signed"]["public_key"]
 GOOD_IDS = ("a", "0", "djp3", "alice-web", "a-b", "a--b", "x" * 56, "a" + "-" * 54 + "b")
 BAD_IDS = ("-a", "a-", "-", "Djp3", "a_b", "a.b", "a b", "x" * 57, "é", "a\n", "\na", "a/b")
 
-READ_KEYS = ("GRANGE_ID", "GRANGE_PORT", "GRANGE_PUBLISH_ADDRESS", "GRANGE_GOSSIP_PORT", "GRANGE_GROUPS",
+READ_KEYS = ("GRANGE_ID", "GRANGE_PORT", "GRANGE_GOSSIP_PORT", "GRANGE_GROUPS",
              "GRANGE_GROUP", "GRANGE_SUPERUSER_PUBLIC_KEY", "TS_TAG", "GRANGE_PEERS", "HEARTBEAT_SECONDS",
              "EXPIRE_SECONDS", "FORGET_SECONDS", "REPAIR_SECONDS", "DISCOVERY_SECONDS", "FANOUT",
              "CONNECT_TIMEOUT_SECONDS", "EXCHANGE_TIMEOUT_SECONDS", "PORT")
@@ -52,7 +51,6 @@ class DefaultsTest(unittest.TestCase):
         cfg = from_env()
         self.assertEqual(cfg.grange_id, "djp3")
         self.assertEqual((cfg.port, cfg.gossip_port, cfg.ts_tag), (7788, 7789, "tag:grange"))
-        self.assertEqual(cfg.publish_address, "127.0.0.1")
         self.assertEqual(cfg.groups, (("default", ""),))
         self.assertEqual(cfg.peers, ())
         self.assertFalse(cfg.plain_mode)
@@ -79,40 +77,6 @@ class DefaultsTest(unittest.TestCase):
     def test_spaces_around_a_value_are_not_part_of_it(self):
         cfg = from_env(GRANGE_PORT=" 8000 ", EXPIRE_SECONDS="90\n", GRANGE_GROUP=" staging ")
         self.assertEqual((cfg.port, cfg.expire_s, cfg.group_names), (8000, 90.0, ("staging",)))
-
-    def test_the_address_the_port_is_published_on(self):
-        """Section 7, R8.18: `127.0.0.1` unless it is set; another IPv4 address
-        of the machine, or `0.0.0.0` for all of them, opens the grange to other
-        machines."""
-        self.assertEqual(from_env().publish_address, "127.0.0.1")
-        for address in ("127.0.0.1", "0.0.0.0", "192.168.1.26", "100.64.0.5", "10.0.0.7"):
-            self.assertEqual(from_env(GRANGE_PUBLISH_ADDRESS=address).publish_address, address)
-            self.assertEqual(parse_publish_address(address), address)
-        for empty in ("", "   "):
-            self.assertEqual(from_env(GRANGE_PUBLISH_ADDRESS=empty).publish_address, "127.0.0.1")
-        self.assertEqual(from_env(GRANGE_PUBLISH_ADDRESS="0.0.0.0").port, 7788)     # the port is the same port
-
-    def test_a_publish_address_that_is_not_an_ipv4_address_refuses_with_one_line(self):
-        """R8.1, R8.18: a name, an IPv6 address, an address with a port or a
-        mask on it, or four numbers that are no address."""
-        for bad in ("localhost", "grange.example", "::1", "::", "fd7a:115c:a1e0::5", "[::1]", "127.0.0.1:7788",
-                    "10.0.0.0/8", "256.1.1.1", "1.2.3", "1.2.3.4.5", "127.0.0.1,10.0.0.7", "0", "all", "*"):
-            with self.assertRaises(ConfigError, msg=bad) as cm:
-                from_env(GRANGE_PUBLISH_ADDRESS=bad)
-            self.assertIn("GRANGE_PUBLISH_ADDRESS", str(cm.exception))
-            self.assertNotIn("\n", str(cm.exception))
-
-    def test_a_publish_address_with_a_leading_zero_refuses_too(self):
-        """R8.18 asks for an IPv4 address and does not speak of this one in so
-        many words. Four numbers with a leading zero are read as octal by
-        some programs and as decimal by others, so they name no one address,
-        and the check takes them for none."""
-        for bad in ("127.0.0.01", "010.0.0.7", "0127.0.0.1", "192.168.01.26"):
-            with self.assertRaises(ConfigError, msg=bad) as cm:
-                from_env(GRANGE_PUBLISH_ADDRESS=bad)
-            self.assertIn("GRANGE_PUBLISH_ADDRESS", str(cm.exception))
-            self.assertNotIn("\n", str(cm.exception))
-        self.assertEqual(from_env(GRANGE_PUBLISH_ADDRESS="10.0.0.7").publish_address, "10.0.0.7")
 
     def test_peers_make_plain_mode(self):
         """R6.9: GRANGE_PEERS set means no tailnet."""
@@ -437,17 +401,6 @@ class CheckScriptTest(unittest.TestCase):
 
     def test_other_keys_are_checked_too(self):
         self.refused("FANOUT=0", GRANGE_ID="carol", FANOUT="0")
-
-    def test_a_publish_address_that_is_not_an_ipv4_address_refuses(self):
-        """R8.1, R8.18: refused there too, before the sidecar starts, an IPv6 address among them."""
-        for bad in ("localhost", "::1", "::", "127.0.0.1:7788", "10.0.0.0/8", "256.1.1.1"):
-            self.refused("REFUSING TO START: GRANGE_PUBLISH_ADDRESS", GRANGE_ID="carol", GRANGE_PUBLISH_ADDRESS=bad)
-
-    def test_a_publish_address_that_is_one_passes(self):
-        """R8.18: `0.0.0.0` is every address the machine has; unset or empty, it is `127.0.0.1`."""
-        for address in ("0.0.0.0", "127.0.0.1", "192.168.1.26", ""):
-            done = self.run_check(GRANGE_ID="carol", GRANGE_PUBLISH_ADDRESS=address)
-            self.assertEqual((done.returncode, done.stdout.strip()), (0, "configuration ok: GRANGE_ID=carol"), address)
 
     def test_groups_that_are_not_what_is_asked_refuse(self):
         """R8.1: a GRANGE_GROUPS that is not what R5.39 asks is refused there too."""

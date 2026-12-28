@@ -718,17 +718,36 @@ port to 1.4.0, phase 14, the same day (decision 105).
    that three signatures are enough, `grange_statement.py`, the new
    `grange_call.py` in place of `query_server.py`, and both drivers, which
    have `grange_call.py` sign inside the image and send the call themselves.
-4. The opened port: `GRANGE_PUBLISH_ADDRESS` in the compose file, in the check
-   of R8.1, and in `.env.example`.
+4. The published port stays on the machine's loopback (R8.18). The setting
+   that opens it was built in this phase and taken out again: it is phase 14.
 5. The unit tests of R10.9 (`test_signed_calls.py`, `test_read_only_agents.py`,
    `test_grange_call.py`, and the files that were there brought up to signed
    calls and `proto` 5), the replays of 4.6, 5.6, and 5.7, the plain driver's
-   two scenarios, the headscale driver's check of an unsigned call, and the
-   check by hand of the opened port on both runtimes.
+   two scenarios, and the headscale driver's check of an unsigned call.
 6. The READMEs.
 7. Rollout, with Don present. Every program that calls a grange changes first:
    farm signs its calls, and frolic, grange-viz, and HQ each sign with a
    read-only agent's key. The tag moves when they are ready.
+
+## Phase 14: release 1.4.0, remote granges
+
+On a branch of its own, from the branch of phase 13 (Don, 2026-12-27; decision
+105). A grange's port can be opened to other machines.
+
+1. The requirement text: R8.18 as the rule for `GRANGE_PUBLISH_ADDRESS`, with
+   what it brings to R3.3, R3.13, section 7, R8.1, R9.14, R9.22, R9.24, and
+   R10.9, and step 6 of the example of 5.7.
+2. `GRANGE_PUBLISH_ADDRESS` in the compose file, in the check of R8.1, in
+   `config.py`, and in `.env.example`. It was built in phase 13 and is brought
+   back as it was.
+3. The plain driver's check of the compose file with the address set, and of
+   the check refusing a value that is not an IPv4 address; the configuration
+   tests.
+4. The check by hand, from a second machine, on Docker Desktop for Mac and on
+   Docker Engine on Linux: with the port opened a signed call is answered and
+   an unsigned one refused, and with it closed the second machine cannot
+   connect. What address a call arrives from is written down for each runtime.
+5. The READMEs.
 
 ## External dependencies
 
@@ -803,7 +822,8 @@ port to 1.4.0, phase 14, the same day (decision 105).
 | R8.16 as changed, R10.8: `make remove-key` | 12 | `test_grange_key.py` on a host with `openssl` 3.5; the plain driver, inside the image |
 | R3.13, R5.44 to R5.48, R5.42 as changed, R9.9, R9.22, R9.24: signed calls | 13 | `test_signed_calls.py`, `test_api_local.py`, replay of 5.7, the plain driver |
 | R3.14, R4.24, R5.40 as changed, R9.23: read-only agents | 13 | `test_read_only_agents.py`, `test_api_gossip.py`, `test_gossip.py`, the plain driver |
-| R8.18, R10.9: the opened port | 13 | the compose check in the plain driver; a check by hand on both runtimes |
+| R8.18, R10.9: the port published on loopback alone | 13 | the compose check in the plain driver |
+| R8.18 as changed, R10.9: the opened port | 14 | the compose check in the plain driver; `test_config.py`; a check by hand on both runtimes |
 | R8.16 as changed, R8.19, R10.8: `READ_ONLY=1`, the tools' signed calls, `tools/grange_call.py` | 13 | `test_grange_key.py`, `test_grange_call.py` on a host with `openssl` 3.5 |
 
 ## Risks and how the plan handles them

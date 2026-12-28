@@ -4,9 +4,8 @@
 #
 #   tailscale  joins the tailnet with the tagged pre-auth key, keeps its device
 #              identity in a named volume, and publishes the grange's local API
-#              on ${GRANGE_PUBLISH_ADDRESS}:${GRANGE_PORT}, which is 127.0.0.1
-#              unless that address is set (R3.3, R8.18). The gossip port is
-#              never published (R3.4).
+#              on 127.0.0.1:${GRANGE_PORT} only (R3.3). The gossip port is never
+#              published (R3.4).
 #   grange     shares the sidecar's network namespace and reads its daemon
 #              socket for discovery and identity checks (R6.8, R5.13).
 #   check      a one-shot run of the grange's configuration check. The sidecar
@@ -32,7 +31,6 @@ x-locked: &locked
 # the default, which lives in content/grange/config.py and is not repeated here.
 x-grange-keys: &grange-keys
   GRANGE_ID: ${GRANGE_ID:-}
-  GRANGE_PUBLISH_ADDRESS: ${GRANGE_PUBLISH_ADDRESS:-}
   GRANGE_GOSSIP_PORT: ${GRANGE_GOSSIP_PORT:-}
   GRANGE_GROUPS: ${GRANGE_GROUPS:-}
   GRANGE_GROUP: ${GRANGE_GROUP:-}
@@ -100,11 +98,10 @@ services:
       - tailscale-state:/var/lib/tailscale
       - tailscale-socket:/var/run/tailscale
     ports:
-      # The only port this project publishes (R9.14): the local API, for farm, frolic, and
-      # grange-viz (R3.3). On 127.0.0.1 unless GRANGE_PUBLISH_ADDRESS names another IPv4 address
-      # of this machine, or 0.0.0.0 for all of them, which opens the port to whatever can reach
-      # that address (R8.18). Every call is signed wherever it comes from (R3.13).
-      - "${GRANGE_PUBLISH_ADDRESS:-127.0.0.1}:${GRANGE_PORT:-7788}:8080"
+      # Fixed localhost port for farm, frolic, and grange-viz (R3.3); never published beyond
+      # loopback (R8.18). It is the only port this project publishes (R9.14), and every call to
+      # it is signed (R3.13).
+      - "127.0.0.1:${GRANGE_PORT:-7788}:8080"
     labels:
       agent-grange.service: tailscale
     healthcheck:

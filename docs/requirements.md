@@ -4,10 +4,11 @@ Status: approved by Don Patterson on 2026-12-03. Revised on 2026-12-23 for
 release 1.2.0, in which lead agents sign what a board shows; Don gave the
 go-ahead to build that revision the same day. Revised on 2026-12-26 and on
 2026-12-27 for release 1.3.0, in which a super user can remove a lead agent's
-key, every call to a grange is signed, a program that only reads has a key of
-its own, and a grange's port can be opened to other machines. Each choice in
-the first revision is Don's, made that day, and he approved the second the day
-it was written.
+key, every call to a grange is signed, and a program that only reads has a
+key of its own. Each choice in the first revision is Don's, made that day, and
+he approved the second the day it was written. Opening a grange's port to
+other machines was written with the second and is release 1.4.0 (decision
+105).
 
 ## 1. Purpose
 
@@ -67,7 +68,7 @@ frolic, grange-viz, or HQ, signs with a key of its own, a read-only agent's
 | lead agent id | the name of a lead agent, under the rule for `GRANGE_ID` (section 7) |
 | read-only agent | a program that reads a grange and puts nothing on a board, such as frolic or grange-viz. It holds a private key and signs its calls with it (R3.14) |
 | read-only agent id | the name of a read-only agent, under the rule for `GRANGE_ID` (section 7). Read-only agents are named apart from lead agents (R4.24) |
-| local API | the routes a grange serves on the port it publishes (5.1, 5.2, 5.4 to 5.7), as against the gossip port. A caller is on the grange's machine, or on another when the port is opened (R8.18) |
+| local API | the routes a grange serves on the port it publishes (5.1, 5.2, 5.4 to 5.7), as against the gossip port. A caller is on the grange's machine; one on another machine comes with release 1.4.0 (R8.18) |
 | call | one request to a grange's local API. Every call is signed (R5.44) |
 | signer | the key a call is signed with: a lead agent's, a read-only agent's, or a group's super user's (R5.44) |
 | agent | one session of a coding agent, Claude Code or Codex today, as its lead agent reports it |
@@ -124,9 +125,8 @@ frolic, grange-viz, or HQ, signs with a key of its own, a read-only agent's
   either starts (R8.1).
 - **R3.3** A lead agent, frolic, and grange-viz reach grange on one fixed port,
   set in `.env`, that compose publishes. It is published to `127.0.0.1`, where
-  only programs on the machine reach it, unless the grange's user opens it to
-  other machines (R8.18; Don, 2026-12-27). Every call to it is signed, wherever
-  it comes from (R3.13).
+  only programs on the machine reach it (R8.18). Every call to it is signed
+  (R3.13). Opening it to other machines is release 1.4.0 (Don, 2026-12-27).
 - **R3.4** Granges reach each other only over the tailnet, through the sidecar.
   The gossip port is never published to the host and never reachable from the
   LAN.
@@ -160,8 +160,9 @@ frolic, grange-viz, or HQ, signs with a key of its own, a read-only agent's
   its local API only when the call carries a signature that checks against a
   key the grange can check: a lead agent's or a read-only agent's, by the key
   entry it remembers, or the super user's of a group it carries (R5.44 to
-  R5.47). That holds always, whatever address the port is published on: a call
-  from the grange's own machine is signed as one from another machine is. A
+  R5.47). That holds always, and will hold whatever address the port is
+  published on: a call from the grange's own machine is signed as one from
+  another machine will be, once the port can be opened (release 1.4.0). A
   grange could not ask it of the others alone. A call through the published
   port reaches the grange from Docker, never from the machine's own loopback,
   and on Docker Desktop for Mac from one address wherever it began. The one
@@ -2252,8 +2253,9 @@ signature's is 3248.
   anywhere.
 
 **Example.** Don is the super user of `default`. Alice runs frolic on her
-laptop, where her grange `alice` runs, and later on a second laptop that has no
-grange. Her grange also carries `staging` (4.6, step 11).
+laptop, where her grange `alice` runs, and later on a second laptop, where
+her grange `alice-desk` runs (4.6). Her grange `alice` also carries `staging`
+(4.6, step 11).
 
 1. **A key for frolic.** Don runs `make new-key ID=alice-frolic READ_ONLY=1`
    (R8.16). The tool signs the entry of R4.24 with serial 1 and puts it to his
@@ -2280,17 +2282,19 @@ grange. Her grange also carries `staging` (4.6, step 11).
    grange for `/v1/mesh?group=staging`: 403, `not_the_signers_group`. It sends
    `staging` in `Grange-Group` instead: 401, `no_key_entry`, since `staging`
    has no read-only agent of that name.
-6. **From another machine.** Alice sets `GRANGE_PUBLISH_ADDRESS=0.0.0.0` in her
-   `.env` and runs `make up` (R8.18). Frolic on her second laptop, with the
-   same key, sends its calls to the first laptop's address and is answered as
-   before: the grange does not ask where a call comes from. Another machine on
-   that network, with no key, is answered 401 whatever it sends. It can still
-   read each board as it passes on the network, which a signature does nothing
-   about (R9.22).
-7. **A clock that is wrong.** The second laptop's clock is five minutes slow.
-   Its calls are refused with 401, `signed_too_long_ago`, and the refusal gives
-   `signed_at` and `grange_clock`, 300,000 apart, so frolic can say by how much
-   the clock is off.
+6. **Another grange.** Alice runs frolic on her second laptop, with the same
+   key. It calls the grange there, `alice-desk`, and is answered as before:
+   every grange of `default` remembers the entry, so the key is good at each
+   of them, and a grange does not ask which program a call comes from. It
+   cannot call the first laptop's grange from there, since a grange's port is
+   published on its own machine alone (R8.18); opening it is release 1.4.0. A
+   script on the second laptop with no key is answered 401 whatever it sends.
+7. **A clock that is wrong.** On the second laptop the clock inside Docker,
+   which the grange goes by, has run five minutes ahead of the laptop's own,
+   which frolic goes by. Frolic's calls are refused with 401,
+   `signed_too_long_ago`, and the refusal gives `signed_at` and
+   `grange_clock`, 300,000 apart, so frolic can say by how much the two clocks
+   differ.
 8. **A grange that has just started.** Alice runs `make update`. For a moment
    her grange remembers no entry, and frolic's call is answered 401,
    `no_key_entry`. The grange's first repair brings every entry (R5.40), as a
@@ -2314,8 +2318,8 @@ grange. Her grange also carries `staging` (4.6, step 11).
    then refuse to start. Plain mode skips this step (R6.9).
 4. Bind the local API to loopback and the container's bridge address. Bind the
    gossip listener to the tailnet address. Never bind either to all interfaces.
-   The published port leads to the bridge address, whatever address of the
-   machine it is published on (R8.18). Loopback is reached from inside the
+   The published port leads to the bridge address, from the machine's own
+   loopback (R8.18). Loopback here is reached from inside the
    pair of containers alone, and is where the health check asks (R5.48).
 5. Run discovery once, then, for each group this grange carries, repair
    exchanges with up to `FANOUT` peers in parallel, bounded to 5 seconds in
@@ -2624,8 +2628,7 @@ into the image and never committed.
 | key | default | meaning |
 |---|---|---|
 | `GRANGE_ID` | required | this grange's id; also the sidecar's hostname suffix |
-| `GRANGE_PORT` | `7788` | the port a lead agent, frolic, and grange-viz call, on `GRANGE_PUBLISH_ADDRESS` |
-| `GRANGE_PUBLISH_ADDRESS` | `127.0.0.1` | the address of this machine that `GRANGE_PORT` is published on. Another IPv4 address of the machine, or `0.0.0.0` for all of them, opens the grange to other machines (R8.18) |
+| `GRANGE_PORT` | `7788` | the port a lead agent, frolic, and grange-viz call, on the machine's `127.0.0.1` |
 | `GRANGE_GOSSIP_PORT` | `7789` | tailnet port for `/v1/gossip` |
 | `GRANGE_GROUPS` | empty | the groups this grange carries, and each group's super user's public key, as one JSON object (R5.39). When it is empty the next two are read |
 | `GRANGE_GROUP` | `default` | read when `GRANGE_GROUPS` is empty: the name of the one group this grange carries |
@@ -2690,8 +2693,7 @@ private key comes from. Its entry file has the middle three (R8.16).
   named volume for its state so the device identity survives restarts, a
   hostname of `grange-<GRANGE_ID>`, the login server and pre-auth key from
   `.env`, a healthcheck, the label `agent-grange.service=tailscale`, and
-  publishes `${GRANGE_PUBLISH_ADDRESS}:${GRANGE_PORT}` to the grange API port, on
-  `127.0.0.1` when that address is not set (R8.18). The sidecar does
+  publishes `127.0.0.1:${GRANGE_PORT}` to the grange API port (R8.18). The sidecar does
   not request the tag: the pre-auth key carries it (R9.3), and headscale
   refuses a device that asks for a tag only the admin owns (R9.1). `TS_TAG` is
   read by `grange` alone, to pick out its peers (R6.8). `grange` uses
@@ -2702,8 +2704,7 @@ private key comes from. Its entry file has the middle three (R8.16).
   grange image, on the values from `.env` as given, with no network and no
   freshness check; an id with spaces around it is refused there, not stripped,
   since the hostname would carry them, and a `GRANGE_GROUPS` that is not what
-  R5.39 asks is refused there too, and so is a `GRANGE_PUBLISH_ADDRESS` that is
-  not an IPv4 address. `tailscale` starts only after `check` exits
+  R5.39 asks is refused there too. `tailscale` starts only after `check` exits
   0, so a `GRANGE_ID` the grange would refuse never reaches the control server
   as a device name. When `check` or `grange` refuses, `make up` shows the
   reason from its log.
@@ -3016,22 +3017,16 @@ private key comes from. Its entry file has the middle three (R8.16).
   sign its statements itself. A lead agent signs with no person there (R9.21),
   so the program takes the passphrase from wherever `openssl` is told to read
   it, and keeps none.
-- **R8.18** Opening the port (Don, 2026-12-27). `GRANGE_PUBLISH_ADDRESS` in
-  `.env` is the address of the machine that compose publishes `GRANGE_PORT` on.
-  It is `127.0.0.1` unless set, and then only programs on the machine reach the
-  grange, as up to release 1.2.0. Set to another IPv4 address of the machine,
-  it lets whatever can reach that address reach the grange, and `0.0.0.0` is
-  every address the machine has. The check of R8.1 refuses a value that is not
-  an IPv4 address, an IPv6 address among them, and one written with a leading
-  zero, which some programs read as octal; compose itself turns away one
-  that is no address at all, before anything starts; and Docker refuses an
-  address the machine does not have. Nothing
-  else changes when the port is opened. The grange listens where it did (6.1
-  step 4), every call is signed as it was (R3.13), and no route is added or
-  taken away. What an opened port does not give is in R9.22: the answers are
-  not encrypted, so it is opened on a network its user trusts. The machine's
-  firewall and the network's still decide who reaches the address, and they are
-  outside this repo.
+- **R8.18** Where the port is published. Compose publishes `GRANGE_PORT` on
+  the machine's `127.0.0.1` and on no other address, as up to release 1.2.0,
+  so only programs on the machine reach a grange, and each of them signs its
+  calls (R3.13). Nothing in `.env` changes that in this release. Opening the
+  port to other machines is release 1.4.0 (Don, 2026-12-27; decisions 96 and
+  105): a setting, `GRANGE_PUBLISH_ADDRESS`, is to name the address of the
+  machine the port is published on. Signed calls come first because that
+  setting changes nothing else: the grange will listen where it does (6.1 step
+  4), every call will be signed as it is, and no route will be added or taken
+  away. What an opened port will not give is in R9.22.
 - **R8.19** A program that signs a call. `tools/grange_call.py`, run on a host
   with `openssl` 3.5 or later. It is given a grange's address, a group, the
   kind of key, the id and the key serial when the key is a lead agent's or a
@@ -3097,9 +3092,9 @@ for that device, and it rests on two rules: a grange checks signatures and
 makes none (R3.11), and a key names a lead agent and not a grange (R3.12).
 
 The fourth is for a program that reaches a grange's port: one on the grange's
-own machine, or, when the port is opened (R8.18), one on another. Up to release
-1.2.0 any such program read the board, and the port was kept to the machine
-for that reason.
+own machine, and from release 1.4.0, when the port can be opened (R8.18), one
+on another. Up to release 1.2.0 any such program read the board, and the port
+was kept to the machine for that reason.
 
 - **R9.7** There is no application-level mesh secret. That a peer is a grange
   comes from the tailnet: the ACL and the whois check (R5.13). Nothing in the
@@ -3127,7 +3122,7 @@ for that reason.
   place that does is the driver of the headscale test (R10.3), which asks the
   sidecars of its own lab for their addresses, in containers it created for the
   test. The compose file publishes one port, the local API's, on the
-  one address R8.18 names, and mounts the
+  machine's loopback (R8.18), and mounts the
   socket's volume in the sidecar and the grange only. A program on the machine
   that wants to know what the sidecar reports reads `/v1/tailnet`. This rule
   covers what this repository ships. It cannot bind someone who controls Docker
@@ -3226,12 +3221,13 @@ for that reason.
   group, that method, that path, and that body, within 60 seconds of this
   grange's clock (R5.45, R5.46). It proves nothing more.
   - The answer is not encrypted (Don, 2026-12-27: a recorded limit). On the
-    machine itself nothing carries it but the machine. Once the port is opened
-    (R8.18), a call and its answer cross whatever network lies between the two
-    as they are, and anyone who can see that traffic reads the board as it
-    passes, with no key. Gossip has the tailnet for this (R9.18), and the
-    published port has nothing. So the port is opened only on a network its
-    user trusts with what a board shows (R9.11).
+    machine itself nothing carries it but the machine, and in this release the
+    port is published there and nowhere else (R8.18). Once the port can be
+    opened, in release 1.4.0, a call and its answer cross whatever network
+    lies between the two as they are, and anyone who can see that traffic
+    reads the board as it passes, with no key. Gossip has the tailnet for this
+    (R9.18), and the published port has nothing. So a port will be opened only
+    on a network its user trusts with what a board shows (R9.11).
   - The answer is not signed either, since a grange signs nothing (R3.11).
     Someone in the path can change an answer, or answer in the grange's place,
     and the caller cannot tell. The key entries and the statements inside an
@@ -3267,8 +3263,9 @@ for that reason.
   v1 puts no limit on how many it asks. It can also hold a connection open
   without finishing a request, for up to 40 seconds each, and enough of those
   keep a grange from answering anyone until they end (R8.12 bounds what a
-  grange gives them). That is one more reason the port is opened only on a
-  network its user trusts (R9.22).
+  grange gives them). In this release only a program on the machine can do
+  that; it is one more reason a port will be opened only on a network its user
+  trusts (R9.22).
 
 ### 9.3 Privacy
 
@@ -3519,7 +3516,7 @@ for that reason.
   clock when it has taken none; `expires_at` as far ahead as it is told; and no
   passphrase or private key in what it prints.
 - **R10.9** Signed calls (R5.44 to R5.48), read-only agents (R4.24), and the
-  opened port (R8.18).
+  published port (R8.18).
   - Unit tests of a call, inside the image for its OpenSSL: the signed text of
     R5.45 for each kind of key, with a body and with none, and the example of
     5.7 byte for byte; a call taken for each kind of key; each refusal of R5.46
@@ -3558,19 +3555,16 @@ for that reason.
     `tools/grange_call.py` sign inside the image and sends the call itself,
     and sends one signed call again for up to 30 seconds, to any grange of the
     group, which R5.46 allows.
-  - The compose file is checked for one published port, on the address
-    `GRANGE_PUBLISH_ADDRESS` gives and on `127.0.0.1` when that is unset
-    (R9.14), and the check of R8.1 for refusing a value that is not an IPv4
-    address.
+  - The compose file is checked for one published port, on `127.0.0.1`
+    (R9.14), whatever `GRANGE_PUBLISH_ADDRESS` says in the environment, since
+    opening the port is not in this release (R8.18).
   - `tools/grange_call.py` (R8.19), on a host whose `openssl` is 3.5 or later,
     as R10.8 has it for the other tools: a call it signs for each kind of key
     taken by an in-process grange, and no passphrase or private key in what it
     prints.
-  - A check by hand before the tag moves, on Docker Desktop for Mac and on
-    Docker Engine on Linux. With the port opened, a signed call from a second
-    machine is answered and an unsigned one refused. With it closed, the second
-    machine cannot connect. What address a call arrives from is written down
-    for each runtime (R3.13).
+  - The check by hand of the opened port, from a second machine on Docker
+    Desktop for Mac and on Docker Engine on Linux, belongs to release 1.4.0
+    with the opened port itself.
 
 ## 11. Decision log
 
@@ -3671,7 +3665,7 @@ for that reason.
 | 93 | who may call a grange's local API (Don, 2026-12-27) | every call is signed by a key the grange can check, a lead agent's, a read-only agent's, or its group's super user's, and always, whatever address the port is published on (R3.13, R5.44 to R5.46). The grange's own health check is the one call answered unsigned (R5.48) | no authentication, as up to release 1.2.0, where any process on the machine read the board (R9.9); a signature asked of calls from other machines alone, which a grange cannot tell from its own machine's on Docker Desktop for Mac, and which leaves two ways in to keep right |
 | 94 | a key for a program that only reads (Don, 2026-12-27) | a read-only agent: a key for each such program, the same ML-DSA-44 key a lead agent has, signed by the same super user, in an entry of its own kind; a grange refuses it every call that writes (R3.14, R4.24, R5.47) | one key shared by every reader, which cannot be taken from one of them alone; a reader calling under its user's lead agent's key, which also puts statements; another kind of signature for readers |
 | 95 | a ping under a read-only agent's key (Don, 2026-12-27) | allowed: it changes nothing a grange holds, and grange-viz sends it (R5.47) | refused as a call that is not a read, which leaves grange-viz needing a lead agent's key |
-| 96 | reaching a grange from another machine (Don, 2026-12-27) | the port the grange already publishes, opened by `GRANGE_PUBLISH_ADDRESS` in `.env` and closed unless that is set (R8.18) | a second listener on the tailnet with a rule of its own at the control server, which was the first plan and not what Don meant; grange-viz reaching another machine's grange through an SSH tunnel only, as decided on 2026-12-03 |
+| 96 | reaching a grange from another machine (Don, 2026-12-27) | the port the grange already publishes, opened by `GRANGE_PUBLISH_ADDRESS` in `.env` and closed unless that is set (R8.18); it is release 1.4.0, after signed calls (decision 105) | a second listener on the tailnet with a rule of its own at the control server, which was the first plan and not what Don meant; grange-viz reaching another machine's grange through an SSH tunnel only, as decided on 2026-12-03 |
 | 97 | what a signed call leaves unprotected (Don, 2026-12-27) | the answer is neither encrypted nor signed, and that is recorded as a limit: the port is opened only on a network its user trusts (R9.22) | TLS on the port, which puts a certificate's private key in a grange (R3.11) and still leaves a caller to tell one grange's certificate from another's |
 | 98 | how a call is signed (approved by Don, 2026-12-27) | six headers and a signed text of nine lines with a first line of its own, checked for every call, with the time of signing held to 60 seconds either way (R5.44 to R5.46) | a sign-in answered with a token, which a grange would have to make and remember (R3.11); the signed fields as JSON in one header; a list of calls already seen, to refuse one sent twice |
 | 99 | what a call is answered for (Don, 2026-12-27) | the group it is signed for and no other: `/v1/agents` gives that one group, `group=` may only repeat it, and a refusal names no other group (R5.5, R5.19, R5.47) | every group a grange carries to any key it can check, so that a key signed by one group's super user reads the board of another |
@@ -3725,9 +3719,9 @@ for that reason.
 - What program a lead agent is in the first rollout: farm with a key, or the
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
-- Whether Docker Desktop for Mac publishes the port on one address of the
-  machine, as Docker Engine on Linux does. The check by hand of R10.9 settles
-  it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
+- For release 1.4.0: whether Docker Desktop for Mac publishes the port on one
+  address of the machine, as Docker Engine on Linux does. A check by hand
+  settles it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
 - What the programs that call a grange need before the tag moves to 1.3.0: farm
   signs its calls; frolic, grange-viz, and HQ each get a read-only agent's key,
   a place to keep it, and code that signs with ML-DSA-44. That is outside this
@@ -4046,9 +4040,11 @@ for that reason.
   removal's serial is refused when put, 409 `key_serial_not_higher`, where it
   had taken the removal's place as the one put last (R4.14, R4.23, R5.29,
   R5.42; decision 92).
-- **2026-12-27, signed calls, read-only agents, and the opened port.** Written
-  as release 1.4.0, and made part of release 1.3.0 the same day (decision
-  105). Don asked for a grange that takes calls
+- **2026-12-27, signed calls and read-only agents.** Written as release 1.4.0
+  with the opened port in it. The same day Don made signed calls and read-only
+  agents part of release 1.3.0 and the opened port release 1.4.0 (decision
+  105), so R8.18 here says where the port is published and what 1.4.0 is to
+  change. Don asked for a grange that takes calls
   from other machines, with every call signed by a key the grange can check,
   and for keys of a second kind, a read-only agent's, for the programs that
   only read. His, that day: remote means the port the container publishes,
