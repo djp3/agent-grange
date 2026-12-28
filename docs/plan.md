@@ -731,8 +731,9 @@ port to 1.4.0, phase 14, the same day (decision 105).
 
 ## Phase 14: release 1.4.0, remote granges
 
-On a branch of its own, from the branch of phase 13 (Don, 2026-12-27; decision
-105). A grange's port can be opened to other machines.
+On the branch `remote-granges`, from the branch of phase 13 (Don, 2026-12-27;
+decision 105). A grange's port can be opened to other machines. `proto` stays
+5: nothing a grange sends to another changes.
 
 1. The requirement text: R8.18 as the rule for `GRANGE_PUBLISH_ADDRESS`, with
    what it brings to R3.3, R3.13, section 7, R8.1, R9.14, R9.22, R9.24, and
