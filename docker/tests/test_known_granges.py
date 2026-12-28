@@ -265,6 +265,21 @@ class ToolsTest(ToolCase):
             self.assertIn("no ML-DSA-44 key", printed)
             self.assertIn(url, printed)
 
+    def test_a_port_that_takes_a_connection_and_closes_it_is_a_grange_that_does_not_answer(self):
+        """R8.16: as Docker's port proxy does with no grange behind it. The
+        entry is made and not put, and nothing is said of releases or OpenSSL."""
+        for number, answer in enumerate((lambda conn: None, lambda conn: conn.recv(4096))):
+            for confirmed in (False, True):
+                url = self.something_else(answer)
+                if confirmed:
+                    self.confirm(url.removeprefix("https://"), A)
+                agent = f"alice-{number}-{int(confirmed)}"
+                code, printed = self.key_tool("new-key", agent, url=url)
+                self.assertEqual(code, 1, printed)
+                self.assertIn("did not answer", printed)
+                self.assertNotIn("1.4.0", printed)
+                self.assertEqual(self.files(agent), [f"{agent}-entry-1.json", f"{agent}-private.pem"])
+
     def test_a_confirmed_key_that_cannot_be_kept_or_read_stops_it_and_says_why(self):
         """R8.20: it is the file that failed, and not the grange that is silent."""
         self.known.unlink()

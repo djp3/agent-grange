@@ -374,8 +374,11 @@ class Grange:
 
     def _no_connection(self, e: Exception) -> None:
         """Stops the tool when a connection failed for a reason a person can
-        mend. Any other failure is a grange that does not answer."""
-        if isinstance(e, ssl.SSLError):
+        mend. Any other failure is a grange that does not answer, and so is a
+        connection taken and closed in the handshake with no word, as
+        Docker's port proxy does while the grange behind it is starting or
+        has stopped."""
+        if isinstance(e, ssl.SSLError) and not isinstance(e, ssl.SSLEOFError):
             raise Stop(f"the grange at {self.url} did not make an encrypted connection ({e}). A grange of "
                        f"release 1.4.0 or earlier serves plain HTTP, and this tool needs one of 1.5.0 or "
                        f"later; and this Python is built on {ssl.OPENSSL_VERSION}, where OpenSSL 3.5 or "
