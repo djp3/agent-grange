@@ -3271,7 +3271,11 @@ serial (R8.16).
   key's hash (R5.51). A tool that finds the file readable or writable by anyone
   else stops, as `ssh` does. A person removes a line to tell the tools that a
   grange's key is new. The file holds no secret, but whoever can write it can
-  point the tools at another key.
+  point the tools at another key. Each of the three tools takes
+  `--tls-key-hash <hash>` (Don, 2026-12-27, for the name): it holds the grange
+  to that hash for the one run, asks nobody, and neither reads the file nor
+  adds to it. It is for a script, and it is how the program of R8.17, which
+  asks nobody (R5.52), is given a key in its settings.
 
 ## 9. Control server, security, privacy
 
@@ -3991,7 +3995,7 @@ call and its answer went as they were (R9.22).
 | 111 | connections kept open (Don, 2026-12-27) | one connection for one call after another, since programs call often in a session (R5.53) | a connection, and a handshake, for every call, as up to release 1.4.0 |
 | 112 | the image's Python (Don, 2026-12-27) | `python:3.15-slim`, whose `ssl` module holds one connection to one key exchange (R8.2) | `python:3.12-slim` with the exchange set for the whole process in OpenSSL's configuration, which would have held the freshness check's connection to GitHub to it too |
 | 113 | breaking every caller at once (Don, 2026-12-27) | accepted: a program of release 1.4.0 or earlier cannot call a grange of 1.5.0, so farm, frolic, grange-viz, every lead agent's own program, and the tools change with this release | a release that serves HTTP and HTTPS together for a while |
-| 114 | the names and the numbers (put to Don as a draft, and settled by him, 2026-12-27) | `tls_public_key_hash`, the volume `grange-tls`, `make new-tls-key`, and the file `~/.agent-grange/known_granges` (R5.51, R8.20); a connection kept open for 300 seconds with no call, once a signed call has been taken on it, and closed after 40 seconds with no call until then (R5.53); a connection in plain HTTP closed with no answer (R5.50); a certificate made at every start and good for a year (R5.51); a program with no person there confirming no key itself (R5.52) | 60 seconds with no call, as the draft had it; the 300 seconds from the handshake on, which would let a caller with no key hold a connection for 300 where R9.24 holds it to 40; one `400` in plain text that says the port speaks HTTPS, as the draft had it; a certificate kept in the volume with the key, and renewed |
+| 114 | the names and the numbers (put to Don as a draft, and settled by him, 2026-12-27) | `tls_public_key_hash`, the volume `grange-tls`, `make new-tls-key`, the file `~/.agent-grange/known_granges`, and `--tls-key-hash`, which gives a tool the hash to hold a grange to (R5.51, R8.20); a connection kept open for 300 seconds with no call, once a signed call has been taken on it, and closed after 40 seconds with no call until then (R5.53); a connection in plain HTTP closed with no answer (R5.50); a certificate made at every start and good for a year (R5.51); a program with no person there confirming no key itself (R5.52) | 60 seconds with no call, as the draft had it; the 300 seconds from the handshake on, which would let a caller with no key hold a connection for 300 where R9.24 holds it to 40; one `400` in plain text that says the port speaks HTTPS, as the draft had it; a certificate kept in the volume with the key, and renewed |
 
 ## 12. Open items
 
