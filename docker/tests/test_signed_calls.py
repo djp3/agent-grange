@@ -1819,6 +1819,14 @@ class BeforeAndAfterTheSignatureTest(Grange):
         for target in ("/v1/agents?after=soon", "/v1/tailnet/ping"):
             self.assert_refused(self.send("GET" if "agents" in target else "POST", target), 401, "call_not_signed")
 
+    def test_a_cursor_of_thousands_of_digits_is_400(self):
+        """R5.7: Python turns no more than 4300 digits into a number, and the call is answered all the same."""
+        for digits in (4300, 4301, 5000):
+            status, answer = self.call("GET", "/v1/agents?wait=0&after=" + "9" * digits)[:2]
+            self.assertEqual(status, 200 if digits == 4300 else 400, answer)
+        self.assertIn("after", answer["error"])
+
+
 
 # --------------------------------------------------------------------------- the count (R5.46)
 

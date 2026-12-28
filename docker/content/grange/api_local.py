@@ -215,7 +215,10 @@ def parse_long_poll(query: str):
         raw = params["after"][-1].strip()
         if not re.fullmatch(r"\d+", raw):
             raise ValidationError(400, "after must be a non-negative integer")
-        after = int(raw)
+        try:
+            after = int(raw)
+        except ValueError:                           # Python turns no more than 4300 digits into a number
+            raise ValidationError(400, "after has too many digits to be a cursor") from None
     wait = WAIT_MAX_SECONDS
     if "wait" in params:
         raw = params["wait"][-1].strip()
