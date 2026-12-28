@@ -574,6 +574,31 @@ class KeyToolTest(ToolCase):
                                        "--passphrase-from", "env:GK_TYPED")[0], 0)
         self.assertEqual(self.remembered(), [("alice-web", 1)])
 
+    def test_a_passphrase_mistyped_for_the_call_that_puts_says_what_was_made_and_how_to_go_on(self):
+        """The third prompt of a run: the files are written by then. The tool
+        says that nothing was sent, which command sends it, and, for a new
+        key, where its private key is."""
+        superusers, typed, wrong = (PASSPHRASES[name] for name in ("GK_SUPERUSER", "GK_TYPED", "GK_WRONG"))
+
+        def run(command: str, answers: list) -> str:
+            code, shown, asked = at_a_terminal(
+                [sys.executable, TOOLS / "grange_key.py", command, "--id=alice-web", "--env-file", self.env,
+                 "--superuser-private-key", self.superuser, "--grange-url", self.url, "--out", self.out],
+                answers, self.dir)
+            self.assertEqual((code, asked), (1, len(answers)), shown)
+            return " ".join(shown.split())
+
+        shown = run("new-key", [superusers, typed, typed, superusers, wrong])
+        self.assertEqual((self.remembered(), self.files("alice-web"), self.puts),
+                         ([], ["alice-web-entry-1.json", "alice-web-private.pem"], []))
+        self.assertIn("The entry was made and signed, and not put: run `make reload-key` for alice-web", shown)
+        self.assertIn(f"The private key is {self.private('alice-web')}", shown)
+        self.assertEqual(self.key_tool("reload-key", "alice-web", "--private-key", self.private("alice-web"),
+                                       "--passphrase-from", "env:GK_TYPED")[0], 0)
+        shown = run("remove-key", [superusers, superusers, wrong])
+        self.assertIn("The removal was made and signed, and not sent: run `make remove-key` for alice-web", shown)
+        self.assertEqual((self.remembered(), self.removals), ([("alice-web", 1)], []))
+
     def test_a_directory_inside_the_checkout_is_refused(self):
         inside_it = REPO / "docker" / "keys-made-by-a-test"
         self.addCleanup(shutil.rmtree, inside_it, ignore_errors=True)  # were the tool ever to make it

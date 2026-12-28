@@ -108,7 +108,7 @@ class LocalApp:
                        "corrections": store["corrections"]},
             "duplicate_id": store["duplicate_id"], "duplicate_source": store["duplicate_source"],
             "peers": peers, "forgotten": store["forgotten"], "rejected": stats["rejected"],
-            "refusals": self.gossip_app.refusals() if self.gossip_app is not None else [],
+            "refusals": self.gossip_app.refusals(group) if self.gossip_app is not None else [],
         }
 
     def gossip(self, query: str, caller: Caller) -> dict:
@@ -215,7 +215,10 @@ def parse_long_poll(query: str):
         raw = params["after"][-1].strip()
         if not re.fullmatch(r"\d+", raw):
             raise ValidationError(400, "after must be a non-negative integer")
-        after = int(raw)
+        try:
+            after = int(raw)
+        except ValueError:                           # Python turns no more than 4300 digits into a number
+            raise ValidationError(400, "after has too many digits to be a cursor") from None
     wait = WAIT_MAX_SECONDS
     if "wait" in params:
         raw = params["wait"][-1].strip()
@@ -296,6 +299,10 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
                 caller = calls.check(app.store, self.headers, self.command, target, body)
             except Refusal as refusal:
                 app.stats.signature_refused()
+                sends_one = self.command in ("PUT", "DELETE", "POST") or "Transfer-Encoding" in self.headers
+                if refusal.reason == calls.SIGNATURE_INVALID and no_length is not None and sends_one:
+                    # A caller that signed the body it sent is told why this grange has another text.
+                    refusal.message += f"; no body was read from this call: {no_length}"
                 return self.send_json(refusal.status, refusal.body(), headers=calls.CHALLENGE,
                                       close=no_length is not None)
             allowed = ROUTES.get(path)

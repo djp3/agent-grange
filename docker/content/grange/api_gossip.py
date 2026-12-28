@@ -14,7 +14,7 @@ groups it does carry, R5.11), the sender's super user key for the group (409,
 R5.34), the schema and caps (400, 413), and last the signatures: every key
 entry, and every statement that would be taken (403, R5.41). Each refusal
 kind is logged once per peer and counted in /health, and the counted ones are
-kept by reason and source for /v1/mesh (R5.25).
+kept by reason, source, and group for /v1/mesh (R5.25).
 
 `GossipApp.handle` is the whole of it without HTTP, so the simulation drives
 exactly what the HTTP handler does. `parse_reply` is the client side.
@@ -73,7 +73,7 @@ class GossipApp:
         self.identity = identity
         self.log = log or (lambda m: None)
         self._logged: set = set()
-        self._refusals: dict = {}         # (counter, source) -> [count, last at, status, message]
+        self._refusals: dict = {}         # (counter, source, group) -> [count, last at, status, message]
         self._lock = threading.Lock()
 
     def _refuse(self, kind: str, source: str, status: int, message: str, counter: Optional[str] = None,
@@ -87,7 +87,7 @@ class GossipApp:
             first = (kind, source) not in self._logged
             self._logged.add((kind, source))
             if counter is not None:
-                self._note_refusal(counter, source, status, message)
+                self._note_refusal(counter, source, group, status, message)
         if first:
             self.log(f"gossip: refused {kind} from {source} with {status}: {message} (logged once per peer)")
         body = {"error": message}
@@ -105,10 +105,11 @@ class GossipApp:
             self.core.on_refused(self.core.address_for_source(source), status, size, json_size(body), group)
         return status, body
 
-    def _note_refusal(self, counter: str, source: str, status: int, message: str) -> None:
-        """R5.25: by reason and source, at most MAX_REFUSALS pairs; when a new
-        pair would make more, the pair refused longest ago goes."""
-        key = (counter, source)
+    def _note_refusal(self, counter: str, source: str, group: Optional[str], status: int, message: str) -> None:
+        """R5.25: by reason, source, and group, at most MAX_REFUSALS sets;
+        when a new one would make more, the one refused longest ago goes. A
+        refusal about no group this grange carries is kept under None."""
+        key = (counter, source, group if group is not None and self.cfg.carries(group) else None)
         entry = self._refusals.get(key)
         if entry is None:
             if len(self._refusals) >= MAX_REFUSALS:
@@ -117,16 +118,19 @@ class GossipApp:
         entry[0] += 1
         entry[1], entry[2], entry[3] = self.store.clock.monotonic(), status, message
 
-    def refusals(self) -> list:
-        """The refusal list for /v1/mesh, newest first."""
+    def refusals(self, group: str) -> list:
+        """The refusal list for /v1/mesh as a call of `group` is shown it,
+        newest first: those about that group, and those about no group this
+        grange carries. One about another group is left out (R5.25)."""
         with self._lock:
             now = self.store.clock.monotonic()
-            rows = sorted(self._refusals.items(), key=lambda kv: kv[1][1], reverse=True)
+            rows = sorted(((key, entry) for key, entry in self._refusals.items() if key[2] in (None, group)),
+                          key=lambda kv: kv[1][1], reverse=True)
         return [{"source": source,
                  "address": self.core.address_for_source(source) if self.core is not None else None,
                  "kind": counter, "status": status, "count": count,
                  "last_age_s": round(max(0.0, now - at), 1), "note": message}
-                for (counter, source), (count, at, status, message) in rows]
+                for (counter, source, _), (count, at, status, message) in rows]
 
     def handle(self, source_ip: str, raw: bytes):
         """(status, reply body or None) for one request from `source_ip`."""
@@ -171,9 +175,9 @@ class GossipApp:
                                 EVERY_GROUP)
         if not self.cfg.carries(group):
             # R5.11: the refusal names the groups this grange does carry, so that the sender need
-            # not ask again.
-            return self._refuse("group", source_ip, 409, f"this grange does not carry the group {group!r}", "group",
-                                len(raw), extra={"groups": list(self.cfg.group_names)})
+            # not ask again. Its text does not name the group asked about, since every key may read it (R5.25).
+            return self._refuse("group", source_ip, 409, "this grange does not carry the group the message is about",
+                                "group", len(raw), extra={"groups": list(self.cfg.group_names)})
         mismatch = other_superuser(their_hash, self.cfg, group)
         if mismatch is not None:
             return self._refuse("superuser", source_ip, 409, mismatch, "superuser", len(raw), group)

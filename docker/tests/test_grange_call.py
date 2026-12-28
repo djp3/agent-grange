@@ -15,10 +15,12 @@ source. One test has a person there, at a pseudo-terminal, for openssl to ask.
 import json
 import subprocess
 import sys
+import time
 import unittest
 
 from grange import keys
 from grange.calls import Caller
+from grange.config import WAIT_MAX_SECONDS
 
 import toolsupport
 from toolsupport import PASSPHRASES, TOOLS, ToolCase, at_a_terminal, call_text, checks, inside
@@ -211,6 +213,16 @@ class CallToolTest(ToolCase):
             self.assertEqual((status, refusal["refusal_reason"], refusal["signer_kind"]),
                              (403, "key_kind_not_allowed", "read_only_agent"), (method, path))
 
+    def test_a_long_poll_is_waited_for(self):
+        """R5.7: a grange holds the call until the cursor moves or the wait
+        is over, up to 30 seconds, and the program does not hang up first."""
+        self.assertGreater(grange_call.ANSWER_SECONDS, WAIT_MAX_SECONDS)
+        began = time.monotonic()
+        status, board = self.answered(self.tool("--entry-file", self.lead_entry, "GET",
+                                                f"/v1/agents?after={self.store.cursor}&wait=6"))
+        self.assertEqual((status, board["cursor"]), (200, self.store.cursor))
+        self.assertGreaterEqual(time.monotonic() - began, 6)             # it was held, and longer than 5 seconds
+
     # ------------------------------------------------------------ what it is told
     def test_what_it_is_told_is_checked_before_anything_is_signed(self):
         self.watch_openssl()
@@ -224,6 +236,10 @@ class CallToolTest(ToolCase):
                      ("--kind", "superuser", "--group", "Staging", "GET", "/v1/mesh"),
                      ("--entry-file", self.lead_entry, "GET", "v1/mesh"),                  # no request target
                      ("--entry-file", self.lead_entry, "GET", "/v1/mesh?group=a b"),
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh/gossip?lead_agent=caf\u00e9"),
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh#peers"),      # which urllib does not send
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh\x7f"),
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh\n"),
                      ("--entry-file", self.lead_entry, "PUT", "/v1/key", "--body", self.dir / "nowhere.json")):
             with self.subTest(argv=argv[:4]):
                 self.assertStoppedInALine(self.tool(*argv))

@@ -226,7 +226,7 @@ class ProtoGroupAndSuperUserTest(Endpoint):
             body["proto"] = proto
             shown.add(self.refused(body, 409, "proto")["error"])
         self.assertEqual(shown, {"proto something that is not a protocol number, this grange speaks 5"})
-        kept = [row["note"] for row in self.app.refusals()] + self.lines
+        kept = [row["note"] for row in self.app.refusals("default")] + self.lines
         self.assertTrue(kept)
         for text in kept:
             self.assertLess(len(text), 300, text[:120])
@@ -477,7 +477,7 @@ class CapsSchemaAndIdentityTest(Endpoint):
         self.assertEqual(answers[0][0], 403)
         self.assertEqual(answers, [answers[0]] * len(sent))
         self.assertEqual(self.rejected(), {**NO_REJECTIONS, "identity": len(sent)})
-        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals()],
+        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals("default")],
                          [("identity", 403, len(sent))])
         self.nothing_merged()
 
@@ -625,7 +625,7 @@ class PushTest(Signed):
         self.assertEqual(board(self.store)["alice-web"]["agents"],
                          [{"github_account": "alice", "agent_name": "acme-web-pr-98 fix tests", "state": "busy"}])
         self.counted()
-        self.assertEqual(self.app.refusals(), [])
+        self.assertEqual(self.app.refusals("default"), [])
 
     def test_a_push_of_one_statement_alone(self):
         """5.3: no digest and no grange to tell of."""
@@ -872,7 +872,7 @@ class PushTest(Signed):
                 self.assertEqual(sorted(board(self.store)), ["alice-web"])
                 self.assertEqual(self.store.cursor, cursor)
         self.counted()
-        self.assertEqual(self.app.refusals(), [])
+        self.assertEqual(self.app.refusals("default"), [])
 
     def test_a_statement_that_is_not_newer_is_passed_over_before_its_signature_is_checked(self):
         """R5.41: so sending old ones costs a grange nothing, and refuses nothing."""
@@ -1046,7 +1046,7 @@ class RepairTest(Signed):
 
 
 class RefusalListTest(Endpoint):
-    """R5.25: the incoming requests refused and counted, by reason and source."""
+    """R5.25: the incoming requests refused and counted, by reason, source, and group."""
     groups = (("default", KEY), ("staging", ""))
 
     def wrong_proto(self) -> dict:
@@ -1064,7 +1064,7 @@ class RefusalListTest(Endpoint):
         self.clock.advance(5)
         self.post(self.wrong_proto(), source=BOB_IP)
         self.clock.advance(1.5)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         for row in rows:
             self.assertEqual(sorted(row), ["address", "count", "kind", "last_age_s", "note", "source", "status"])
         self.assertEqual([(r["source"], r["kind"], r["status"], r["count"], r["last_age_s"]) for r in rows],
@@ -1082,18 +1082,18 @@ class RefusalListTest(Endpoint):
         self.clock.advance(15)
         self.post(self.wrong_proto())
         self.clock.advance(815)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual([(r["kind"], r["count"], r["last_age_s"]) for r in rows],
                          [("proto", 3, 815.0), ("group", 1, 930.0)])
 
     def test_the_note_is_the_error_text_of_the_last_one(self):
         """R5.25: `note`, and the `status` answered."""
-        status, first = self.post(self.message(name="other"))
-        self.assertEqual(self.app.refusals()[0]["note"], first["error"])
+        status, first = self.post(self.message(group_superuser_public_key_hash="sha256:" + "0" * 64))
+        self.assertEqual(self.app.refusals("default")[0]["note"], first["error"])
         self.clock.advance(1)
-        status, second = self.post(self.message(name="another"))
+        status, second = self.post(self.message(group_superuser_public_key_hash="sha256:" + "1" * 64))
         self.assertNotEqual(first["error"], second["error"])
-        self.assertEqual([(r["note"], r["count"], r["status"]) for r in self.app.refusals()],
+        self.assertEqual([(r["note"], r["count"], r["status"]) for r in self.app.refusals("default")],
                          [(second["error"], 2, status)])
 
     def test_the_kind_is_the_counter_it_was_counted_under(self):
@@ -1105,7 +1105,7 @@ class RefusalListTest(Endpoint):
         self.post(self.message(), source=LAN_IP)
         self.post(b" " * (MIB + 1))
         self.post(self.message(granges={f"g{i}": [1, 1, False] for i in range(1001)}))
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         totals = dict(NO_REJECTIONS)
         for row in rows:
             totals[row["kind"]] += row["count"]
@@ -1122,7 +1122,7 @@ class RefusalListTest(Endpoint):
                      self.message(key_entries=[{"signed": {**ENTRY["signed"], "read_only_agent": "alice-frolic"},
                                                 "sig": ENTRY["sig"]}])):
             self.assertEqual(self.post(body)[0], 400)
-        self.assertEqual(self.app.refusals(), [])
+        self.assertEqual(self.app.refusals("default"), [])
         self.counted()
 
     def test_at_most_256_pairs_are_kept_and_the_one_refused_longest_ago_is_dropped(self):
@@ -1132,13 +1132,13 @@ class RefusalListTest(Endpoint):
         for i in range(256):
             self.post(self.message(), source=source(i))
             self.clock.advance(1)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual(len(rows), 256)
         self.assertEqual((rows[0]["source"], rows[-1]["source"]), (source(255), source(0)))
 
         self.post(self.message(), source=source(256))        # a new pair: the oldest goes
         self.clock.advance(1)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual(len(rows), 256)
         self.assertEqual((rows[0]["source"], rows[-1]["source"]), (source(256), source(1)))
         self.assertNotIn(source(0), {r["source"] for r in rows})
@@ -1147,7 +1147,7 @@ class RefusalListTest(Endpoint):
         self.clock.advance(1)
         self.post(self.wrong_proto())                        # another reason from a tailnet source: a new pair
         self.clock.advance(1)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual(len(rows), 256)
         self.assertEqual([(r["source"], r["kind"], r["count"]) for r in rows[:2]],
                          [(ALICE_IP, "proto", 1), (source(1), "identity", 2)])
@@ -1156,11 +1156,11 @@ class RefusalListTest(Endpoint):
         self.assertEqual(self.rejected()["identity"], 258)   # the count is of all of them, kept or not
 
     def test_the_same_source_under_two_reasons_is_two_pairs(self):
-        """R5.25: kept by reason and source."""
+        """R5.25: kept by reason, source, and group."""
         self.post(self.wrong_proto())
         self.post(self.message(name="other"))
         self.post(self.wrong_proto())
-        self.assertEqual(sorted((r["kind"], r["count"]) for r in self.app.refusals()), [("group", 1), ("proto", 2)])
+        self.assertEqual(sorted((r["kind"], r["count"]) for r in self.app.refusals("default")), [("group", 1), ("proto", 2)])
 
     def test_the_address_is_the_discovered_address_the_source_is_or_null(self):
         """R5.25 and example 4 of 5.5: `100.64.0.40` is no discovered address."""
@@ -1169,7 +1169,7 @@ class RefusalListTest(Endpoint):
         self.clock.advance(1)
         self.post(self.message(), source=STRANGER_IP)
         self.clock.advance(815)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual([(r["source"], r["address"], r["kind"], r["status"], r["count"], r["last_age_s"])
                           for r in rows],
                          [(STRANGER_IP, None, "identity", 403, 1, 815.0),
@@ -1185,7 +1185,7 @@ class SignatureRefusalsInTheListTest(Signed):
         self.push(entries=[self.lead.entry])
         forged = self.outsider.statement("alice-web", 1, self.later(), [])
         _, answer = self.push(statements=[forged], source=BOB_IP)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual([(r["source"], r["kind"], r["status"], r["count"]) for r in rows],
                          [(BOB_IP, "statement", 403, 1), (ALICE_IP, "key", 403, 1)])
         self.assertEqual(rows[0]["note"], answer["error"])
@@ -1466,7 +1466,7 @@ class OverHttpTest(Http):
         self.assertEqual(status, 413)
         self.assertIsInstance(answer["error"], str)
         self.assertEqual(self.stats.snapshot()["rejected"], {**NO_REJECTIONS, "overflow": 1})
-        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals()], [("overflow", 413, 1)])
+        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals("default")], [("overflow", 413, 1)])
 
     def test_a_source_that_is_no_grange_address_is_403_before_anything_is_read(self):
         """R5.12, counted as `identity`: whatever it declares, and whatever it sends."""
@@ -1525,8 +1525,8 @@ class OverHttpTest(Http):
         self.allowed, self.tagged = False, False
         for status, _ in (self.ask("POST", "/v1/other"), self.ask("GET", "/v1/gossip"), self.post_without_a_length()):
             self.assertEqual(status, 403)
-        self.assertEqual(len(self.app.refusals()), 1)
-        self.assertEqual(self.app.refusals()[0]["note"], "source is not a grange address")
+        self.assertEqual(len(self.app.refusals("default")), 1)
+        self.assertEqual(self.app.refusals("default")[0]["note"], "source is not a grange address")
 
     def test_a_grange_is_still_told_of_a_wrong_path_a_wrong_method_and_a_missing_length(self):
         """R5.13 changes nothing for a device with the tag."""

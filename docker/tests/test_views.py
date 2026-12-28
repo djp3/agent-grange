@@ -811,7 +811,7 @@ class PeersTest(unittest.TestCase):
         self.assertEqual([rig.shown(a, STAGING)["carries"] for a in (ALICE, IVAN, FRANK)], [None, None, None])
         rig.push_from(rig.peer("alice"), ALICE, STAGING)                     # an exchange about the group succeeded
         rig.core.repair(IVAN, STAGING)
-        rig.fail(rig.take()[-1], 409, "this grange does not carry the group 'staging'", groups=(GROUP,))
+        rig.fail(rig.take()[-1], 409, "this grange does not carry the group the message is about", groups=(GROUP,))
         self.assertEqual([rig.shown(a, STAGING)["carries"] for a in (ALICE, IVAN, FRANK)], [True, False, None])
         self.assertEqual([rig.shown(a, GROUP)["carries"] for a in (ALICE, IVAN, FRANK)], [None, None, None])
         self.assertEqual((rig.shown(IVAN, STAGING)["role"], rig.shown(IVAN, STAGING)["failed"]), ("outside", False))
@@ -1007,7 +1007,7 @@ class ForgottenTest(unittest.TestCase):
 
 class RefusalsTest(unittest.TestCase):
     """R5.25: the incoming gossip requests refused and counted under
-    `rejected`, by reason and source, the newest first."""
+    `rejected`, by reason, source, and group, the newest first."""
 
     def setUp(self):
         self.rig = ViewRig([ALICE, FRANK])
@@ -1028,7 +1028,7 @@ class RefusalsTest(unittest.TestCase):
                                  "count": 1, "last_age_s": 5.0, "note": "source device does not carry the grange tag"})
         self.assertEqual((second["source"], second["address"], second["kind"], second["status"], second["count"],
                           second["last_age_s"]), (host(FRANK), FRANK, "group", 409, 3, 15.0))
-        self.assertIn("lab", second["note"])                                 # the error text of the last one
+        self.assertEqual(second["note"], "this grange does not carry the group the message is about")
         self.assertEqual((mesh["rejected"]["group"], mesh["rejected"]["identity"]), (3, 1))
         self.assertEqual(mismatches(mesh, MESH), [])
 
@@ -1051,6 +1051,28 @@ class RefusalsTest(unittest.TestCase):
         rows = self.rig.mesh()["refusals"]
         self.assertEqual([(r["source"], r["address"], r["kind"], r["status"]) for r in rows],
                          [(host(ALICE), ALICE, "proto", 409), (host(ALICE), ALICE, "group", 409)])
+
+    def test_a_refusal_about_another_group_is_not_shown(self):
+        """R5.25, decision 104: a call sees the refusals about its own group and those about no group this
+        grange carries, and no answer has the name of another group anywhere in it."""
+        rig = ViewRig([ALICE], groups=((GROUP, ""), ("staging", "")))
+        rig.app.identity = lambda source: source != STRANGER
+        for group in (GROUP, "staging"):
+            body = json.loads(stranger_message(group))
+            body["group"]["group_superuser_public_key_hash"] = "sha256:" + "0" * 64
+            self.assertEqual(rig.app.handle(host(ALICE), encode_json(body))[0], 409)
+            rig.clock.advance(1)
+        self.assertEqual(rig.app.handle(host(ALICE), stranger_message("lab"))[0], 409)
+        rig.clock.advance(1)
+        self.assertEqual(rig.app.handle(STRANGER, stranger_message("staging"))[0], 403)
+        for group, other in ((GROUP, "staging"), ("staging", GROUP)):
+            mesh = rig.mesh(group)
+            self.assertEqual([(r["kind"], r["count"]) for r in mesh["refusals"]],
+                             [("identity", 1), ("group", 1), ("superuser", 1)])
+            self.assertIn(f" for {group} ", mesh["refusals"][2]["note"])
+            self.assertNotIn(other, json.dumps(mesh["refusals"]))
+            self.assertNotIn("lab", json.dumps(mesh["refusals"]))
+            self.assertEqual(mesh["rejected"]["superuser"], 2)               # the counters are for every group
 
     def test_what_is_not_counted_under_rejected_is_not_listed(self):
         self.assertEqual(self.rig.app.handle(host(ALICE), b"{not json")[0], 400)

@@ -548,7 +548,7 @@ class ProbeTest(unittest.TestCase):
         """R5.39, R6.10."""
         rig = Rig({ALICE: True, FRANK: False}, groups=((GROUP, ""), (STAGING, "")))
         rig.core.repair(FRANK, STAGING)
-        rig.fail(rig.take()[-1], 409, "this grange does not carry the group 'staging'", groups=(GROUP,))
+        rig.fail(rig.take()[-1], 409, "this grange does not carry the group the message is about", groups=(GROUP,))
         rig.run(300)
         self.assertEqual(rig.view(FRANK, STAGING)["sent"], {"push": 0, "repair": 1, "probe": 0})
         self.assertEqual(rig.view(FRANK, GROUP)["sent"]["probe"], 10)        # and it is for the group it may carry
@@ -650,7 +650,7 @@ class FailedMarkTest(unittest.TestCase):
         carry the group, and it stays live in the group the two share."""
         rig = Rig([ALICE, IVAN], groups=((GROUP, ""), (STAGING, "")))
         rig.core.repair(ALICE, STAGING)
-        rig.fail(rig.take()[-1], 409, "this grange does not carry the group 'staging'", groups=(GROUP,))
+        rig.fail(rig.take()[-1], 409, "this grange does not carry the group the message is about", groups=(GROUP,))
         seen = rig.view(ALICE, STAGING)
         self.assertEqual((seen["failed"], seen["carries"], seen["role"]), (False, False, "outside"))
         self.assertEqual((rig.core.live(STAGING), rig.core.live(GROUP)), ([IVAN], [ALICE, IVAN]))
@@ -1582,7 +1582,7 @@ class KnownGroupsTest(unittest.TestCase):
 
     def refused(self, rig, addr, group, carried) -> None:
         rig.core.repair(addr, group)
-        rig.fail(rig.take()[-1], 409, f"this grange does not carry the group {group!r}", groups=tuple(carried))
+        rig.fail(rig.take()[-1], 409, "this grange does not carry the group the message is about", groups=tuple(carried))
 
     def test_until_it_has_heard_from_an_address_it_takes_it_to_carry_each_of_its_groups(self):
         rig = Rig([ALICE], groups=self.GROUPS)
@@ -1699,7 +1699,7 @@ class TwoGroupsTest(unittest.TestCase):
         return {p["address"]: p for p in self.alice.core.mesh_view(group)["peers"]}[node.addr]
 
     def refusals(self, node, kind="group") -> list:
-        return [(r["source"], r["status"], r["count"]) for r in node.app.refusals() if r["kind"] == kind]
+        return [(r["source"], r["status"], r["count"]) for r in node.app.refusals("default") if r["kind"] == kind]
 
     def test_she_asks_him_about_staging_once_and_he_answers_409_with_the_groups_he_carries(self):
         self.assertEqual(self.refusals(self.bob), [(self.alice.ip, 409, 1)])
@@ -1815,7 +1815,7 @@ class TwoGroupsTest(unittest.TestCase):
         self.assertLessEqual(staging["fails"], 200 // 30 + 2)                # and not more often than that
         self.assertEqual(staging["last_fail_status"], 409)
         self.assertIsNot(staging["carries"], True)
-        kinds = {r["kind"] for r in gus.app.refusals() if r["source"] == self.alice.ip}
+        kinds = {r["kind"] for r in gus.app.refusals(STAGING) if r["source"] == self.alice.ip}
         self.assertEqual(kinds, {"superuser"})
         self.assertEqual(self.hers(STAGING, erin)["fails"], 0)
 
@@ -1940,7 +1940,7 @@ class HealthCountsTest(unittest.TestCase):
         counts = rig.stats.snapshot()
         self.assertEqual((counts["peers_discovered"], counts["peers_live"]), (3, 2))
         rig.core.repair(ALICE, STAGING)                                      # live in default alone from here on
-        rig.fail(rig.take()[-1], 409, "this grange does not carry the group 'staging'", groups=(GROUP,))
+        rig.fail(rig.take()[-1], 409, "this grange does not carry the group the message is about", groups=(GROUP,))
         rig.core.repair(IVAN, GROUP)
         rig.fail(rig.take()[-1], 503)                                        # live in staging alone
         rig.run(1)
@@ -2126,10 +2126,10 @@ class OverRealSocketsTest(unittest.TestCase):
         staging = a.view(b.addr, STAGING)
         self.assertEqual((staging["carries"], staging["failed"], staging["role"]), (False, False, "outside"))
         self.assertEqual((staging["fails"], staging["last_fail_status"], staging["last_status"]), (1, 409, 409))
-        (refusal,) = b.app.refusals()
+        (refusal,) = b.app.refusals("default")
         self.assertEqual((refusal["kind"], refusal["status"], refusal["count"]), ("group", 409, 1))
         self.assertEqual(staging["last_error"], refusal["note"])             # the `error` text of its body
-        self.assertIn(STAGING, staging["last_error"])
+        self.assertNotIn(STAGING, staging["last_error"])
         self.assertGreater(staging["bytes_in"], len(encode_json({"error": refusal["note"]})))   # and its `groups`
         self.assertNotIn(b.addr, a.core.live(STAGING))
         self.assertIn(b.addr, a.core.live(GROUP))
@@ -2146,7 +2146,7 @@ class OverRealSocketsTest(unittest.TestCase):
         seen = a.view(b.addr)
         self.assertEqual((seen["failed"], seen["carries"], seen["last_fail_status"], seen["id"]),
                          (True, None, 409, None))
-        (refusal,) = b.app.refusals()
+        (refusal,) = b.app.refusals("default")
         self.assertEqual((refusal["kind"], seen["last_error"]), ("superuser", refusal["note"][:ERROR_TEXT_MAX]))
         self.assertEqual(b.stats.snapshot()["rejected"]["superuser"], 1)
 
