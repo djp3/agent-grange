@@ -19,18 +19,21 @@ Rules implemented here:
   R4.19  the newer statement, and the serials of the newest taken
   R4.23  a removal: a key entry with no key, taken with a higher serial, after
          which the lead agent has no key here
+  R4.24  read-only agents' key entries, remembered apart from lead agents',
+         each kind with its own ids, serials, and cap; they have no statement
   R4.20  a statement is dropped when it expires, and none is taken that has
          expired or expires more than 72 hours ahead
   R5.1   what is taken through PUT /v1/statement, in order
   R5.3   a change and a refresh
-  R5.5   the board: groups, and in each the lead agents with a statement
+  R5.5   the board: one group's, the lead agents with a statement
   R5.6-8 the cursor and the long-poll wait
   R5.10  repair request and answer
   R5.17  the caps, and trimming to them
   R5.29  what is taken through PUT /v1/key, in order
   R5.36  what gossip carries about one lead agent, for the local API
   R5.43  what is taken through DELETE /v1/key, in order
-  R5.40  the digest of lead agents, and what a requester lacks
+  R5.40  the digests of lead agents and of read-only agents, and what a
+         requester lacks
   R5.41  what in a message refuses the whole of it, and what is passed over
   R6.4-7 expiry, leaving, the forget map, restart by a greater incarnation
 
@@ -45,8 +48,9 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from . import keys
 from .config import (MAX_EXPIRES_AHEAD_MS, MAX_GOSSIP_BYTES, MAX_GRANGES, MAX_KEY_ENTRIES_PER_MESSAGE,
-                     MAX_LEAD_AGENTS, MAX_STATEMENTS_PER_MESSAGE, PROTO, Config)
+                     MAX_LEAD_AGENTS, MAX_READ_ONLY_AGENTS, MAX_STATEMENTS_PER_MESSAGE, PROTO, Config)
 from .model import INT_LIMIT, GossipMessage, GrangeEntry, KeyEntry, Statement, json_size, same_agents
 
 LOCAL = "local"            # event: this grange's own entry is to be pushed, in every group (R6.11)
@@ -55,10 +59,10 @@ KEY = "key"                # event: a key entry is to be pushed on (R6.23)
 STATEMENT = "statement"    # event: a statement that is a change is to be pushed on (R6.23)
 
 
-# Why a put is refused, as a program reads it (R5.42). The words of a refusal may change; these do not.
+# Why a call or a put is refused, as a program reads it (R5.42). The words of a refusal may change;
+# these do not.
 BODY_TOO_LARGE = "body_too_large"
 MALFORMED = "malformed"
-GROUP_REQUIRED = "group_required"
 GROUP_NOT_CARRIED = "group_not_carried"
 GROUP_WITHOUT_SUPERUSER_KEY = "group_without_superuser_key"
 NO_KEY_ENTRY = "no_key_entry"
@@ -71,6 +75,12 @@ NOT_NEWER = "not_newer"
 KEY_SERIAL_LOWER = "key_serial_lower"
 KEY_SERIAL_NOT_HIGHER = "key_serial_not_higher"
 TOO_MANY_LEAD_AGENTS = "too_many_lead_agents"
+TOO_MANY_READ_ONLY_AGENTS = "too_many_read_only_agents"
+
+# What a key entry's kind is called in words, and the code and the field of the refusal at its cap (R5.17).
+_KIND_WORDS = {keys.LEAD_AGENT: "lead agent", keys.READ_ONLY_AGENT: "read-only agent"}
+_AT_THE_CAP = {keys.LEAD_AGENT: (TOO_MANY_LEAD_AGENTS, "lead_agents_remembered"),
+               keys.READ_ONLY_AGENT: (TOO_MANY_READ_ONLY_AGENTS, "read_only_agents_remembered")}
 
 
 class Refusal(Exception):
@@ -125,6 +135,7 @@ class _Group:
         self.peers: dict = {}             # grange id -> _Peer, for every grange but this one
         self.forget: dict = {}            # grange id -> ((incarnation, counter), removed_at, why)
         self.key_entries: dict = {}       # lead agent id -> the newest KeyEntry taken (R4.14), a removal or not
+        self.read_only_entries: dict = {}     # read-only agent id -> the same, in a list of their own (R4.24)
         self.statements: dict = {}        # lead agent id -> the Statement held (R4.19)
         self.taken: dict = {}             # lead agent id -> (key_serial, statement_serial), newest taken
         self.overflow = 0                 # ids ignored beyond the caps
@@ -204,6 +215,12 @@ class Store:
 
     def _group(self, name: str) -> _Group:
         return self._groups[name]
+
+    @staticmethod
+    def _entries(g: _Group, kind: str) -> dict:
+        """What is remembered for one kind of agent. An id means one thing
+        among lead agents and another among read-only agents (R4.24)."""
+        return g.key_entries if kind == keys.LEAD_AGENT else g.read_only_entries
 
     # ----------------------------------------------------------------- own entry
 
@@ -365,32 +382,39 @@ class Store:
         only to a higher serial: remove_key() has already turned away a
         removal whose serial is not higher, and put_key() an entry with the
         serial of a removal remembered, so two entries with one serial taken
-        here as the one put last both have a key (R4.14)."""
-        lead = entry.lead_agent
-        remembered = g.key_entries.get(lead)
+        here as the one put last both have a key (R4.14). A read-only agent's
+        entry is held against what is remembered for read-only agents, under
+        their own cap, and has no statement to drop (R4.24)."""
+        agent, lead = entry.agent_id, entry.kind == keys.LEAD_AGENT
+        held = self._entries(g, entry.kind)
+        remembered = held.get(agent)
         if remembered is None:
-            if len(g.key_entries) >= MAX_LEAD_AGENTS:
+            cap = MAX_LEAD_AGENTS if lead else MAX_READ_ONLY_AGENTS         # each kind has its own (R5.17)
+            if len(held) >= cap:
                 g.overflow += 1
                 if put:                                       # said to the one who put it (R5.29)
-                    raise Refusal(409, f"this grange remembers key entries for {MAX_LEAD_AGENTS} lead agents in "
-                                       f"{g.name}, the most it holds, and {lead} would be one more",
-                                  reason=TOO_MANY_LEAD_AGENTS, lead_agents_remembered=len(g.key_entries))
+                    words, (code, field) = _KIND_WORDS[entry.kind], _AT_THE_CAP[entry.kind]
+                    raise Refusal(409, f"this grange remembers key entries for {cap} {words}s in {g.name}, the "
+                                       f"most it holds, and {agent} would be one more",
+                                  reason=code, **{field: len(held)})
                 return False
-            g.key_entries[lead] = entry
+            held[agent] = entry
             events.append(Event(KEY, g.name, source, key_entry=entry))
             return True
         if entry.key_serial > remembered.key_serial:
-            g.key_entries[lead] = entry
-            self._drop_statement(g, lead)
+            held[agent] = entry
+            if lead:
+                self._drop_statement(g, agent)
             events.append(Event(KEY, g.name, source, key_entry=entry))
             return True
         if put and entry.key_serial == remembered.key_serial:
             if entry.public_key == remembered.public_key:
                 events.append(Event(KEY, g.name, source, key_entry=remembered))   # pushed again (R5.30)
                 return False
-            g.key_entries[lead] = entry                       # two keys with one serial: the one put last
-            g.taken.pop(lead, None)
-            self._drop_statement(g, lead)
+            held[agent] = entry                               # two keys with one serial: the one put last
+            if lead:
+                g.taken.pop(agent, None)
+                self._drop_statement(g, agent)
             events.append(Event(KEY, g.name, source, key_entry=entry))
             return True
         return False
@@ -408,14 +432,14 @@ class Store:
                 raise Refusal(403, "the entry is not signed by that group's super user", reason=SIGNATURE_INVALID)
             g = self._group(entry.group)
             self._drop_expired(g, self.now_ms())
-            remembered = g.key_entries.get(entry.lead_agent)
+            remembered = self._entries(g, entry.kind).get(entry.agent_id)
             if remembered is not None and entry.key_serial < remembered.key_serial:
                 raise Refusal(409, f"the entry has serial {entry.key_serial}, and this grange remembers serial "
-                                   f"{remembered.key_serial} for {entry.lead_agent}",
+                                   f"{remembered.key_serial} for {entry.agent_id}",
                               reason=KEY_SERIAL_LOWER, key_serial_remembered=remembered.key_serial)
             if remembered is not None and remembered.removed and entry.key_serial == remembered.key_serial:
                 raise Refusal(409, f"the entry has serial {entry.key_serial}, the serial of the removal this grange "
-                                   f"remembers for {entry.lead_agent}; a key after a removal needs a higher one",
+                                   f"remembers for {entry.agent_id}; a key after a removal needs a higher one",
                               reason=KEY_SERIAL_NOT_HIGHER, key_serial_remembered=remembered.key_serial)
             changed = self._take_key(g, entry, None, events, put=True)
         self._dispatch(events)
@@ -436,11 +460,11 @@ class Store:
                 raise Refusal(403, "the removal is not signed by that group's super user", reason=SIGNATURE_INVALID)
             g = self._group(removal.group)
             self._drop_expired(g, self.now_ms())
-            remembered = g.key_entries.get(removal.lead_agent)
+            remembered = self._entries(g, removal.kind).get(removal.agent_id)
             if remembered is not None and removal.key_serial <= remembered.key_serial and not (
                     remembered.removed and removal.key_serial == remembered.key_serial):
                 raise Refusal(409, f"the removal has serial {removal.key_serial}, and this grange remembers serial "
-                                   f"{remembered.key_serial} for {removal.lead_agent}; a removal needs a higher one",
+                                   f"{remembered.key_serial} for {removal.agent_id}; a removal needs a higher one",
                               reason=KEY_SERIAL_NOT_HIGHER, key_serial_remembered=remembered.key_serial)
             changed = self._take_key(g, removal, None, events, put=True)
         self._dispatch(events)
@@ -461,10 +485,15 @@ class Store:
 
     def _key_for_a_put(self, group: str, what: str) -> str:
         """The super user key of the group something put is for, or the
-        Refusal that says why this grange takes nothing for it (R5.1, R5.29)."""
+        Refusal that says why this grange takes nothing for it (R5.1, R5.29).
+        No call reaches either refusal: a call is signed for a group this
+        grange carries with a super user key, or it is refused with 401
+        before anything it carries is looked at (R5.46), and what it carries
+        is for that group (R5.47). They stand for whatever else asks the
+        Store, and name no group but the one asked about (R5.42)."""
         if not self.cfg.carries(group):
             raise Refusal(409, f"this grange does not carry the group {group!r}, so it takes no {what} for it",
-                          reason=GROUP_NOT_CARRIED, groups=list(self.cfg.group_names))
+                          reason=GROUP_NOT_CARRIED)
         key = self.cfg.superuser_key(group)
         if not key:
             raise Refusal(409, f"this grange has no super user key for the group {group!r}, so it takes no {what} "
@@ -536,20 +565,22 @@ class Store:
         key = self.cfg.superuser_key(g.name)
         now_ms = self.now_ms()
         self._drop_expired(g, now_ms)
-        entries, taken, accept = dict(g.key_entries), dict(g.taken), []
+        entries, taken, accept = {}, dict(g.taken), []        # entries: (kind, id) -> KeyEntry, each kind apart
+        for kind in keys.AGENT_KINDS:
+            entries.update(((kind, agent), entry) for agent, entry in self._entries(g, kind).items())
         for entry in msg.key_entries:                         # as they will stand once these are taken
-            cur = entries.get(entry.lead_agent)
+            cur = entries.get((entry.kind, entry.agent_id))
             if cur is not None and entry.key_serial <= cur.key_serial:
                 continue                                      # not newer: passed over before any check
             if not entry.verified_by(key):
-                raise Refusal(403, f"the key entry for {entry.lead_agent} is not signed by this group's super user",
+                raise Refusal(403, f"the key entry for {entry.agent_id} is not signed by this group's super user",
                               "key")
-            entries[entry.lead_agent] = entry
+            entries[(entry.kind, entry.agent_id)] = entry
         for stmt in msg.statements:
             newest = taken.get(stmt.lead_agent)
             if newest is not None and stmt.version() <= newest:
                 continue                                      # not newer: passed over before any check
-            entry = entries.get(stmt.lead_agent)
+            entry = entries.get((keys.LEAD_AGENT, stmt.lead_agent))
             if entry is None or entry.removed or entry.key_serial != stmt.key_serial:
                 continue                                      # a replaced key, a removed one, or an entry not here yet
             if self._too_old_or_far(stmt, now_ms) is not None:
@@ -587,8 +618,8 @@ class Store:
         with self._lock:
             g = self._group(msg.group)
             self._absorb(g, msg, source, events, self._now())
-            entries, statements = self._lacking(g, msg.digest or {})
-            reply = self._trim(g, self._digest(g), entries, statements)
+            entries, statements = self._lacking(g, msg.digest or {}, msg.read_only_digest or {})
+            reply = self._trim(g, entries, statements)
         self._dispatch(events)
         return reply
 
@@ -601,7 +632,7 @@ class Store:
         with self._lock:
             g = self._group(msg.group)
             self._absorb(g, msg, source, events, self._now())
-            followup = self._lacking(g, msg.digest or {})
+            followup = self._lacking(g, msg.digest or {}, msg.read_only_digest or {})
         return followup, events
 
     def take_repair_response(self, msg: GossipMessage, source: Optional[str] = None) -> tuple:
@@ -647,16 +678,28 @@ class Store:
             out[lead] = (serial, taken[1] if taken is not None and taken[0] == serial else 0)
         return out
 
-    def _lacking(self, g: _Group, digest: dict) -> tuple:
-        """(key entries, statements) that a grange with this digest lacks:
-        each entry with a higher serial than it gives, or for a lead agent it
-        does not list, and each statement held that is newer than it gives."""
+    @staticmethod
+    def _read_only_digest(g: _Group) -> dict:
+        """R5.40: for each read-only agent an entry is remembered for, the
+        entry's serial, and nothing else: a read-only agent has no statement."""
+        return {agent: g.read_only_entries[agent].key_serial for agent in sorted(g.read_only_entries)}
+
+    def _lacking(self, g: _Group, digest: dict, read_only_digest: dict) -> tuple:
+        """(key entries, statements) that a grange with these digests lacks:
+        each entry with a higher serial than they give, or for an agent they
+        do not list, the entries of lead agents before those of read-only
+        agents (R5.17), and each statement held that is newer than the digest
+        of lead agents gives."""
         now_ms = self.now_ms()
         entries, statements = [], []
         for lead in sorted(g.key_entries):
             theirs = digest.get(lead)
             if theirs is None or g.key_entries[lead].key_serial > theirs[0]:
                 entries.append(g.key_entries[lead])
+        for agent in sorted(g.read_only_entries):
+            theirs = read_only_digest.get(agent)
+            if theirs is None or g.read_only_entries[agent].key_serial > theirs:
+                entries.append(g.read_only_entries[agent])
         for lead in sorted(g.statements):
             stmt = g.statements[lead]
             if stmt.expires_at <= now_ms:
@@ -666,45 +709,52 @@ class Store:
                 statements.append(stmt)
         return entries, statements
 
-    def _message(self, g: _Group, granges: dict, digest: Optional[dict], entries=(), statements=()) -> GossipMessage:
-        return GossipMessage(proto=PROTO, group=g.name, sender=self.grange_id, granges=granges, digest=digest,
+    def _message(self, g: _Group, granges: dict, repair: bool, entries=(), statements=()) -> GossipMessage:
+        """A message of this grange about `g`. A repair, request or answer,
+        carries both digests whole, and a push neither (R5.10)."""
+        return GossipMessage(proto=PROTO, group=g.name, sender=self.grange_id, granges=granges,
+                             digest=self._digest(g) if repair else None,
+                             read_only_digest=self._read_only_digest(g) if repair else None,
                              key_entries=tuple(entries), statements=tuple(statements),
                              superuser_hash=self.cfg.superuser_hash(g.name))
 
     def _fit(self, msg: GossipMessage, entries: list, statements: list) -> tuple:
         """As many key entries and statements as fit the caps go in `msg` now
-        (R5.17), entries first, since a statement needs its entry. Returns what
-        is left over."""
+        (R5.17). Lead agents' entries go first, since a statement needs its
+        entry; then the statements, which are what a board shows; and then
+        read-only agents' entries, in what room is left, so that a grange
+        which has just started has its whole board from its first answer
+        however many read-only agents there are. Returns what is left over."""
         budget = MAX_GOSSIP_BYTES - json_size(msg.to_json()) - 64
         kept_e, kept_s, left_e, left_s = [], [], [], []
-        for entry in entries:
-            size = json_size(entry.to_json()) + 1
-            if len(kept_e) < MAX_KEY_ENTRIES_PER_MESSAGE and size <= budget:
-                kept_e.append(entry)
-                budget -= size
-            else:
-                left_e.append(entry)
-        for stmt in statements:
-            size = json_size(stmt.to_json()) + 1
-            if len(kept_s) < MAX_STATEMENTS_PER_MESSAGE and size <= budget:
-                kept_s.append(stmt)
-                budget -= size
-            else:
-                left_s.append(stmt)
+
+        def take(items, kept, left, most, counted) -> None:
+            nonlocal budget
+            for item in items:
+                size = json_size(item.to_json()) + 1
+                if len(counted) < most and size <= budget:
+                    kept.append(item)
+                    budget -= size
+                else:
+                    left.append(item)
+
+        take([e for e in entries if not e.read_only], kept_e, left_e, MAX_KEY_ENTRIES_PER_MESSAGE, kept_e)
+        take(statements, kept_s, left_s, MAX_STATEMENTS_PER_MESSAGE, kept_s)
+        take([e for e in entries if e.read_only], kept_e, left_e, MAX_KEY_ENTRIES_PER_MESSAGE, kept_e)
         msg.key_entries, msg.statements = tuple(kept_e), tuple(kept_s)
         return left_e, left_s
 
-    def _trim(self, g: _Group, digest: Optional[dict], entries: list, statements: list) -> GossipMessage:
-        """A repair answer: the whole list and the digest, and as much of the
-        rest as fits; what does not fit follows in a later exchange."""
-        msg = self._message(g, self._granges(g), digest)
+    def _trim(self, g: _Group, entries: list, statements: list) -> GossipMessage:
+        """A repair answer: the whole list and the two digests, and as much of
+        the rest as fits; what does not fit follows in a later exchange."""
+        msg = self._message(g, self._granges(g), True)
         self._fit(msg, list(entries), list(statements))
         return msg
 
     def repair_request(self, group: str) -> GossipMessage:
         with self._lock:
             g = self._group(group)
-            return self._message(g, self._granges(g), self._digest(g))
+            return self._message(g, self._granges(g), True)
 
     def push_messages(self, group: str, granges: Optional[dict] = None, entries=(), statements=()) -> list:
         """Push messages carrying all of what is given, split to fit the caps."""
@@ -714,7 +764,7 @@ class Store:
             out = []
             first = True
             while first or entries or statements:
-                msg = self._message(g, dict(granges or {}) if first else {}, None)
+                msg = self._message(g, dict(granges or {}) if first else {}, False)
                 left_e, left_s = self._fit(msg, entries, statements)
                 if not first and not msg.key_entries and not msg.statements:
                     self.log(f"push: {len(left_e) + len(left_s)} item(s) too large for one message; dropped")
@@ -723,14 +773,17 @@ class Store:
                 entries, statements, first = left_e, left_s, False
             return [m for m in out if m.granges or m.key_entries or m.statements]
 
-    def gossip_view(self, group: str, lead: str) -> GossipMessage:
-        """GET /v1/mesh/gossip (R5.36): the whole list of granges and the whole
-        digest, with the key entry remembered for `lead` and the statement held
-        of it, as they would be sent. Not trimmed, and it changes nothing."""
+    def gossip_view(self, group: str, agent_id: str, kind: str = keys.LEAD_AGENT) -> GossipMessage:
+        """GET /v1/mesh/gossip (R5.36): the whole list of granges and the two
+        digests whole, with the key entry remembered for one lead agent and the
+        statement held of it, or the entry remembered for one read-only agent,
+        which has no statement, as they would be sent. Not trimmed, and it
+        changes nothing."""
         with self._lock:
             g = self._group(group)
-            entry, stmt = g.key_entries.get(lead), self._held(g, lead, self.now_ms())
-            return self._message(g, self._granges(g), self._digest(g),
+            entry = self._entries(g, kind).get(agent_id)
+            stmt = self._held(g, agent_id, self.now_ms()) if kind == keys.LEAD_AGENT else None
+            return self._message(g, self._granges(g), True,
                                  () if entry is None else (entry,), () if stmt is None else (stmt,))
 
     # ----------------------------------------------------------------- reading
@@ -761,23 +814,29 @@ class Store:
             p = self._group(group).peers.get(gid)
             return None if p is None else self._now() - p.seen_at
 
-    def key_entry(self, group: str, lead: str) -> Optional[KeyEntry]:
+    def key_entry(self, group: str, agent_id: str, kind: str = keys.LEAD_AGENT) -> Optional[KeyEntry]:
+        """The entry remembered for a lead agent, or with `kind` for a
+        read-only agent, a removal or not; None when there is none, or when
+        this grange does not carry the group."""
         with self._lock:
-            return self._group(group).key_entries.get(lead)
+            g = self._groups.get(group)
+            return None if g is None else self._entries(g, kind).get(agent_id)
 
     def statement(self, group: str, lead: str) -> Optional[Statement]:
         with self._lock:
             return self._held(self._group(group), lead, self.now_ms())
 
-    def picture(self) -> dict:
+    def picture(self, group: Optional[str] = None) -> dict:
         with self._lock:
-            return self._picture()
+            return self._picture(group)
 
-    def _picture(self) -> dict:
-        """The board (R5.5, R5.9): every group this grange carries, in order
-        of name, and in each the lead agents it holds a statement of."""
+    def _picture(self, group: Optional[str] = None) -> dict:
+        """The board (R5.5, R5.9) of one group, which is what a call is
+        answered with: the lead agents this grange holds a statement of.
+        `groups` is a list all the same. With no group named it holds every
+        group this grange carries, in order of name, which no call is given."""
         groups, now_ms = [], self.now_ms()
-        for name in sorted(self._groups):
+        for name in sorted(self._groups) if group is None else (group,):
             g = self._groups[name]
             leads = []
             for lead in sorted(g.statements):
@@ -791,8 +850,10 @@ class Store:
             groups.append({"name": name, "lead_agents": leads})
         return {"cursor": self.cursor, "grange": self.grange_id, "incarnation": self.incarnation, "groups": groups}
 
-    def wait_for(self, after: Optional[int], timeout: float) -> dict:
-        """R5.7, R5.8: only `after` equal to the cursor waits, up to `timeout`."""
+    def wait_for(self, after: Optional[int], timeout: float, group: Optional[str] = None) -> dict:
+        """R5.7, R5.8: only `after` equal to the cursor waits, up to `timeout`.
+        The answer is the board of `group` (R5.5). The cursor is the grange's
+        and not a group's (R5.6), so a change in another group ends the wait."""
         with self._lock:
             if after is not None and after == self.cursor and timeout > 0:
                 self.long_polls += 1
@@ -800,7 +861,7 @@ class Store:
                     self._changed.wait_for(lambda: self.cursor != after, timeout)
                 finally:
                     self.long_polls -= 1
-            return self._picture()
+            return self._picture(group)
 
     def mesh_view(self, group: str) -> dict:
         """What /v1/mesh takes from the Store for one group (R5.20, R5.23,
@@ -828,6 +889,9 @@ class Store:
                               "statement_serial": taken[1] if taken is not None and taken[0] == serial else 0,
                               "expires_at": None if stmt is None else stmt.expires_at,
                               "agents": None if stmt is None else len(stmt.agents)})
+            read_only = [{"read_only_agent": agent, "key_serial": entry.key_serial,
+                          "public_key_hash": entry.public_key_hash()}
+                         for agent, entry in sorted(g.read_only_entries.items())]
             put_age = None if self.last_put_at is None else round(max(0.0, now - self.last_put_at), 1)
             return {
                 "incarnation": self.incarnation, "counter": self.counter,
@@ -835,7 +899,7 @@ class Store:
                 "long_polls": self.long_polls, "statements_put": self.statements_put, "last_put_age_s": put_age,
                 "duplicate_id": self.duplicate_id, "duplicate_source": self.duplicate_source,
                 "corrections": self.corrections,
-                "entries": entries, "forgotten": forgotten, "lead_agents": leads,
+                "entries": entries, "forgotten": forgotten, "lead_agents": leads, "read_only_agents": read_only,
             }
 
     def overflow(self) -> int:

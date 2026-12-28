@@ -1,4 +1,4 @@
-"""Counters for /health (R5.14) that are not the Store's own."""
+"""Counters for /health (R5.14) and /v1/mesh (R5.20) that are not the Store's own."""
 from __future__ import annotations
 
 import threading
@@ -14,10 +14,22 @@ class Stats:
         self.peers_discovered = 0
         self.peers_live = 0
         self._last_gossip_at: Optional[float] = None
+        self._signature_refusals = 0
 
     def count(self, kind: str) -> None:
         with self._lock:
             self.rejected[kind] += 1
+
+    def signature_refused(self) -> None:
+        """A call to the local API refused with 401 (R5.46)."""
+        with self._lock:
+            self._signature_refusals += 1
+
+    @property
+    def signature_refusals(self) -> int:
+        """Calls refused with 401 since start, for any group: `local_api.signature_refusals` in /v1/mesh."""
+        with self._lock:
+            return self._signature_refusals
 
     def gossip_ok(self) -> None:
         """A successful exchange in either direction."""

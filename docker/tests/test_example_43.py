@@ -110,7 +110,7 @@ class Mesh:
             elif event.kind == GRANGE:                              # R6.12
                 self.send(frm, to, GRANGE, event.grange, {event.grange: event.entry})
             elif event.kind == KEY:                                 # R6.23
-                self.send(frm, to, KEY, event.key_entry.lead_agent, entries=[event.key_entry])
+                self.send(frm, to, KEY, event.key_entry.agent_id, entries=[event.key_entry])
             elif event.kind == STATEMENT:                           # R6.23
                 self.send(frm, to, STATEMENT, event.statement.lead_agent, statements=[event.statement])
 
@@ -247,7 +247,7 @@ def entry_view(m: Mesh, addr: str, gid: str = "djp3") -> dict:
 
 def offer(m: Mesh, addr: str, entry: GrangeEntry, source: str) -> None:
     """A copy of Don's entry that reaches the grange at `addr` from somewhere else."""
-    m.nodes[addr].store.take_push(GossipMessage(proto=4, group=GROUP, sender="carol", granges={"djp3": entry}),
+    m.nodes[addr].store.take_push(GossipMessage(proto=5, group=GROUP, sender="carol", granges={"djp3": entry}),
                                   source=source)
     m.flush()
 

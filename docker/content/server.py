@@ -19,6 +19,7 @@ on the bridge address, sources limited to that network, no identity check.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import signal
 import socket
@@ -117,7 +118,10 @@ def main() -> None:
     app = api_gossip.GossipApp(store, core, stats, cfg, allow, identity=identity, log=log)
     local = LocalApp(store, stats, build, fresh_cfg, fresh_state,
                      core=core, gossip_app=app, ticker=ticker, sidecar=sidecar)
-    local_servers = [bind(a, cfg.api_port, make_handler(local), "local API") for a in local_api_addresses()]
+    # R5.48: the listener on loopback answers `GET /health` unsigned, for the grange's own health
+    # check, and the one on the bridge address, which the published port reaches, answers nothing unsigned.
+    local_servers = [bind(a, cfg.api_port, make_handler(local, health_unsigned=ipaddress.ip_address(a).is_loopback),
+                          "local API") for a in local_api_addresses()]
     serve(bind(gossip_addr, cfg.gossip_port, api_gossip.make_handler(app, fresh_cfg, fresh_state),
                "gossip listener"), "gossip")       # gossip serves at once: peers' follow-ups arrive here
 

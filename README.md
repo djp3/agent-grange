@@ -48,24 +48,27 @@ say what changed and what it breaks.
 - **Super user**: one for each group. Makes a key pair for each lead agent and signs the public half.
 - **Lead agent**: a program that speaks for some agents, such as an agent-farm.
   Its private key is the one key a developer holds.
+- **Read-only agent**: a program that only reads a grange, such as agent-frolic or agent-grange-viz.
+  It has a key of its own, which a grange refuses on anything that writes.
 - **Statement**: a lead agent's signed list of its agent statuses.
 
 ## The local API
 
-On `127.0.0.1:7788` (the default port) in JSON.
+On `127.0.0.1:7788` (the default port) in JSON. From release 1.3.0 every call is signed: by a lead
+agent's key, a read-only agent's, or the super user's.
 
 | Route | Who calls it | What it is |
 |---|---|---|
-| `PUT /v1/key` | a super user | registration for a lead agent's public key, signed by the super-user |
-| `DELETE /v1/key` | a super user | removal of a lead agent's public key, signed by the super-user |
+| `PUT /v1/key` | a super user | registration for a lead agent's public key, or a read-only agent's, signed by the super-user |
+| `DELETE /v1/key` | a super user | removal of such a public key, signed by the super-user |
 | `PUT /v1/statement` | a lead agent | the status of it's agents, signed by the lead-agent |
-| `GET /v1/agents` | agent-frolic | each group and its agents statuses; can be long-polled |
+| `GET /v1/agents` | agent-frolic | the agents' statuses of the group the call is signed for; can be long-polled |
 | `GET /v1/mesh` | agent-grange-viz | data for the dashboard of what this grange knows of one group's mesh |
-| `GET /v1/mesh/gossip` | agent-grange-viz | what gossip carries about one lead agent |
+| `GET /v1/mesh/gossip` | agent-grange-viz | what gossip carries about one lead agent or one read-only agent |
 | `GET /v1/tailnet` | agent-grange-viz | what the Tailscale sidecar reports |
 | `POST /v1/tailnet/ping` | agent-grange-viz | one ping to one grange |
-| `GET /health` | anyone | whether the image is current, who is live, what was refused |
-| `GET /version` | anyone | the commit this image was built from |
+| `GET /health` | any key | whether the image is current, who is live, what was refused |
+| `GET /version` | any key | the commit this image was built from |
 
 [docker/README.md](docker/README.md#read-the-board) has examples.
 

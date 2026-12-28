@@ -3,7 +3,11 @@
 
 Exit 0 if /health answers 200. Otherwise print a one-line reason and exit 1.
 Docker keeps that line in the container's health log, where `docker inspect`
-and the host-side query_server.py can read it.
+shows it.
+
+It asks on the container's loopback address, and holds no key. That is the one
+call a grange answers without a signature (R5.48): the published port leads to
+the container's other address, where /health is a signed call like any other.
 """
 import json
 import os

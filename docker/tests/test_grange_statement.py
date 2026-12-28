@@ -17,11 +17,13 @@ import time
 import unittest
 from unittest import mock
 
+from grange.calls import Caller
 from grange.clock import FakeClock
 from grange.model import parse_key_entry, parse_statement
 
 import toolsupport
-from toolsupport import AGENTS, PASSPHRASES, TOOLS, ToolCase, at_a_terminal, checks, inside, now_ms, statement_text
+from toolsupport import (AGENTS, PASSPHRASES, TOOLS, ToolCase, at_a_terminal, call_text, checks, inside, now_ms,
+                         statement_text)
 
 READY = toolsupport.READY and (TOOLS / "grange_statement.py").is_file()
 if READY:
@@ -159,7 +161,47 @@ class StatementToolTest(ToolCase):
         self.assertEqual(self.printed()["signed"]["key_serial"], 4)
         self.assertEqual(self.tool()[0], 0)
         self.assertEqual(self.board()["alice-web"]["key_serial"], 4)
-        self.assertEqual(self.printed("--key-serial", "9")["signed"]["key_serial"], 9)       # or the one given
+        given = self.printed("--key-serial", "9", "--statement-serial", "3")                 # or the one given
+        self.assertEqual(given["signed"]["key_serial"], 9)
+
+    def test_with_no_key_serial_given_the_grange_says_which_and_the_program_signs_under_it(self):
+        """R8.17, R5.44: a call names its key's serial. Given none, the
+        program signs its first call under 1; a grange that remembers
+        another refuses it with 401 and `key_serial_remembered` (R5.46), and
+        the program signs again under that one. Given one, it signs under it
+        and is told when the grange remembers another."""
+        self.assertEqual(self.key_tool("reload-key", "alice-web", "--private-key", self.key, "--serial", "4")[0], 0)
+        del self.calls[:]
+        self.assertEqual(self.tool()[0], 0)
+        self.assertEqual([call[:2] for call in self.calls],
+                         [("GET", "/v1/mesh?group=default")] * 2 + [("PUT", "/v1/statement")])
+        self.assertEqual({call[2] for call in self.calls}, {"lead_agent"})
+        self.assertEqual((self.stats.signature_refusals, self.board()["alice-web"]["key_serial"]), (1, 4))
+        text = self.assertStoppedInALine(self.tool("--key-serial", "9"))
+        self.assertIn("401", text)
+        self.assertIn("key_serial_mismatch", text)
+        self.assertIn("serial 4", text)
+
+    def test_the_entry_file_says_the_key_serial_and_the_group(self):
+        """R8.17: with the entry file that came with the key, no call is
+        signed under a serial the grange does not have, and none is refused."""
+        self.assertEqual(self.key_tool("reload-key", "alice-web", "--private-key", self.key, "--serial", "4")[0], 0)
+        self.env_of_groups({"default": self.superuser_public, "staging": self.another_public})
+        entry = self.lead_dir("alice-web") / "alice-web-entry-4.json"
+        del self.calls[:]
+        code, said, errors = self.tool("--entry-file", entry)
+        self.assertEqual(code, 0, said + errors)
+        self.assertEqual([call[:2] for call in self.calls],
+                         [("GET", "/v1/mesh?group=default"), ("PUT", "/v1/statement")])
+        self.assertEqual((self.stats.signature_refusals, self.board()["alice-web"]["key_serial"]), (0, 4))
+        self.assertEqual(self.key_tool("new-key", "alice-frolic", "--read-only", "--group", "default")[0], 0)
+        reader = self.lead_dir("alice-frolic") / "alice-frolic-entry-1.json"
+        for more, how in ((("--entry-file", entry, "--key-serial", "4"), {}),
+                          (("--entry-file", entry, "--group", "staging"), {}),
+                          (("--entry-file", entry), {"lead": "bob-docs"}),
+                          (("--entry-file", reader), {"lead": "alice-frolic"})):
+            with self.subTest(more=more[2:], **how):
+                self.assertStoppedInALine(self.tool(*more, **how))
 
     def test_the_statement_serial_is_the_time_when_none_is_taken_and_one_more_after(self):
         """R8.17: the time in milliseconds, then one more than the grange has taken."""
@@ -201,7 +243,8 @@ class StatementToolTest(ToolCase):
         self.store.expire()
         self.assertNotIn("alice-web", self.board())
         self.assertEqual((self.listed("alice-web")["expires_at"], self.taken()), (None, first))
-        code, said, errors = self.tool("--stands-for", "600")
+        with mock.patch.object(time, "time", clock.wall):              # the machine's clock has gone on as well (R4.21)
+            code, said, errors = self.tool("--stands-for", "600")
         self.assertEqual((code, self.taken()), (0, first + 1), said + errors)
         self.assertEqual(self.board()["alice-web"]["agents"], AGENTS)
 
@@ -247,6 +290,16 @@ class StatementToolTest(ToolCase):
         self.assertStoppedInALine(self.tool(passphrase="env:GK_WRONG"))
         self.assertEqual((self.puts, self.board()), ([], {}))
 
+    def test_a_passphrase_mistyped_for_the_call_that_puts_says_that_nothing_was_put(self):
+        right, wrong = PASSPHRASES["GK_LEAD"], PASSPHRASES["GK_WRONG"]
+        code, shown, asked = at_a_terminal(
+            [sys.executable, TOOLS / "grange_statement.py", "--lead-agent=alice-web", "--private-key", self.key,
+             "--agents", self.agents, "--env-file", self.env, "--grange-url", self.url],
+            [right, right, wrong], self.dir)
+        self.assertEqual((code, asked), (1, 3), shown)
+        self.assertIn("The statement was signed, and was not put", " ".join(shown.split()))
+        self.assertEqual((self.puts, self.board()), ([], {}))
+
     def test_a_key_file_that_is_not_there_or_is_no_key_stops_it(self):
         text = self.assertStoppedInALine(self.tool(key=self.dir / "nowhere.pem"))
         self.assertIn("nowhere.pem", text)
@@ -257,9 +310,13 @@ class StatementToolTest(ToolCase):
         text = self.assertStoppedInALine(self.tool(lead="bob-docs"))
         self.assertIn("bob-docs", text)
         self.assertEqual(self.puts, [])
+        self.assertIn("no_key_entry", text)                                         # the call's own refusal (R5.46)
         code, said, errors = self.tool("--key-serial", "1", lead="bob-docs")       # told the serial, it asks,
         text = self.assertStoppedInALine((code, said, errors))                     # and says what the grange answers
-        self.assertIn("409", text)
+        self.assertIn("401", text)
+        self.assertEqual((self.puts, self.board()), ([], {}))
+        text = self.assertStoppedInALine(self.tool("--key-serial", "1", "--statement-serial", "5", lead="bob-docs"))
+        self.assertIn("401", text)                                                 # the put itself, refused as a call
         self.assertEqual((self.puts, self.board()), (["/v1/statement"], {}))
         for lead in ("Bob", "bob_docs", "-bob", ""):
             self.assertStoppedInALine(self.tool(lead=lead))
@@ -284,31 +341,59 @@ class StatementToolTest(ToolCase):
 
     def test_a_refusal_by_the_grange_is_said_and_changes_nothing(self):
         """R8.17: it says what the grange answered. R5.1: a refusal says which
-        check failed."""
+        check failed. The grange's words for each are the ones it gives a
+        second pair of hands that puts the same statement."""
         self.assertEqual(self.tool("--statement-serial", "12")[0], 0)
-        self.assertEqual(self.key_tool("new-key", "bob-docs")[0], 0)
         self.agents.write_text(json.dumps(AGENTS[:1]))
-        refused = {"a serial that is not newer": (("--statement-serial", "12"), {}, 409),
-                   "an older serial": (("--statement-serial", "11"), {}, 409),
-                   "a key serial the grange does not remember": (("--key-serial", "2"), {}, 409),
-                   "another lead agent's key": ((), {"key": self.private("bob-docs")}, 403)}
-        for name, (more, how, status) in refused.items():
+        refused = {"a serial that is not newer": ("--statement-serial", "12"),
+                   "an older serial": ("--statement-serial", "11")}
+        for name, more in refused.items():
             with self.subTest(name):
-                answered = self.ask("PUT", "/v1/statement", self.printed(*more, **how))
-                self.assertEqual(answered[0], status)
-                text = self.assertStoppedInALine(self.tool(*more, **how))
-                self.assertIn(str(status), text)
+                answered = self.ask("PUT", "/v1/statement", self.printed(*more))
+                self.assertEqual(answered[0], 409)
+                text = self.assertStoppedInALine(self.tool(*more))
+                self.assertIn("409", text)
+                self.assertIn(answered[1]["refusal_reason"], text)     # the code, for whoever reads the line
                 why, text = (re.sub(r"\d{13}", "a time", told) for told in (answered[1]["error"], text))
                 self.assertIn(why, text)                               # the grange's words, the times of two runs apart
         listed = self.board()["alice-web"]
         self.assertEqual((listed["statement_serial"], listed["agents"]), (12, AGENTS))
 
+    def test_a_call_the_grange_refuses_is_said_and_nothing_is_put(self):
+        """R5.46: the call's signature is checked before the statement is
+        looked at. A key serial the grange does not remember, and a key that
+        is not the lead agent's, each stop the program at its first call with
+        the grange's 401 and its code, and no statement is put. The grange
+        says the same to a call written out and signed here by hand."""
+        self.assertEqual(self.key_tool("new-key", "bob-docs")[0], 0)
+        bobs = self.private("bob-docs")
+        self.puts.clear()                                              # what is put from here on
+        refused = {"a key serial the grange does not remember":
+                       (("--key-serial", "2"), {}, Caller("default", "lead_agent", "alice-web", 2), self.key,
+                        "key_serial_mismatch"),
+                   "another lead agent's key":
+                       ((), {"key": bobs}, Caller("default", "lead_agent", "alice-web", 1), bobs,
+                        "signature_invalid")}
+        for name, (more, how, caller, private, code) in refused.items():
+            with self.subTest(name):
+                answered = self.ask("GET", "/v1/mesh?group=default", caller=caller, private=private,
+                                    passphrase="env:GK_LEAD")
+                self.assertEqual((answered[0], answered[1]["refusal_reason"]), (401, code))
+                text = self.assertStoppedInALine(self.tool(*more, **how))
+                self.assertIn("401", text)
+                self.assertIn(code, text)
+                self.assertIn(answered[1]["error"], text)
+        self.assertEqual((self.puts, self.board()), ([], {}))
+
     def test_a_time_the_granges_clock_does_not_take_is_refused_and_said(self):
         """R4.20, R4.21, R5.1: the program signs by this machine's clock, and
-        a grange holds the time against its own. One two minutes slow finds
-        72 hours too far ahead; one ten minutes fast finds 300 seconds gone.
-        The refusal gives the statement's time and the grange's clock."""
-        for slow_by, more, stands_for in ((120, ("--stands-for", str(HOURS_72)), HOURS_72), (-600, (), 300)):
+        a grange holds the time against its own. One half a minute slow finds
+        72 hours too far ahead; one 40 seconds fast finds 20 seconds gone.
+        The refusal gives the statement's time and the grange's clock. Both
+        clocks are within the 60 seconds a call is given (R5.46), so the call
+        is taken and it is the statement that is refused."""
+        for slow_by, more, stands_for in ((30, ("--stands-for", str(HOURS_72)), HOURS_72),
+                                          (-40, ("--stands-for", "20"), 20)):
             with self.subTest(slow_by=slow_by):
                 self.start(clock=FakeClock(wall=time.time() - slow_by)).put_key(
                     parse_key_entry(self.entry("alice-web", 1)))
@@ -319,6 +404,55 @@ class StatementToolTest(ToolCase):
                 self.assertIn(self.store.now_ms(), times)              # this grange's clock, which stands still here
                 self.assertTrue([t for t in times if before - 1 <= t - stands_for * 1000 <= now_ms() + 1], text)
                 self.assertEqual((self.puts, self.board(), self.taken()), (["/v1/statement"], {}, 0))
+
+    def test_a_clock_more_than_a_minute_from_the_granges_has_the_call_itself_refused(self):
+        """R5.46: a call signed more than 60 seconds from the grange's clock
+        is refused with 401, and the refusal gives both times, so the program
+        can say by how much the clocks differ. No statement is put."""
+        for slow_by, code in ((120, "signed_too_far_ahead"), (-600, "signed_too_long_ago")):
+            with self.subTest(slow_by=slow_by):
+                self.start(clock=FakeClock(wall=time.time() - slow_by)).put_key(
+                    parse_key_entry(self.entry("alice-web", 1)))
+                before = now_ms()
+                text = self.assertStoppedInALine(self.tool())
+                self.assertIn("401", text)
+                self.assertIn(code, text)
+                times = [int(digits) for digits in re.findall(r"\d{13}", text)]
+                self.assertIn(self.store.now_ms(), times)              # this grange's clock, which stands still here
+                self.assertTrue([t for t in times if before - 1 <= t <= now_ms() + 1], text)   # and the call's own
+                self.assertEqual((self.puts, self.board(), self.taken()), ([], {}, 0))
+
+    def test_its_calls_are_signed_with_the_lead_agents_key_over_the_text_of_r5_45(self):
+        """R8.17: its two calls, the one that reads the serial and the put,
+        are signed with the lead agent's key, as the statement is. The text
+        is written out here from R5.45, and grange's own check of a signature
+        is asked whether the program's is over it."""
+        seen = []
+        real = toolsupport.grange_key.Grange.send
+
+        def watching(grange, method, target, data=None, headers=None):
+            seen.append((method, target, data or b"", dict(headers or {})))
+            return real(grange, method, target, data, headers)
+        with mock.patch.object(toolsupport.grange_key.Grange, "send", watching):
+            self.assertEqual(self.tool()[0], 0)
+        self.assertEqual([(method, target) for method, target, _, _ in seen],
+                         [("GET", "/v1/mesh?group=default"), ("PUT", "/v1/statement")])
+        public_key = self.store.key_entry("default", "alice-web").public_key
+        caller = Caller("default", "lead_agent", "alice-web", 1)
+        for method, target, data, headers in seen:
+            self.assertEqual({name: headers[name] for name in ("Grange-Group", "Grange-Signer-Kind",
+                                                               "Grange-Signer-Id", "Grange-Key-Serial")},
+                             {"Grange-Group": "default", "Grange-Signer-Kind": "lead_agent",
+                              "Grange-Signer-Id": "alice-web", "Grange-Key-Serial": "1"})
+            text = call_text(caller, int(headers["Grange-Signed-At"]), method, target, data)
+            self.assertTrue(checks(public_key, headers["Grange-Signature"], text), (method, target))
+        self.assertEqual(json.loads(seen[1][2]), self.store.statement("default", "alice-web").to_json())
+        self.assertEqual(self.stats.signature_refusals, 0)
+
+    def test_with_both_serials_given_the_put_is_its_one_call(self):
+        self.assertEqual(self.tool("--key-serial", "1", "--statement-serial", "7")[0], 0)
+        self.assertEqual([call[:2] for call in self.calls if call[2] == "lead_agent"], [("PUT", "/v1/statement")])
+        self.assertEqual(self.taken(), 7)
 
     def test_a_grange_that_does_not_answer(self):
         self.stop()
@@ -377,7 +511,8 @@ class StatementToolTest(ToolCase):
         self.assertTrue(held.verified_by(self.store.key_entry("staging", "alice-web")))
         self.assertFalse(held.verified_by(self.store.key_entry("default", "alice-web")))
         text = self.assertStoppedInALine(self.tool("--group", "staging"))          # her key for `default`
-        self.assertIn("403", text)
+        self.assertIn("401", text)                                     # the call is not signed by her key for `staging`
+        self.assertIn("signature_invalid", text)
         self.assertEqual(self.tool("--group", "default")[0], 0)
         self.assertEqual(self.board("default")["alice-web"]["agents"], AGENTS)
 
@@ -404,11 +539,13 @@ class StatementToolTest(ToolCase):
         self.assertEqual(self.board()["alice-web"]["agents"], AGENTS)
 
     def test_with_no_source_for_the_passphrase_openssl_asks_at_the_terminal(self):
-        """Its own account of its options: once, and what is typed is not shown."""
+        """Its own account of its options: at each signature, which is three
+        times for the call that reads, the statement, and the put (R8.17,
+        R5.44), and what is typed is not shown."""
         command = [sys.executable, TOOLS / "grange_statement.py", "--lead-agent", "alice-web", "--private-key",
                    self.key, "--agents", self.agents, "--env-file", self.env, "--grange-url", self.url]
-        code, shown, asked = at_a_terminal(command, [PASSPHRASES["GK_LEAD"]], self.dir)
-        self.assertEqual((code, asked), (0, 1), shown)
+        code, shown, asked = at_a_terminal(command, [PASSPHRASES["GK_LEAD"]] * 3, self.dir)
+        self.assertEqual((code, asked), (0, 3), shown)
         self.assertEqual((self.board()["alice-web"]["agents"], self.puts), (AGENTS, ["/v1/statement"]))
         mistyped = at_a_terminal(command, [PASSPHRASES["GK_WRONG"]], self.dir)
         self.assertEqual((mistyped[0], mistyped[2], self.puts), (1, 1, ["/v1/statement"]), mistyped[1])

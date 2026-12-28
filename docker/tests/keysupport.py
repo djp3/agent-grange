@@ -9,7 +9,8 @@ import json
 import unittest
 from pathlib import Path
 
-from grange import keys
+from grange import calls, keys
+from grange.calls import Caller
 from grange.model import Agent, KeyEntry, Statement
 
 # The key entry of requirements 4.4 and the statement of 4.5, whole, with the super user's public
@@ -66,21 +67,52 @@ class Signer:
         lib.EVP_MD_CTX_free(ctx)
         return base64.b64encode(sig.raw[:size.value]).decode("ascii")
 
-    def entry(self, lead_agent: str, group: str = "default", public_key: str = None, key_serial: int = 1) -> KeyEntry:
+    def entry(self, lead_agent: str, group: str = "default", public_key: str = None, key_serial: int = 1,
+              kind: str = keys.LEAD_AGENT) -> KeyEntry:
         """A key entry for `lead_agent`, signed by this key as its group's
         super user. `public_key` is the lead agent's; one is made when none is
-        given."""
+        given. With `kind` it is a read-only agent's entry (R4.24), and the
+        id a read-only agent's."""
         public_key = public_key or Signer().public
-        text = keys.signed_text(keys.FORMAT_VERSION, group, lead_agent, key_serial, public_key)
-        return KeyEntry(group=group, lead_agent=lead_agent, key_serial=key_serial, public_key=public_key,
-                        sig=self.sign(text))
+        text = keys.signed_text(keys.FORMAT_VERSION, group, lead_agent, key_serial, public_key, kind)
+        return KeyEntry(group=group, agent_id=lead_agent, key_serial=key_serial, public_key=public_key,
+                        sig=self.sign(text), kind=kind)
 
-    def removal(self, lead_agent: str, group: str = "default", key_serial: int = 2) -> KeyEntry:
+    def removal(self, lead_agent: str, group: str = "default", key_serial: int = 2,
+                kind: str = keys.LEAD_AGENT) -> KeyEntry:
         """A removal of `lead_agent`'s key (R4.23), signed by this key as its
-        group's super user: a key entry with no key, over a text of its own."""
-        text = keys.removal_text(keys.FORMAT_VERSION, group, lead_agent, key_serial)
-        return KeyEntry(group=group, lead_agent=lead_agent, key_serial=key_serial, public_key=None,
-                        sig=self.sign(text))
+        group's super user: a key entry with no key, over a text of its own.
+        With `kind` it removes a read-only agent's key (R4.24)."""
+        text = keys.removal_text(keys.FORMAT_VERSION, group, lead_agent, key_serial, kind)
+        return KeyEntry(group=group, agent_id=lead_agent, key_serial=key_serial, public_key=None,
+                        sig=self.sign(text), kind=kind)
+
+    def read_only_entry(self, agent_id: str, group: str = "default", public_key: str = None,
+                        key_serial: int = 1) -> KeyEntry:
+        """A read-only agent's key entry (R4.24), signed by this key as its group's super user."""
+        return self.entry(agent_id, group, public_key, key_serial, keys.READ_ONLY_AGENT)
+
+    def read_only_removal(self, agent_id: str, group: str = "default", key_serial: int = 2) -> KeyEntry:
+        return self.removal(agent_id, group, key_serial, keys.READ_ONLY_AGENT)
+
+    def call_headers(self, caller: Caller, signed_at: int, method: str, target: str, body: bytes = b"") -> dict:
+        """The headers of a call signed with this key (R5.44): the signature
+        is over the text of R5.45, built from what is about to be sent.
+        `caller` says which group, which kind of key, and for a lead agent's
+        or a read-only agent's key which id and which serial."""
+        text = keys.call_text(caller.group, caller.kind, caller.agent_id, caller.key_serial, signed_at, method,
+                              target, body)
+        headers = {calls.GROUP_HEADER: caller.group, calls.KIND_HEADER: caller.kind}
+        if caller.kind != keys.SUPERUSER:
+            headers[calls.ID_HEADER] = caller.agent_id
+            headers[calls.SERIAL_HEADER] = str(caller.key_serial)
+        headers[calls.SIGNED_AT_HEADER] = str(signed_at)
+        headers[calls.SIGNATURE_HEADER] = self.sign(text)
+        return headers
+
+    def superuser(self, group: str = "default") -> Caller:
+        """This key as the caller it is when it signs a call as a group's super user."""
+        return Caller(group, keys.SUPERUSER)
 
     def statement(self, lead_agent: str, statement_serial: int, expires_at: int, agents=(), group: str = "default",
                   key_serial: int = 1) -> Statement:
@@ -95,11 +127,12 @@ class Signer:
 class Lead:
     """A lead agent for a test: its id, its key, and the key entry a super
     user signed for it."""
+    kind = keys.LEAD_AGENT
 
     def __init__(self, superuser: Signer, lead_agent: str, group: str = "default", key_serial: int = 1):
         self.superuser, self.id, self.group, self.key_serial = superuser, lead_agent, group, key_serial
         self.signer = Signer()
-        self.entry = superuser.entry(lead_agent, group, self.signer.public, key_serial)
+        self.entry = superuser.entry(lead_agent, group, self.signer.public, key_serial, self.kind)
         self.serial = 0
         self.newest = key_serial              # the serial of the newest entry signed for it, a removal or not
 
@@ -108,7 +141,7 @@ class Lead:
         (R4.23). The lead agent keeps its key pair, and what it signs goes on
         naming the serial that key had."""
         self.newest += 1
-        return self.superuser.removal(self.id, self.group, self.newest)
+        return self.superuser.removal(self.id, self.group, self.newest, self.kind)
 
     def new_key(self) -> KeyEntry:
         """A new key pair, and its entry with the next key serial."""
@@ -116,13 +149,29 @@ class Lead:
         self.newest += 1
         self.key_serial = self.newest
         self.serial = 0
-        self.entry = self.superuser.entry(self.id, self.group, self.signer.public, self.key_serial)
+        self.entry = self.superuser.entry(self.id, self.group, self.signer.public, self.key_serial, self.kind)
         return self.entry
+
+    @property
+    def caller(self) -> Caller:
+        """Who this agent is when it signs a call with its key (R5.44)."""
+        return Caller(self.group, self.kind, self.id, self.key_serial)
+
+    def call_headers(self, signed_at: int, method: str, target: str, body: bytes = b"") -> dict:
+        """The headers of a call this agent signs with its own key."""
+        return self.signer.call_headers(self.caller, signed_at, method, target, body)
 
     def statement(self, expires_at: int, agents=(), serial: int = None) -> Statement:
         """The next statement, or the one with the serial given."""
         self.serial = serial if serial is not None else self.serial + 1
         return self.signer.statement(self.id, self.serial, expires_at, agents, self.group, self.key_serial)
+
+
+class Reader(Lead):
+    """A read-only agent for a test (R4.24): its id, its key, and the key
+    entry a super user signed for it. It signs calls and nothing else, so its
+    statements are for showing that none is taken."""
+    kind = keys.READ_ONLY_AGENT
 
 
 def agent(name: str, state: str = "busy", account: str = "djp3") -> Agent:

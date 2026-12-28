@@ -1,7 +1,7 @@
 """Configuration (section 7, startup step 2): every key with its default, the
-rule for an id, `GRANGE_GROUPS` and what is read when it is empty (R5.39), the
-check of a known signature at start (R8.2), and the check compose runs before
-the sidecar starts (R8.1)."""
+rule for an id, `GRANGE_GROUPS` and what is read when it is empty (R5.39),
+the address the port is published on (R8.18), the check of a known signature
+at start (R8.2), and the check compose runs before the sidecar starts (R8.1)."""
 import json
 import os
 import subprocess
@@ -29,10 +29,10 @@ OTHER_KEY = EXAMPLE["key_entry"]["signed"]["public_key"]
 GOOD_IDS = ("a", "0", "djp3", "alice-web", "a-b", "a--b", "x" * 56, "a" + "-" * 54 + "b")
 BAD_IDS = ("-a", "a-", "-", "Djp3", "a_b", "a.b", "a b", "x" * 57, "é", "a\n", "\na", "a/b")
 
-READ_KEYS = ("GRANGE_ID", "GRANGE_PORT", "GRANGE_GOSSIP_PORT", "GRANGE_GROUPS", "GRANGE_GROUP",
-             "GRANGE_SUPERUSER_PUBLIC_KEY", "TS_TAG", "GRANGE_PEERS", "HEARTBEAT_SECONDS", "EXPIRE_SECONDS",
-             "FORGET_SECONDS", "REPAIR_SECONDS", "DISCOVERY_SECONDS", "FANOUT", "CONNECT_TIMEOUT_SECONDS",
-             "EXCHANGE_TIMEOUT_SECONDS", "PORT")
+READ_KEYS = ("GRANGE_ID", "GRANGE_PORT", "GRANGE_GOSSIP_PORT", "GRANGE_GROUPS",
+             "GRANGE_GROUP", "GRANGE_SUPERUSER_PUBLIC_KEY", "TS_TAG", "GRANGE_PEERS", "HEARTBEAT_SECONDS",
+             "EXPIRE_SECONDS", "FORGET_SECONDS", "REPAIR_SECONDS", "DISCOVERY_SECONDS", "FANOUT",
+             "CONNECT_TIMEOUT_SECONDS", "EXCHANGE_TIMEOUT_SECONDS", "PORT")
 
 
 def from_env(**env) -> Config:
@@ -306,15 +306,24 @@ class ConstantsTest(unittest.TestCase):
 
     def test_the_limits_are_constants_in_code_with_the_values_the_requirements_give(self):
         """Section 7, last but one paragraph: the caps of R4.3 and R5.17, the
-        72 hours of R4.20, the 16 groups of R5.39, the resume gap of R6.22, and
-        the limits of 5.5. The body limits of R5.1 and R5.29 and the long-poll
-        wait of R5.7 are beside them."""
+        72 hours of R4.20, the 60 seconds of R5.46, the 16 groups of R5.39, the
+        resume gap of R6.22, and the limits of 5.5. The body limits of R5.1,
+        R5.29, and R5.46 and the long-poll wait of R5.7 are beside them."""
         self.assertEqual((config.MAX_STRING_BYTES, config.MAX_AGENTS), (256, 200))
         self.assertEqual((config.MAX_GOSSIP_BYTES, config.MAX_GRANGES, config.MAX_DIGEST_ENTRIES),
                          (1 << 20, 1000, 1000))
         self.assertEqual((config.MAX_KEY_ENTRIES_PER_MESSAGE, config.MAX_STATEMENTS_PER_MESSAGE), (200, 200))
         self.assertEqual(config.MAX_LEAD_AGENTS, 1000)
         self.assertEqual(config.MAX_EXPIRES_AHEAD_MS, 259_200 * 1000)
+        self.assertEqual(config.SIGNED_AT_WINDOW_MS, 60_000)
+        self.assertEqual(config.MAX_CALL_BODY_BYTES, 1 << 20)
+
+    def test_read_only_agents_have_caps_of_their_own(self):
+        """R5.17, R4.24: at most 1000 `read_only_agent_digest` entries in a
+        message, and key entries remembered for at most 1000 read-only agents
+        in a group, each beside the cap for lead agents and not part of it."""
+        self.assertEqual((config.MAX_READ_ONLY_DIGEST_ENTRIES, config.MAX_READ_ONLY_AGENTS), (1000, 1000))
+        self.assertEqual((config.MAX_DIGEST_ENTRIES, config.MAX_LEAD_AGENTS), (1000, 1000))
         self.assertEqual(config.MAX_GROUPS, 16)
         self.assertEqual(config.RESUME_GAP_SECONDS, 5.0)
         self.assertEqual((config.TAILNET_FRESH_SECONDS, config.TAILNET_READ_SECONDS, config.PING_SECONDS),
@@ -323,13 +332,15 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual((config.MAX_STATEMENT_BODY_BYTES, config.MAX_KEY_BODY_BYTES), (1 << 20, 8 * 1024))
         self.assertEqual(config.WAIT_MAX_SECONDS, 30.0)
 
-    def test_the_protocol_version_is_4(self):
-        """5.3, R4.23: `proto` 4 is the form in which a key entry may be a removal."""
-        self.assertEqual(config.PROTO, 4)
+    def test_the_protocol_version_is_5(self):
+        """5.3, R4.24, R5.40: `proto` 5 is the form in which a key entry may be
+        a read-only agent's and a repair carries `read_only_agent_digest`."""
+        self.assertEqual(config.PROTO, 5)
 
     def test_no_limit_is_read_from_the_environment(self):
         env = {"MAX_GROUPS": "99", "MAX_AGENTS": "1", "MAX_REFUSALS": "1", "MAX_GOSSIP_BYTES": "1",
-               "RESUME_GAP_SECONDS": "100"}
+               "RESUME_GAP_SECONDS": "100", "MAX_READ_ONLY_AGENTS": "1", "MAX_READ_ONLY_DIGEST_ENTRIES": "1",
+               "SIGNED_AT_WINDOW_MS": "1", "PROTO": "4"}
         self.assertEqual(from_env(**env), from_env())
         with self.assertRaises(ConfigError):
             from_env(GRANGE_GROUPS=json.dumps({f"group-{i}": None for i in range(17)}), **env)

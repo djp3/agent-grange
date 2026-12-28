@@ -20,6 +20,14 @@ agent-grange:local.
   untagged device, ACL opened        connects, and the whois check alone refuses it with
                                      403, counted in rejected.identity (R5.13)
 
+and, for signed calls (R10.9), which the driver's own calls all are, signed
+with the super user key it made for the run:
+
+  every call is signed               through the port the sidecar publishes an unsigned call
+                                     is refused with 401, /health included, while each
+                                     grange's own health check, on its loopback, finds it
+                                     healthy (R5.46, R5.48)
+
 and, for the views of requirements section 5.5 (R10.6):
 
   the tailnet as each sidecar        /v1/tailnet lists the other two tagged devices and
@@ -53,6 +61,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import scenario  # noqa: E402
 from lead_agents import IMAGE, Lead, Workshop  # noqa: E402
 from scenario import http_json, key_hash, run, say, took, wait_for  # noqa: E402
 
@@ -67,8 +76,8 @@ SHOP: Workshop = None                                   # made in main()
 # group's super user key by its hash and the sending grange by the id given.
 GOSSIP_PROBE = (
     "import json,sys,urllib.request,urllib.error\n"
-    "b=json.dumps({'proto':4,'group':{'name':'default','group_superuser_public_key_hash':sys.argv[2],"
-    "'sending_grange':sys.argv[3],'granges':{},'lead_agent_digest':{},'key_entries':[],"
+    "b=json.dumps({'proto':5,'group':{'name':'default','group_superuser_public_key_hash':sys.argv[2],"
+    "'sending_grange':sys.argv[3],'granges':{},'lead_agent_digest':{},'read_only_agent_digest':{},'key_entries':[],"
     "'lead_agent_statements':[]}}).encode()\n"
     "r=urllib.request.Request('http://'+sys.argv[1]+':7789/v1/gossip',data=b,method='POST')\n"
     "try:\n  print(urllib.request.urlopen(r,timeout=4).status)\n"
@@ -147,6 +156,7 @@ def up(policy: str = "") -> None:
 
 def put_and_time(g: str, statement: dict):
     """(status, seconds until all three boards show the statement, or None)."""
+    scenario.presign("/v1/statement", "PUT", statement)     # signed before the clock starts (R5.44)
     at = time.monotonic()
     status = http_json(f"http://127.0.0.1:{PORTS[g]}/v1/statement", "PUT", statement)[0]
     t = wait_for(lambda: all(shows(o, statement) for o in PORTS), 15, step=0.05)
@@ -155,7 +165,7 @@ def put_and_time(g: str, statement: dict):
 
 def main() -> int:
     global SHOP
-    SHOP = Workshop()
+    SHOP = scenario.SHOP = Workshop()                   # every call to a grange is signed with its super user key
     logs = ""
     try:
         SHOP.superuser("default")
@@ -181,6 +191,19 @@ def main() -> int:
                and t1 <= 5 and t2 is not None and t2 <= 5,
                f"key entry put to b: {entry}; a statement put to a: {first}, on all three boards after {took(t1)}; "
                f"a changed one: {second}, after {took(t2)} (bound 5s each)")
+
+        # every call is signed, through the port a sidecar publishes
+        asked = [(g, route) for g in PORTS for route in ("/v1/agents", "/health", "/v1/nothing")]
+        unsigned = {pair: http_json(f"http://127.0.0.1:{PORTS[pair[0]]}{pair[1]}", headers={}, timeout=3)
+                    for pair in asked}
+        healthy = {g: run(["docker", "inspect", "--format", "{{.State.Health.Status}}", container(f"grange-{g}")],
+                          check=False).stdout.strip() for g in PORTS}
+        record("every call is signed",
+               all(status == 401 and (body or {}).get("refusal_reason") == "call_not_signed"
+                   for status, body in unsigned.values())
+               and set(healthy.values()) == {"healthy"} and all(health(g).get("status") == "ok" for g in PORTS),
+               f"{len(unsigned)} unsigned calls: {sorted({status for status, _ in unsigned.values()})}; each "
+               f"grange's own health check: {healthy}; /health in a signed call answers on all three")
 
         ips = {g: tailnet_ip(f"ts-{g}") for g in PORTS}
 
@@ -235,7 +258,7 @@ def main() -> int:
         from_b = probe_from("ts-b", ips["a"], sender="b")
         net = f"{PROJECT}_tailnet-lab"
         from_bridge = probe_from(net, bridge_ip("ts-a"))
-        host = http_json("http://127.0.0.1:7789/v1/gossip", "POST", {}, timeout=2)[0]
+        host = http_json("http://127.0.0.1:7789/v1/gossip", "POST", {}, timeout=2, signed=False)[0]
         ok = from_b == "200" and from_bridge.startswith("unreachable") and host == 0
         record("gossip port binding", ok,
                f"grange-b to a's tailnet address: {from_b}; bridge address from another container: "

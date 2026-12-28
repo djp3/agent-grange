@@ -1,12 +1,57 @@
 """Shared test helpers: Stores on a fake clock, wired by direct calls."""
 from __future__ import annotations
 
+import http.client
+import json
+
+from grange import keys
+from grange.calls import Caller
 from grange.clock import FakeClock
 from grange.config import Config
 from grange.model import Agent
 from grange.state import Store
 
 GROUP = "default"
+
+
+def superuser(group: str = GROUP) -> Caller:
+    """A group's super user, as the caller of a call to the local API (R5.47):
+    the kind of key that may make every call. For a test that calls LocalApp
+    itself and is about what a route takes, not about who signed the call."""
+    return Caller(group, keys.SUPERUSER)
+
+
+def signed_call(port: int, method: str, target: str, signer=None, caller: Caller = None, signed_at: int = None,
+                body: bytes = None, headers: dict = None, timeout: float = 10) -> tuple:
+    """One call to an in-process local API on 127.0.0.1: (status, the JSON
+    answered or None, the answer's headers by name). With `signer`, a
+    keysupport.Signer, the call carries the six headers of R5.44, signed for
+    `caller` at `signed_at`, which is the grange's own clock in milliseconds
+    (store.now_ms()). With none it goes unsigned. `headers` are added last,
+    so a test can change or repeat one of the six; a list of pairs repeats a
+    header."""
+    sent = {}
+    if signer is not None:
+        sent.update(signer.call_headers(caller, signed_at, method, target, body or b""))
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.putrequest(method, target)
+        pairs = list(sent.items())
+        if isinstance(headers, dict):
+            pairs = [(k, v) for k, v in pairs if k not in headers] + list(headers.items())
+        elif headers:
+            pairs += list(headers)
+        if body is not None:
+            pairs.append(("Content-Length", str(len(body))))
+        for name, value in pairs:
+            if value is not None:                       # None takes one of the six away
+                conn.putheader(name, value)
+        conn.endheaders(body)
+        answer = conn.getresponse()
+        data = answer.read()
+        return answer.status, (json.loads(data) if data else None), dict(answer.getheaders())
+    finally:
+        conn.close()
 
 
 class Logs(list):

@@ -31,7 +31,7 @@ from grange.model import GrangeEntry, encode_json, json_size, parse_gossip
 from grange.stats import Stats
 
 from helpers import agent, board, listed, make_store
-from keysupport import EXAMPLE, Lead, Signer, needs_openssl
+from keysupport import EXAMPLE, Lead, Reader, Signer, needs_openssl
 
 KEY = EXAMPLE["group_superuser_public_key"]          # a super user's public key, as `.env` has it
 KEY_HASH = EXAMPLE["group_superuser_public_key_hash"]
@@ -44,6 +44,18 @@ STRANGER_IP = "100.64.0.40"                          # on the tailnet, without t
 LAN_IP = "192.168.1.26"                              # no tailnet address at all
 MIB = 1 << 20
 NO_REJECTIONS = {"proto": 0, "group": 0, "superuser": 0, "identity": 0, "key": 0, "statement": 0, "overflow": 0}
+# What makes a message a repair (R5.10): its two digests, here of a grange that remembers no entry.
+REPAIR = {"lead_agent_digest": {}, "read_only_agent_digest": {}}
+READ_ONLY = keys.READ_ONLY_AGENT                     # R4.24: the kind of a read-only agent's key entry
+
+
+def read_only(entry: dict, agent: str = "alice-frolic") -> dict:
+    """A lead agent's entry, as JSON, written as a read-only agent's (R4.24):
+    `read_only_agent` where it had `lead_agent`. The signature is left as it
+    was, so it is the signature of the other text."""
+    signed = {("read_only_agent" if name == "lead_agent" else name): (agent if name == "lead_agent" else value)
+              for name, value in entry["signed"].items()}
+    return {"signed": signed, "sig": entry["sig"]}
 
 
 def on_tailnet(ip: str) -> bool:
@@ -76,7 +88,7 @@ class Endpoint(unittest.TestCase):
         group = {"name": name, "group_superuser_public_key_hash": key_hash, "sending_grange": sender,
                  "granges": {}, "key_entries": [], "lead_agent_statements": []}
         group.update(fields)
-        return {"proto": 4, "group": group}
+        return {"proto": 5, "group": group}
 
     def post(self, body, source=ALICE_IP) -> tuple:
         return self.app.handle(source, body if isinstance(body, bytes) else encode_json(body))
@@ -109,6 +121,7 @@ class Endpoint(unittest.TestCase):
         for name in self.store.cfg.group_names:
             self.assertEqual(listed(self.store, name), set(), name)
             self.assertEqual(self.store.mesh_view(name)["lead_agents"], [], name)
+            self.assertEqual(self.store.mesh_view(name)["read_only_agents"], [], name)
             self.assertEqual(board(self.store, name), {}, name)
         self.assertEqual((self.store.cursor, self.store.events), (1, []))
 
@@ -143,14 +156,14 @@ class SourceSizeAndShapeTest(Endpoint):
 
     def test_a_body_that_is_not_json_is_400(self):
         """R9.10. No counter of R5.14 is for it."""
-        for raw in (b"", b"{", b"\xff", b"NaN", b"[1,]", b'{"proto": 4, "group": {"name": Infinity}}', b"proto=3"):
+        for raw in (b"", b"{", b"\xff", b"NaN", b"[1,]", b'{"proto": 5, "group": {"name": Infinity}}', b"proto=3"):
             self.refused(raw, 400)
         self.counted()
         self.nothing_merged()
 
     def test_a_body_nested_too_deep_to_read_is_400(self):
         """R9.10, within the 1 MiB of R5.17: answered 400 like any body that is not valid JSON."""
-        for raw in (b"[" * 400_000, b'{"proto":4,"group":{"name":"default","granges":' + b"[" * 400_000):
+        for raw in (b"[" * 400_000, b'{"proto":5,"group":{"name":"default","granges":' + b"[" * 400_000):
             try:
                 status, _ = self.post(raw)
             except RecursionError as e:
@@ -162,9 +175,9 @@ class SourceSizeAndShapeTest(Endpoint):
     def test_a_message_with_no_group_object_is_400(self):
         """R5.39: one group object, and not a name or a list of them."""
         group = self.message(granges={"alice": [1763323200123, 418, False]})["group"]
-        for body in ({"proto": 4}, {"proto": 4, "group": "default"}, {"proto": 4, "group": None},
-                     {"proto": 4, "group": [group]}, {"proto": 4, "groups": [group]}, {"proto": 4, **group},
-                     {"proto": 4, "group": "default", "superuser_public_key_hash": KEY_HASH, "from": "alice",
+        for body in ({"proto": 5}, {"proto": 5, "group": "default"}, {"proto": 5, "group": None},
+                     {"proto": 5, "group": [group]}, {"proto": 5, "groups": [group]}, {"proto": 5, **group},
+                     {"proto": 5, "group": "default", "superuser_public_key_hash": KEY_HASH, "from": "alice",
                       "records": [], "key_entries": []}):
             self.refused(body, 400)
         for body in ([], [self.message()], "default", 3, None):
@@ -186,32 +199,34 @@ class ProtoGroupAndSuperUserTest(Endpoint):
     groups = (("staging", OTHER_KEY), ("default", KEY), ("scratch", ""))
 
     def test_another_proto_is_409(self):
-        """R5.11, counted as `proto`."""
-        for proto in (2, 3, 1, 0, 30):
+        """R5.11, counted as `proto`: an older one, or a later one. 3 is that of release 1.2.0, and 4 that of
+        the build with key removal alone, which was never tagged (decision 105)."""
+        for proto in (4, 3, 2, 1, 0, 6, 30):
             body = self.message(granges={"alice": [1763323200123, 418, False]})
             body["proto"] = proto
             self.refused(body, 409, "proto")
-        self.assertEqual(self.rejected()["proto"], 5)
+        self.assertEqual(self.rejected()["proto"], 7)
         self.nothing_merged()
 
     def test_the_refusal_names_a_proto_that_is_a_small_whole_number(self):
         """R5.11: the grange says which `proto` the message had, and which it speaks."""
-        for proto in (2, 0, 30, 999_999):
+        for proto in (4, 2, 0, 30, 999_999):
             body = self.message()
             body["proto"] = proto
-            self.assertEqual(self.refused(body, 409, "proto")["error"], f"proto {proto}, this grange speaks 4")
+            self.assertEqual(self.refused(body, 409, "proto")["error"], f"proto {proto}, this grange speaks 5")
 
     def test_the_refusal_repeats_nothing_else_a_sender_put_as_its_proto(self):
         """R5.11: a sender may put anything there, of any length. None of it is in the answer, the log,
         or the refusal list of R5.25, which keeps the words of a refusal for each source."""
         long_text = "A" * 900_000
         shown = set()
-        for proto in (long_text, "\x1b[2J", "4", 2.5, 1_000_000, -1, 10 ** 400, True, [long_text], {"x": long_text}):
+        for proto in (long_text, "\x1b[2J", "5", "4", 2.5, 5.5, 1_000_000, -1, 10 ** 400, True, [long_text],
+                      {"x": long_text}):
             body = self.message()
             body["proto"] = proto
             shown.add(self.refused(body, 409, "proto")["error"])
-        self.assertEqual(shown, {"proto something that is not a protocol number, this grange speaks 4"})
-        kept = [row["note"] for row in self.app.refusals()] + self.lines
+        self.assertEqual(shown, {"proto something that is not a protocol number, this grange speaks 5"})
+        kept = [row["note"] for row in self.app.refusals("default")] + self.lines
         self.assertTrue(kept)
         for text in kept:
             self.assertLess(len(text), 300, text[:120])
@@ -234,6 +249,22 @@ class ProtoGroupAndSuperUserTest(Endpoint):
                "digest": {"alice": [1763323200123, 418, 12, 7.2]}, "records": [], "key_entries": []}
         self.refused(old, 409, "proto")
         self.refused({"proto": 2}, 409, "proto")
+        self.nothing_merged()
+
+    def test_a_message_with_proto_4_is_409_and_not_400(self):
+        """R5.11, and decision 101: `proto` is 5 because a message now carries `read_only_agent_digest`. A
+        grange built before read-only agents sends `proto` 4, and a repair with the one digest it had. It is
+        told of its `proto`, before the rest is looked at, whatever the rest is."""
+        old_repair = self.message(granges={"alice": [1763323200123, 418, False]},
+                                  lead_agent_digest={"alice-web": [1, 12]})
+        old_push = self.message(granges={"alice": [1763323200123, 418, False]})
+        for body in (old_repair, old_push):
+            body["proto"] = 4
+            self.assertEqual(self.refused(body, 409, "proto")["error"], "proto 4, this grange speaks 5")
+        self.nothing_merged()
+        old_repair["proto"] = 5                              # the same repair under this `proto` is malformed
+        self.refused(old_repair, 400)
+        self.assertEqual(self.rejected(), {**NO_REJECTIONS, "proto": 2})
         self.nothing_merged()
 
     def test_a_group_this_grange_does_not_carry_is_409_and_names_the_groups_it_does(self):
@@ -287,22 +318,28 @@ class ProtoGroupAndSuperUserTest(Endpoint):
 
 class CapsSchemaAndIdentityTest(Endpoint):
     def test_a_message_over_a_cap_is_413(self):
-        """R5.17, counted as `overflow`: 1000 entries in `granges`, 1000 in the
-        digest, 200 key entries, 200 statements."""
+        """R5.17, counted as `overflow`: 1000 entries in `granges`, 1000 in
+        `lead_agent_digest`, 1000 in `read_only_agent_digest`, 200 key entries
+        of the two kinds together, 200 statements."""
         one = {"alice": [1763323200123, 418, False]}
         for fields in ({"granges": {f"g{i}": [1, 1, False] for i in range(1001)}},
-                       {"granges": one, "lead_agent_digest": {f"lead-{i}": [1, 0] for i in range(1001)}},
+                       {"granges": one, **REPAIR, "lead_agent_digest": {f"lead-{i}": [1, 0] for i in range(1001)}},
+                       {"granges": one, **REPAIR,
+                        "read_only_agent_digest": {f"reader-{i}": 1 for i in range(1001)}},
                        {"granges": one, "key_entries": [ENTRY] * 201},
+                       {"granges": one, "key_entries": [read_only(ENTRY)] * 201},
+                       {"granges": one, "key_entries": [ENTRY] * 101 + [read_only(ENTRY)] * 100},
                        {"granges": one, "lead_agent_statements": [STATEMENT] * 201}):
             self.refused(self.message(**fields), 413, "overflow")
-        self.assertEqual(self.rejected()["overflow"], 4)
+        self.assertEqual(self.rejected()["overflow"], 7)
         self.nothing_merged()
 
-    def test_at_the_caps_of_granges_and_digest_a_message_is_taken(self):
+    def test_at_the_caps_of_granges_and_of_each_digest_a_message_is_taken(self):
         """R5.17: at most 1000 of each."""
         granges = {f"g{i}": [1, 1, False] for i in range(1000)}
         status, answer = self.post(self.message(granges=granges,
-                                                lead_agent_digest={f"lead-{i}": [1, 0] for i in range(1000)}))
+                                                lead_agent_digest={f"lead-{i}": [1, 0] for i in range(1000)},
+                                                read_only_agent_digest={f"reader-{i}": 1 for i in range(1000)}))
         self.assertEqual(status, 200)
         self.assertEqual(len(parse_gossip(answer).granges), 1000)       # its own and 999 more: the list always fits
         self.counted()
@@ -312,8 +349,12 @@ class CapsSchemaAndIdentityTest(Endpoint):
         followed by an escape sequence. Nothing of the message is merged."""
         good = {"alice": [1763323200123, 418, False]}
         for bad in ("bob\x1b[2J", "Bob", "bob.", "", "b" * 57):
+            named, reader = copy.deepcopy(ENTRY), read_only(ENTRY)
+            named["signed"]["lead_agent"] = reader["signed"]["read_only_agent"] = bad
             for fields in ({"granges": {**good, bad: [1, 1, False]}}, {"granges": good, "sending_grange": bad},
-                           {"granges": good, "lead_agent_digest": {bad: [1, 1]}}):
+                           {"granges": good, **REPAIR, "lead_agent_digest": {bad: [1, 1]}},
+                           {"granges": good, **REPAIR, "read_only_agent_digest": {bad: 1}},
+                           {"granges": good, "key_entries": [named]}, {"granges": good, "key_entries": [reader]}):
                 answer = self.refused(self.message(**fields), 400)
                 self.assertTrue(answer["error"].isprintable())
         self.counted()
@@ -324,11 +365,44 @@ class CapsSchemaAndIdentityTest(Endpoint):
         good = {"alice": [1763323200123, 418, False]}
         for fields in ({"granges": {**good, "bob": [1, 1]}}, {"granges": {**good, "bob": [1, "1", False]}},
                        {"granges": good, "key_entries": {}}, {"granges": good, "lead_agent_statements": [{}]},
-                       {"granges": good, "key_entries": [{}]}, {"granges": good, "lead_agent_digest": []}):
+                       {"granges": good, "key_entries": [{}]}, {"granges": good, **REPAIR, "lead_agent_digest": []},
+                       {"granges": good, **REPAIR, "read_only_agent_digest": []},
+                       {"granges": good, **REPAIR, "read_only_agent_digest": {"alice-frolic": [1, 0]}},
+                       {"granges": good, **REPAIR, "read_only_agent_digest": {"alice-frolic": 0}},
+                       {"granges": good, **REPAIR, "lead_agent_digest": {"alice-web": 1}}):
             self.refused(self.message(**fields), 400)
         missing = self.message(granges=good)
         del missing["group"]["lead_agent_statements"]
         self.refused(missing, 400)
+        self.counted()
+        self.nothing_merged()
+
+    def test_a_message_with_one_digest_and_not_the_other_is_400(self):
+        """R5.10, R5.39, R9.10: a repair has `lead_agent_digest` and
+        `read_only_agent_digest`, and a push neither. A message with one of
+        them is neither, and is malformed: 400, with nothing merged and
+        nothing counted."""
+        good = {"alice": [1763323200123, 418, False]}
+        for fields in ({"lead_agent_digest": {}}, {"read_only_agent_digest": {}},
+                       {"lead_agent_digest": {"alice-web": [1, 12]}}, {"read_only_agent_digest": {"alice-frolic": 1}},
+                       {"lead_agent_digest": {}, "read_only_agent_digest": None},
+                       {"lead_agent_digest": {}, "key_entries": [ENTRY]}):
+            self.refused(self.message(granges=good, **fields), 400)
+        self.counted()
+        self.nothing_merged()
+        self.assertEqual(self.post(self.message(granges=good, **REPAIR))[0], 200)       # with both it is a repair
+        self.assertEqual(listed(self.store), {"alice"})
+
+    def test_a_key_entry_with_both_names_or_with_neither_is_400(self):
+        """R4.11, R4.24, R5.41: such an entry is not well formed, so the
+        whole message is refused with 400, the good entry beside it
+        included, and it is counted under nothing."""
+        good = {"alice": [1763323200123, 418, False]}
+        both = {"signed": {**ENTRY["signed"], "read_only_agent": "alice-frolic"}, "sig": ENTRY["sig"]}
+        neither = copy.deepcopy(ENTRY)
+        del neither["signed"]["lead_agent"]
+        for entries in ([both], [neither], [ENTRY, both], [neither, read_only(ENTRY)]):
+            self.refused(self.message(granges=good, key_entries=entries), 400)
         self.counted()
         self.nothing_merged()
 
@@ -345,12 +419,14 @@ class CapsSchemaAndIdentityTest(Endpoint):
         self.nothing_merged()
 
     def test_a_repair_request_that_also_carries_key_entries_or_statements_is_400(self):
-        """R5.10: a repair request carries the list of granges and the digest, and no key entries or statements."""
+        """R5.10: a repair request carries the list of granges and the two digests, and no key entries or
+        statements."""
         good = {"alice": [1763323200123, 418, False]}
         for fields in ({"key_entries": [ENTRY]}, {"lead_agent_statements": [STATEMENT]},
                        {"key_entries": [ENTRY], "lead_agent_statements": [STATEMENT]}):
-            self.refused(self.message(granges=good, lead_agent_digest={}, **fields), 400)
-            self.refused(self.message(granges=good, lead_agent_digest={"alice-web": [1, 12]}, **fields), 400)
+            self.refused(self.message(granges=good, **REPAIR, **fields), 400)
+            self.refused(self.message(granges=good, lead_agent_digest={"alice-web": [1, 12]},
+                                      read_only_agent_digest={"alice-frolic": 1}, **fields), 400)
         self.counted()
         self.nothing_merged()
 
@@ -358,7 +434,7 @@ class CapsSchemaAndIdentityTest(Endpoint):
         """R5.13, counted as `identity`: a push and a repair alike, with nothing merged."""
         good = {"alice": [1763323200123, 418, False]}
         self.refused(self.message(granges=good), 403, "identity", source=STRANGER_IP)
-        self.refused(self.message(granges=good, lead_agent_digest={}), 403, "identity", source=STRANGER_IP)
+        self.refused(self.message(granges=good, **REPAIR), 403, "identity", source=STRANGER_IP)
         self.assertEqual(self.rejected()["identity"], 2)
         self.nothing_merged()
         self.assertEqual(self.post(self.message(granges=good)), (204, None))        # the same from a grange
@@ -385,21 +461,23 @@ class CapsSchemaAndIdentityTest(Endpoint):
         other_proto["proto"] = 2
         no_proto = self.message(granges=good)
         del no_proto["proto"]
-        sent = (self.message(granges=good), self.message(granges=good, lead_agent_digest={}),
-                b"", b"{", b"NaN", [], {"proto": 4}, {"proto": 4, "group": "default"}, other_proto, no_proto,
+        sent = (self.message(granges=good), self.message(granges=good, **REPAIR),
+                self.message(granges=good, lead_agent_digest={}), self.message(read_only_agent_digest={}),
+                b"", b"{", b"NaN", [], {"proto": 5}, {"proto": 5, "group": "default"}, other_proto, no_proto,
                 self.message(name="other"), self.message(name="Not A Name"),
                 self.message(group_superuser_public_key_hash=None),
                 self.message(group_superuser_public_key_hash=keys.key_hash(OTHER_KEY)),
                 self.message(granges={f"g{i}": [1, 1, False] for i in range(1001)}),
                 self.message(granges={"bob": [1, 1]}), self.message(sending_grange="Not An Id"),
-                self.message(lead_agent_digest={}, key_entries=[ENTRY]),
+                self.message(**REPAIR, key_entries=[ENTRY]),
                 self.message(key_entries=[{**ENTRY, "sig": STATEMENT["sig"]}]),
+                self.message(key_entries=[read_only(ENTRY)]),
                 self.message(key_entries=[ENTRY], lead_agent_statements=[STATEMENT]))
         answers = [self.post(body, source=STRANGER_IP) for body in sent]
         self.assertEqual(answers[0][0], 403)
         self.assertEqual(answers, [answers[0]] * len(sent))
         self.assertEqual(self.rejected(), {**NO_REJECTIONS, "identity": len(sent)})
-        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals()],
+        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals("default")],
                          [("identity", 403, len(sent))])
         self.nothing_merged()
 
@@ -441,7 +519,7 @@ class OrderOfChecksTest(Endpoint):
             ("the size, before the tag", STRANGER_IP, b"{" * (MIB + 1), 413, "overflow"),
             ("the size, before JSON", ALICE_IP, b"{" * (MIB + 1), 413, "overflow"),
             ("the tag, before JSON", STRANGER_IP, b"{", 403, "identity"),
-            ("the tag, before the group object", STRANGER_IP, {"proto": 4}, 403, "identity"),
+            ("the tag, before the group object", STRANGER_IP, {"proto": 5}, 403, "identity"),
             ("the tag, before proto", STRANGER_IP, old_form, 403, "identity"),
             ("the tag, before the group carried", STRANGER_IP, self.message(name="other"), 403, "identity"),
             ("the tag, before the super user key", STRANGER_IP,
@@ -449,14 +527,14 @@ class OrderOfChecksTest(Endpoint):
             ("the tag, before the caps", STRANGER_IP, self.message(granges=too_many), 403, "identity"),
             ("the tag, before the schema", STRANGER_IP, self.message(granges={"bob": [1, 1]}), 403, "identity"),
             ("the tag, before a repair with key entries", STRANGER_IP,
-             self.message(granges=good, lead_agent_digest={}, key_entries=[ENTRY]), 403, "identity"),
+             self.message(granges=good, **REPAIR, key_entries=[ENTRY]), 403, "identity"),
             ("the tag, before the signatures", STRANGER_IP,
              self.message(granges=good, key_entries=[{**ENTRY, "sig": STATEMENT["sig"]}]), 403, "identity"),
             ("JSON, before proto", ALICE_IP, b'{"proto": 2', 400, None),
             ("proto, before the group object", ALICE_IP, {"proto": 2}, 409, "proto"),
             ("proto, before the group carried", ALICE_IP, old_form, 409, "proto"),
             ("the group object, before anything in it", ALICE_IP,
-             {"proto": 4, "name": "other", "granges": too_many}, 400, None),
+             {"proto": 5, "name": "other", "granges": too_many}, 400, None),
             ("the group carried, before the super user key", ALICE_IP,
              self.message(name="other", group_superuser_public_key_hash=other_hash), 409, "group"),
             ("the group carried, before the caps", ALICE_IP, self.message(name="other", granges=too_many), 409,
@@ -468,7 +546,7 @@ class OrderOfChecksTest(Endpoint):
             ("the super user key, before the schema", ALICE_IP,
              self.message(sending_grange="Not An Id", group_superuser_public_key_hash=other_hash), 409, "superuser"),
             ("the caps, before a repair with key entries", ALICE_IP,
-             self.message(granges=good, lead_agent_digest={}, key_entries=[ENTRY] * 201), 413, "overflow"),
+             self.message(granges=good, **REPAIR, key_entries=[ENTRY] * 201), 413, "overflow"),
         )
         for what, source, body, status, kind in cases:
             with self.subTest(what):
@@ -528,6 +606,10 @@ class Signed(Endpoint):
     def remembered(self, lead_agent="alice-web", name="default"):
         return self.store.key_entry(name, lead_agent)
 
+    def remembered_reader(self, read_only_agent="alice-frolic", name="default"):
+        """The entry this grange remembers for a read-only agent (R4.24)."""
+        return self.store.key_entry(name, read_only_agent, READ_ONLY)
+
     def held(self, lead_agent="alice-web", name="default"):
         return self.store.statement(name, lead_agent)
 
@@ -543,7 +625,7 @@ class PushTest(Signed):
         self.assertEqual(board(self.store)["alice-web"]["agents"],
                          [{"github_account": "alice", "agent_name": "acme-web-pr-98 fix tests", "state": "busy"}])
         self.counted()
-        self.assertEqual(self.app.refusals(), [])
+        self.assertEqual(self.app.refusals("default"), [])
 
     def test_a_push_of_one_statement_alone(self):
         """5.3: no digest and no grange to tell of."""
@@ -597,6 +679,92 @@ class PushTest(Signed):
             self.assertEqual(status, 403)
         self.assertEqual(self.rejected()["key"], 2)
         self.nothing_merged()
+
+    def test_a_push_of_a_read_only_agents_entry_is_204_and_it_is_remembered_apart(self):
+        """R4.24, R5.10, R5.41: carried in `key_entries` as a lead agent's is,
+        and taken; no board changes. The same id as a lead agent's is another
+        agent's, and neither entry takes the other's place."""
+        reader, namesake = Reader(self.boss, "alice-frolic"), Reader(self.boss, "alice-web", key_serial=7)
+        self.assertEqual(self.push({"alice": [1763323200123, 418, False]},
+                                   [reader.entry, self.lead.entry, namesake.entry]), (204, None))
+        self.assertEqual((self.remembered_reader(), self.remembered_reader("alice-web"), self.remembered()),
+                         (reader.entry, namesake.entry, self.lead.entry))
+        self.assertIsNone(self.remembered("alice-frolic"))
+        view = self.store.mesh_view("default")
+        self.assertEqual([(row["read_only_agent"], row["key_serial"]) for row in view["read_only_agents"]],
+                         [("alice-frolic", 1), ("alice-web", 7)])
+        self.assertEqual([(row["lead_agent"], row["key_serial"]) for row in view["lead_agents"]], [("alice-web", 1)])
+        self.assertEqual((board(self.store), self.store.cursor), ({}, 1))
+        self.counted()
+
+    def test_a_removal_of_a_read_only_agents_key_is_taken_from_a_push(self):
+        """R4.24, R4.23: the same entry with `null` for its key and a higher
+        serial. No statement is dropped and no cursor moves, a lead agent
+        of the same id on the board included."""
+        reader = Reader(self.boss, "alice-web")
+        stmt = self.statement()
+        self.push(entries=[self.lead.entry, reader.entry], statements=[stmt])
+        cursor = self.store.cursor
+        gone = reader.removal()
+        self.assertIsNone(gone.to_json()["signed"]["public_key"])
+        self.assertEqual(self.push(entries=[gone]), (204, None))
+        self.assertEqual((self.remembered_reader("alice-web"), self.remembered(), self.held()),
+                         (gone, self.lead.entry, stmt))
+        self.assertEqual((self.store.cursor, sorted(board(self.store))), (cursor, ["alice-web"]))
+        self.assertEqual(self.push(entries=[reader.entry]), (204, None))        # the removed entry: passed over
+        self.assertEqual(self.remembered_reader("alice-web"), gone)
+        self.counted()
+
+    def test_a_read_only_agents_entry_the_super_user_did_not_sign_refuses_the_whole_message(self):
+        """R5.41, R4.12: 403, counted as `key`, and nothing in the message
+        is merged, the good parts included."""
+        forged = self.outsider.read_only_entry("alice-frolic")
+        good = self.statement()
+        for entries in ([self.lead.entry, forged], [forged, self.lead.entry], [forged]):
+            status, answer = self.push({"alice": [1763323200123, 418, False]}, entries, [good])
+            self.assertEqual(status, 403)
+            self.assertTrue(answer["error"])
+            self.nothing_merged()
+            self.assertIsNone(self.remembered_reader())
+        self.assertEqual(self.rejected(), {**NO_REJECTIONS, "key": 3})
+
+    def test_an_entry_of_one_kind_sent_under_the_other_kinds_name_is_not_verified(self):
+        """R4.24, with its example: change `read_only_agent` to `lead_agent`
+        in the entry and it no longer verifies, since the first line of its
+        text is then another; and a lead agent's entry cannot be passed off
+        as a read-only agent's. Each is well formed, and refused with 403."""
+        reader = Reader(self.boss, "alice-frolic")
+        as_lead = reader.entry.to_json()
+        as_lead["signed"]["lead_agent"] = as_lead["signed"].pop("read_only_agent")
+        as_reader = self.lead.entry.to_json()
+        as_reader["signed"]["read_only_agent"] = as_reader["signed"].pop("lead_agent")
+        raised = reader.entry.to_json()
+        raised["signed"]["key_serial"] = 2
+        renamed = reader.entry.to_json()
+        renamed["signed"]["read_only_agent"] = "alice-grange-viz"
+        for entry in (as_lead, as_reader, raised, renamed):
+            status, _ = self.post(self.message(granges={"alice": [5, 1, False]}, key_entries=[entry]))
+            self.assertEqual(status, 403)
+        self.assertEqual(self.rejected()["key"], 4)
+        self.nothing_merged()
+        self.assertEqual(self.push(entries=[reader.entry, self.lead.entry]), (204, None))      # as they were signed
+        self.assertEqual((self.remembered_reader(), self.remembered()), (reader.entry, self.lead.entry))
+
+    def test_a_read_only_agents_entry_that_is_not_newer_is_passed_over_with_no_refusal(self):
+        """R5.41: held against what is remembered for its own kind, and
+        passed over before its signature is checked, so one nobody signed
+        refuses nothing when its serial is not higher."""
+        reader = Reader(self.boss, "alice-frolic", key_serial=2)
+        self.push(entries=[reader.entry, Lead(self.boss, "alice-frolic", key_serial=9).entry])
+        for serial in (1, 2):
+            forged = self.outsider.read_only_entry("alice-frolic", key_serial=serial)
+            self.assertEqual(self.push({"bob": [5, serial, False]}, [forged]), (204, None))
+        self.counted()
+        self.assertEqual(listed(self.store), {"bob"})               # the rest of such a message is merged
+        self.assertEqual(self.remembered_reader(), reader.entry)
+        forged = self.outsider.read_only_entry("alice-frolic", key_serial=3)   # higher among read-only agents,
+        self.assertEqual(self.push(entries=[forged])[0], 403)                   # though the lead agent's is 9
+        self.counted("key")
 
     def test_a_group_with_no_super_user_key_takes_granges_and_verifies_no_key_entry(self):
         """R4.12, R5.34."""
@@ -704,7 +872,7 @@ class PushTest(Signed):
                 self.assertEqual(sorted(board(self.store)), ["alice-web"])
                 self.assertEqual(self.store.cursor, cursor)
         self.counted()
-        self.assertEqual(self.app.refusals(), [])
+        self.assertEqual(self.app.refusals("default"), [])
 
     def test_a_statement_that_is_not_newer_is_passed_over_before_its_signature_is_checked(self):
         """R5.41: so sending old ones costs a grange nothing, and refuses nothing."""
@@ -719,38 +887,48 @@ class PushTest(Signed):
 
 class RepairTest(Signed):
     def setUp(self):
-        """This grange lists `bob`, remembers three lead agents, and holds
-        statements of two of them."""
+        """This grange lists `bob`, remembers three lead agents, holds
+        statements of two of them, and remembers two read-only agents."""
         super().setUp()
         self.bob, self.carol = Lead(self.boss, "bob-docs", key_serial=2), Lead(self.boss, "carol")
+        self.frolic, self.viz = Reader(self.boss, "alice-frolic"), Reader(self.boss, "alice-grange-viz", key_serial=3)
         self.alice_12 = self.statement(serial=12)
         self.bob_40 = self.statement(self.bob, serial=40, agents=[agent("acme-web-pr-102 review", "waiting", "bob")],
                                      seconds=60)
         self.assertEqual(self.push({"bob": [1763321990310, 541, False]},
-                                   [self.lead.entry, self.bob.entry, self.carol.entry],
+                                   [self.lead.entry, self.bob.entry, self.carol.entry, self.frolic.entry,
+                                    self.viz.entry],
                                    [self.alice_12, self.bob_40], source=BOB_IP), (204, None))
 
-    def repair(self, digest: dict, granges=None, source=ALICE_IP):
-        """A repair request from `alice`: (status, the answer parsed as a message, the answer as it was)."""
+    def repair(self, digest: dict, read_only: dict = None, granges=None, source=ALICE_IP):
+        """A repair request from `alice`, with her digest of lead agents and
+        her digest of read-only agents, which lists none unless it is given:
+        (status, the answer parsed as a message, the answer as it was)."""
         granges = granges if granges is not None else {"alice": [1763323200123, 418, False]}
-        status, answer = self.post(self.message(granges=granges, lead_agent_digest=digest), source)
+        status, answer = self.post(self.message(granges=granges, lead_agent_digest=digest,
+                                                read_only_agent_digest=read_only or {}), source)
         return status, parse_gossip(answer), answer
 
-    def test_a_good_repair_is_200_with_the_whole_list_the_digest_and_what_the_requester_lacks(self):
-        """R5.10, R5.40: asked by a grange that has just started, whose digest lists no lead agent."""
+    def test_a_good_repair_is_200_with_the_whole_list_the_two_digests_and_what_the_requester_lacks(self):
+        """R5.10, R5.40: asked by a grange that has just started, whose
+        digests list no lead agent and no read-only agent."""
         status, msg, answer = self.repair({})
         self.assertEqual(status, 200)
         self.assertEqual(sorted(answer), ["group", "proto"])
         self.assertEqual(sorted(answer["group"]), ["granges", "group_superuser_public_key_hash", "key_entries",
                                                    "lead_agent_digest", "lead_agent_statements", "name",
-                                                   "sending_grange"])
-        self.assertEqual((msg.proto, msg.group, msg.sender), (4, "default", "djp3"))
+                                                   "read_only_agent_digest", "sending_grange"])
+        self.assertEqual((msg.proto, msg.group, msg.sender), (5, "default", "djp3"))
         self.assertEqual(msg.superuser_hash, keys.key_hash(self.boss.public))
         self.assertEqual(msg.granges, {"djp3": self.store.own_entry(),                 # its own entry included
                                        "alice": GrangeEntry(1763323200123, 418, False),
                                        "bob": GrangeEntry(1763321990310, 541, False)})
         self.assertEqual(msg.digest, {"alice-web": (1, 12), "bob-docs": (2, 40), "carol": (1, 0)})
-        self.assertCountEqual(msg.key_entries, [self.lead.entry, self.bob.entry, self.carol.entry])
+        self.assertEqual(msg.read_only_digest, {"alice-frolic": 1, "alice-grange-viz": 3})
+        self.assertEqual(answer["group"]["read_only_agent_digest"], {"alice-frolic": 1, "alice-grange-viz": 3})
+        self.assertCountEqual(msg.key_entries, [self.lead.entry, self.bob.entry, self.carol.entry, self.frolic.entry,
+                                                self.viz.entry])
+        self.assertEqual([e.read_only for e in msg.key_entries], [False] * 3 + [True] * 2)   # lead agents' first
         self.assertCountEqual(msg.statements, [self.alice_12, self.bob_40])
         self.assertTrue(msg.is_repair)
         self.counted()
@@ -765,6 +943,7 @@ class RepairTest(Signed):
         whose lead agent it does not list; each statement held that is newer
         than it gives, or whose lead agent it does not list."""
         whole = {"alice-web": [1, 12], "bob-docs": [2, 40], "carol": [1, 0]}
+        readers = {"alice-frolic": 1, "alice-grange-viz": 3}
         cases = (
             ("it has everything", whole, [], []),
             ("it is behind on one statement", {**whole, "alice-web": [1, 11]}, [], ["alice-web"]),
@@ -780,17 +959,65 @@ class RepairTest(Signed):
         )
         for what, digest, entries, statements in cases:
             with self.subTest(what):
-                status, msg, _ = self.repair(digest)
+                status, msg, _ = self.repair(digest, readers)
                 self.assertEqual(status, 200)
                 self.assertEqual(sorted(e.lead_agent for e in msg.key_entries), entries)
                 self.assertEqual(sorted(s.lead_agent for s in msg.statements), statements)
                 self.assertEqual(msg.digest, {"alice-web": (1, 12), "bob-docs": (2, 40), "carol": (1, 0)})
+                self.assertEqual(msg.read_only_digest, readers)
                 self.assertEqual(sorted(msg.granges), ["alice", "bob", "djp3"])       # whole, whatever is lacking
+
+    def test_the_answer_carries_exactly_the_read_only_agents_entries_the_digest_shows_the_requester_to_lack(self):
+        """R5.40: each read-only agent's entry whose serial is higher than
+        the requester's `read_only_agent_digest` gives, or whose id it does
+        not list. What the digest of lead agents says of an id decides
+        nothing here, and no statement is sent for a read-only agent."""
+        leads = {"alice-web": [1, 12], "bob-docs": [2, 40], "carol": [1, 0]}
+        whole = {"alice-frolic": 1, "alice-grange-viz": 3}
+        cases = (
+            ("it has everything", whole, []),
+            ("it has an older key for one", {**whole, "alice-grange-viz": 2}, ["alice-grange-viz"]),
+            ("it does not list one", {"alice-grange-viz": 3}, ["alice-frolic"]),
+            ("it is ahead on a key", {**whole, "alice-frolic": 2}, []),
+            ("it lists one this grange does not", {**whole, "bob-frolic": 4}, []),
+            ("it lists none", {}, ["alice-frolic", "alice-grange-viz"]),
+        )
+        for what, read_only_digest, entries in cases:
+            with self.subTest(what):
+                status, msg, _ = self.repair(leads, read_only_digest)
+                self.assertEqual(status, 200)
+                self.assertEqual(sorted(e.agent_id for e in msg.key_entries), entries)
+                self.assertTrue(all(e.read_only for e in msg.key_entries))
+                self.assertEqual(msg.statements, ())
+                self.assertEqual(msg.read_only_digest, whole)                           # whole, whatever is lacking
+                self.assertEqual(msg.digest, {"alice-web": (1, 12), "bob-docs": (2, 40), "carol": (1, 0)})
+        with self.subTest("the ids of read-only agents listed among lead agents, and the other way round"):
+            _, msg, _ = self.repair({**leads, "alice-frolic": [1, 0], "alice-grange-viz": [3, 0]},
+                                    {"alice-web": 1, "bob-docs": 2, "carol": 1})
+            self.assertEqual(sorted(e.agent_id for e in msg.key_entries), ["alice-frolic", "alice-grange-viz"])
+            _, msg, _ = self.repair({"alice-frolic": [9, 9]}, whole)
+            self.assertEqual(sorted(e.lead_agent for e in msg.key_entries), ["alice-web", "bob-docs", "carol"])
+        self.counted()
+
+    def test_a_removal_of_a_read_only_agents_key_is_answered_like_any_entry(self):
+        """R5.40, R4.23, R4.24: its serial is the one the digest gives, and
+        a requester whose digest gives a lower one is sent the removal."""
+        gone = self.frolic.removal()
+        self.assertEqual(self.push(entries=[gone]), (204, None))
+        _, msg, answer = self.repair({"alice-web": [1, 12], "bob-docs": [2, 40], "carol": [1, 0]},
+                                     {"alice-frolic": 1, "alice-grange-viz": 3})
+        self.assertEqual(msg.read_only_digest, {"alice-frolic": 2, "alice-grange-viz": 3})
+        self.assertEqual(msg.key_entries, (gone,))
+        self.assertEqual(answer["group"]["key_entries"], [gone.to_json()])
+        self.assertIsNone(answer["group"]["key_entries"][0]["signed"]["public_key"])
+        _, msg, _ = self.repair({"alice-web": [1, 12], "bob-docs": [2, 40], "carol": [1, 0]},
+                                {"alice-frolic": 2, "alice-grange-viz": 3})
+        self.assertEqual(msg.key_entries, ())
 
     def test_what_is_sent_is_as_it_was_signed(self):
         """5.3: nothing added."""
-        _, _, answer = self.repair({"bob-docs": [2, 40], "carol": [1, 0]})
-        self.assertEqual(answer["group"]["key_entries"], [self.lead.entry.to_json()])
+        _, _, answer = self.repair({"bob-docs": [2, 40], "carol": [1, 0]}, {"alice-grange-viz": 3})
+        self.assertEqual(answer["group"]["key_entries"], [self.lead.entry.to_json(), self.frolic.entry.to_json()])
         self.assertEqual(answer["group"]["lead_agent_statements"], [self.alice_12.to_json()])
 
     def test_the_answer_sends_no_statement_that_has_expired_by_this_granges_clock(self):
@@ -799,7 +1026,7 @@ class RepairTest(Signed):
         _, msg, _ = self.repair({})
         self.assertEqual([s.lead_agent for s in msg.statements], ["alice-web"])
         self.assertEqual(msg.digest["bob-docs"], (2, 40))
-        self.assertEqual(len(msg.key_entries), 3)
+        self.assertEqual(len(msg.key_entries), 5)
 
     def test_a_repair_changes_no_board(self):
         """R5.6: what a grange learns of another grange moves no cursor."""
@@ -810,16 +1037,16 @@ class RepairTest(Signed):
 
     def test_a_repair_about_one_group_answers_about_that_group_alone(self):
         """R5.39."""
-        status, answer = self.post(self.message("staging", granges={"alice": [5, 1, False]}, lead_agent_digest={}))
+        status, answer = self.post(self.message("staging", granges={"alice": [5, 1, False]}, **REPAIR))
         msg = parse_gossip(answer)
         self.assertEqual((status, msg.group, msg.superuser_hash), (200, "staging", keys.key_hash(self.second.public)))
-        self.assertEqual((sorted(msg.granges), msg.digest, msg.key_entries, msg.statements),
-                         (["alice", "djp3"], {}, (), ()))
+        self.assertEqual((sorted(msg.granges), msg.digest, msg.read_only_digest, msg.key_entries, msg.statements),
+                         (["alice", "djp3"], {}, {}, (), ()))
         self.assertEqual(listed(self.store, "default"), {"bob"})
 
 
 class RefusalListTest(Endpoint):
-    """R5.25: the incoming requests refused and counted, by reason and source."""
+    """R5.25: the incoming requests refused and counted, by reason, source, and group."""
     groups = (("default", KEY), ("staging", ""))
 
     def wrong_proto(self) -> dict:
@@ -837,7 +1064,7 @@ class RefusalListTest(Endpoint):
         self.clock.advance(5)
         self.post(self.wrong_proto(), source=BOB_IP)
         self.clock.advance(1.5)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         for row in rows:
             self.assertEqual(sorted(row), ["address", "count", "kind", "last_age_s", "note", "source", "status"])
         self.assertEqual([(r["source"], r["kind"], r["status"], r["count"], r["last_age_s"]) for r in rows],
@@ -855,18 +1082,18 @@ class RefusalListTest(Endpoint):
         self.clock.advance(15)
         self.post(self.wrong_proto())
         self.clock.advance(815)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual([(r["kind"], r["count"], r["last_age_s"]) for r in rows],
                          [("proto", 3, 815.0), ("group", 1, 930.0)])
 
     def test_the_note_is_the_error_text_of_the_last_one(self):
         """R5.25: `note`, and the `status` answered."""
-        status, first = self.post(self.message(name="other"))
-        self.assertEqual(self.app.refusals()[0]["note"], first["error"])
+        status, first = self.post(self.message(group_superuser_public_key_hash="sha256:" + "0" * 64))
+        self.assertEqual(self.app.refusals("default")[0]["note"], first["error"])
         self.clock.advance(1)
-        status, second = self.post(self.message(name="another"))
+        status, second = self.post(self.message(group_superuser_public_key_hash="sha256:" + "1" * 64))
         self.assertNotEqual(first["error"], second["error"])
-        self.assertEqual([(r["note"], r["count"], r["status"]) for r in self.app.refusals()],
+        self.assertEqual([(r["note"], r["count"], r["status"]) for r in self.app.refusals("default")],
                          [(second["error"], 2, status)])
 
     def test_the_kind_is_the_counter_it_was_counted_under(self):
@@ -878,7 +1105,7 @@ class RefusalListTest(Endpoint):
         self.post(self.message(), source=LAN_IP)
         self.post(b" " * (MIB + 1))
         self.post(self.message(granges={f"g{i}": [1, 1, False] for i in range(1001)}))
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         totals = dict(NO_REJECTIONS)
         for row in rows:
             totals[row["kind"]] += row["count"]
@@ -890,10 +1117,12 @@ class RefusalListTest(Endpoint):
 
     def test_a_refusal_that_no_counter_is_for_is_not_listed(self):
         """R5.25 lists what is counted under `rejected`; a malformed body is counted under nothing."""
-        for body in (b"{", {"proto": 4}, self.message(sending_grange="Not An Id"),
-                     self.message(lead_agent_digest={}, key_entries=[ENTRY])):
+        for body in (b"{", {"proto": 5}, self.message(sending_grange="Not An Id"),
+                     self.message(**REPAIR, key_entries=[ENTRY]), self.message(lead_agent_digest={}),
+                     self.message(key_entries=[{"signed": {**ENTRY["signed"], "read_only_agent": "alice-frolic"},
+                                                "sig": ENTRY["sig"]}])):
             self.assertEqual(self.post(body)[0], 400)
-        self.assertEqual(self.app.refusals(), [])
+        self.assertEqual(self.app.refusals("default"), [])
         self.counted()
 
     def test_at_most_256_pairs_are_kept_and_the_one_refused_longest_ago_is_dropped(self):
@@ -903,13 +1132,13 @@ class RefusalListTest(Endpoint):
         for i in range(256):
             self.post(self.message(), source=source(i))
             self.clock.advance(1)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual(len(rows), 256)
         self.assertEqual((rows[0]["source"], rows[-1]["source"]), (source(255), source(0)))
 
         self.post(self.message(), source=source(256))        # a new pair: the oldest goes
         self.clock.advance(1)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual(len(rows), 256)
         self.assertEqual((rows[0]["source"], rows[-1]["source"]), (source(256), source(1)))
         self.assertNotIn(source(0), {r["source"] for r in rows})
@@ -918,7 +1147,7 @@ class RefusalListTest(Endpoint):
         self.clock.advance(1)
         self.post(self.wrong_proto())                        # another reason from a tailnet source: a new pair
         self.clock.advance(1)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual(len(rows), 256)
         self.assertEqual([(r["source"], r["kind"], r["count"]) for r in rows[:2]],
                          [(ALICE_IP, "proto", 1), (source(1), "identity", 2)])
@@ -927,11 +1156,11 @@ class RefusalListTest(Endpoint):
         self.assertEqual(self.rejected()["identity"], 258)   # the count is of all of them, kept or not
 
     def test_the_same_source_under_two_reasons_is_two_pairs(self):
-        """R5.25: kept by reason and source."""
+        """R5.25: kept by reason, source, and group."""
         self.post(self.wrong_proto())
         self.post(self.message(name="other"))
         self.post(self.wrong_proto())
-        self.assertEqual(sorted((r["kind"], r["count"]) for r in self.app.refusals()), [("group", 1), ("proto", 2)])
+        self.assertEqual(sorted((r["kind"], r["count"]) for r in self.app.refusals("default")), [("group", 1), ("proto", 2)])
 
     def test_the_address_is_the_discovered_address_the_source_is_or_null(self):
         """R5.25 and example 4 of 5.5: `100.64.0.40` is no discovered address."""
@@ -940,7 +1169,7 @@ class RefusalListTest(Endpoint):
         self.clock.advance(1)
         self.post(self.message(), source=STRANGER_IP)
         self.clock.advance(815)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual([(r["source"], r["address"], r["kind"], r["status"], r["count"], r["last_age_s"])
                           for r in rows],
                          [(STRANGER_IP, None, "identity", 403, 1, 815.0),
@@ -956,7 +1185,7 @@ class SignatureRefusalsInTheListTest(Signed):
         self.push(entries=[self.lead.entry])
         forged = self.outsider.statement("alice-web", 1, self.later(), [])
         _, answer = self.push(statements=[forged], source=BOB_IP)
-        rows = self.app.refusals()
+        rows = self.app.refusals("default")
         self.assertEqual([(r["source"], r["kind"], r["status"], r["count"]) for r in rows],
                          [(BOB_IP, "statement", 403, 1), (ALICE_IP, "key", 403, 1)])
         self.assertEqual(rows[0]["note"], answer["error"])
@@ -1032,7 +1261,9 @@ class LedgerOfRefusedRequestsTest(Endpoint):
         with self.subTest("an id that breaks the rule"):
             self.refuse(self.message(granges={"bob\x1b[2J": [1, 1, False]}), 400)
         with self.subTest("a repair request that also carries key entries"):
-            self.refuse(self.message(lead_agent_digest={}, key_entries=[ENTRY]), 400)
+            self.refuse(self.message(**REPAIR, key_entries=[ENTRY]), 400)
+        with self.subTest("a message with one digest and not the other"):
+            self.refuse(self.message(lead_agent_digest={}), 400)
 
 
 class LedgersOfTwoGroupsTest(Endpoint):
@@ -1099,15 +1330,15 @@ class LedgersOfTwoGroupsTest(Endpoint):
 
     def test_a_body_that_is_not_json_is_in_the_ledger_of_every_group(self):
         """R5.22 with R9.10: 400, though no counter of R5.14 is for it."""
-        for raw in (b"{", b"", b"NaN", b'{"proto": 4, "group": {"name": "staging"'):
+        for raw in (b"{", b"", b"NaN", b'{"proto": 5, "group": {"name": "staging"'):
             with self.subTest(raw):
                 self.refuse(raw, 400, ("default", "staging"))
         self.counted()
 
     def test_a_message_with_no_group_object_to_read_is_in_the_ledger_of_every_group(self):
         """R5.22 with R5.39: 400. No group was read, so it is about none of them more than another."""
-        for body in ({"proto": 4}, {"proto": 4, "group": "staging"}, {"proto": 4, "group": [{"name": "staging"}]},
-                     {"proto": 4, "group": {"sending_grange": "alice"}}, {"proto": 4, "group": {"name": "Not A Name"}},
+        for body in ({"proto": 5}, {"proto": 5, "group": "staging"}, {"proto": 5, "group": [{"name": "staging"}]},
+                     {"proto": 5, "group": {"sending_grange": "alice"}}, {"proto": 5, "group": {"name": "Not A Name"}},
                      []):
             with self.subTest(repr(body)):
                 self.refuse(body, 400, ("default", "staging"))
@@ -1138,7 +1369,7 @@ class LedgersOfTwoGroupsTest(Endpoint):
         self.refuse(self.message("staging", group_superuser_public_key_hash=KEY_HASH), 409, ("staging",))
         self.refuse(self.message("default", granges=too_many), 413, ("default",))
         self.refuse(self.message("staging", granges={"bob": [1, 1]}), 400, ("staging",))
-        self.refuse(self.message("default", lead_agent_digest={}, key_entries=[ENTRY]), 400, ("default",))
+        self.refuse(self.message("default", **REPAIR, key_entries=[ENTRY]), 400, ("default",))
         self.assertEqual([status for status, _, _ in self.ledgers().values()], [400, 400])
 
     def test_a_refusal_from_a_source_that_is_no_discovered_address_is_in_no_ledger(self):
@@ -1180,7 +1411,7 @@ class Http(unittest.TestCase):
         group = {"name": "default", "group_superuser_public_key_hash": KEY_HASH, "sending_grange": "alice",
                  "granges": {"alice": [1763323200123, 418, False]}, "key_entries": [], "lead_agent_statements": []}
         group.update(fields)
-        return {"proto": 4, "group": group}
+        return {"proto": 5, "group": group}
 
     def post(self, body=None, raw=None, declare=None) -> tuple:
         """POST /v1/gossip. With `declare`, that many bytes are declared and none is sent."""
@@ -1222,10 +1453,12 @@ class OverHttpTest(Http):
         """R5.10."""
         self.assertEqual(self.post(self.message()), (204, None))
         self.assertEqual(listed(self.store), {"alice"})
-        status, answer = self.post(self.message(lead_agent_digest={}))
+        status, answer = self.post(self.message(**REPAIR))
         self.assertEqual(status, 200)
         msg = parse_gossip(answer)
-        self.assertEqual((msg.sender, sorted(msg.granges), msg.digest), ("djp3", ["alice", "djp3"], {}))
+        self.assertEqual((msg.sender, sorted(msg.granges), msg.digest, msg.read_only_digest),
+                         ("djp3", ["alice", "djp3"], {}, {}))
+        self.assertEqual(self.post(self.message(lead_agent_digest={}))[0], 400)       # one digest alone is neither
 
     def test_a_body_over_1_mib_is_413_before_it_is_read(self):
         """R5.17, counted as `overflow` (R5.14)."""
@@ -1233,7 +1466,7 @@ class OverHttpTest(Http):
         self.assertEqual(status, 413)
         self.assertIsInstance(answer["error"], str)
         self.assertEqual(self.stats.snapshot()["rejected"], {**NO_REJECTIONS, "overflow": 1})
-        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals()], [("overflow", 413, 1)])
+        self.assertEqual([(r["kind"], r["status"], r["count"]) for r in self.app.refusals("default")], [("overflow", 413, 1)])
 
     def test_a_source_that_is_no_grange_address_is_403_before_anything_is_read(self):
         """R5.12, counted as `identity`: whatever it declares, and whatever it sends."""
@@ -1292,8 +1525,8 @@ class OverHttpTest(Http):
         self.allowed, self.tagged = False, False
         for status, _ in (self.ask("POST", "/v1/other"), self.ask("GET", "/v1/gossip"), self.post_without_a_length()):
             self.assertEqual(status, 403)
-        self.assertEqual(len(self.app.refusals()), 1)
-        self.assertEqual(self.app.refusals()[0]["note"], "source is not a grange address")
+        self.assertEqual(len(self.app.refusals("default")), 1)
+        self.assertEqual(self.app.refusals("default")[0]["note"], "source is not a grange address")
 
     def test_a_grange_is_still_told_of_a_wrong_path_a_wrong_method_and_a_missing_length(self):
         """R5.13 changes nothing for a device with the tag."""
@@ -1320,7 +1553,7 @@ class OverHttpTest(Http):
         """R5.16: every route including `/v1/gossip`, so a stale grange drops out of every mesh it was in."""
         stale = freshness.Result(freshness.Verdict.STALE, "image is 2 commit(s) behind", ["x"], "b" * 40)
         self.fresh_state.update(stale, changed=True)
-        for body in (self.message(), self.message(lead_agent_digest={})):
+        for body in (self.message(), self.message(**REPAIR)):
             status, answer = self.post(body)
             self.assertEqual((status, answer["tag_commit"]), (503, "b" * 40))
         self.assertEqual(listed(self.store), set())
@@ -1409,20 +1642,24 @@ class ParseReplyTest(unittest.TestCase):
     def answer(self, name="default", **fields) -> dict:
         group = {"name": name, "group_superuser_public_key_hash": self.cfg.superuser_hash(name),
                  "sending_grange": "alice", "granges": {"alice": [1763323200123, 418, False]},
-                 "lead_agent_digest": {"alice-web": [1, 12]}, "key_entries": [], "lead_agent_statements": []}
+                 "lead_agent_digest": {"alice-web": [1, 12]}, "read_only_agent_digest": {"alice-frolic": 1},
+                 "key_entries": [], "lead_agent_statements": []}
         group.update(fields)
-        return {"proto": 4, "group": group}
+        return {"proto": 5, "group": group}
 
     def parsed(self, body, group="default"):
         return parse_reply(body if isinstance(body, bytes) else encode_json(body), self.cfg, group)
 
     def test_a_good_answer(self):
-        """R5.10: the answerer's list, its digest, and what the requester lacks."""
-        msg = self.parsed(self.answer(key_entries=[ENTRY], lead_agent_statements=[STATEMENT]))
+        """R5.10: the answerer's list, its two digests, and what the requester lacks."""
+        msg = self.parsed(self.answer(key_entries=[ENTRY, read_only(ENTRY)], lead_agent_statements=[STATEMENT]))
         self.assertEqual((msg.group, msg.sender, msg.superuser_hash), ("default", "alice", KEY_HASH))
         self.assertEqual(msg.granges, {"alice": GrangeEntry(1763323200123, 418, False)})
         self.assertEqual(msg.digest, {"alice-web": (1, 12)})
-        self.assertEqual((len(msg.key_entries), len(msg.statements)), (1, 1))
+        self.assertEqual(msg.read_only_digest, {"alice-frolic": 1})
+        self.assertEqual((len(msg.key_entries), len(msg.statements)), (2, 1))
+        self.assertEqual([(e.kind, e.agent_id) for e in msg.key_entries],
+                         [(keys.LEAD_AGENT, "alice-web"), (READ_ONLY, "alice-frolic")])
         self.assertTrue(msg.is_repair)
 
     def test_an_answer_from_a_store_is_read_back_whole(self):
@@ -1433,10 +1670,14 @@ class ParseReplyTest(unittest.TestCase):
         for name in ("default", "staging"):
             answer = alice.answer_repair(djp3.repair_request(name), source="100.64.0.5:7789")
             self.assertEqual(self.parsed(answer.to_json(), name), answer)
+            self.assertEqual((answer.digest, answer.read_only_digest), ({}, {}))
 
-    def test_an_answer_with_empty_digest_is_still_an_answer(self):
-        """R5.40: the digest of a grange that remembers no lead agent."""
+    def test_an_answer_with_empty_digests_is_still_an_answer(self):
+        """R5.40: the digests of a grange that remembers no lead agent, or no read-only agent, or neither."""
         self.assertEqual(self.parsed(self.answer(lead_agent_digest={})).digest, {})
+        self.assertEqual(self.parsed(self.answer(read_only_agent_digest={})).read_only_digest, {})
+        msg = self.parsed(self.answer(**REPAIR))
+        self.assertEqual((msg.digest, msg.read_only_digest, msg.is_repair), ({}, {}, True))
 
     def test_what_is_not_json_is_not_used(self):
         """R9.10, on the requester's side."""
@@ -1445,10 +1686,14 @@ class ParseReplyTest(unittest.TestCase):
 
     def test_an_answer_with_another_proto_is_not_used(self):
         """R5.11, on the requester's side."""
-        for proto in (2, 3, "4", None):
+        for proto in (2, 3, 4, 6, "5", None):
             body = self.answer()
             body["proto"] = proto
             self.assertIsNone(self.parsed(body), proto)
+        old = self.answer()                                  # the answer of a grange built before read-only agents
+        old["proto"] = 4
+        del old["group"]["read_only_agent_digest"]
+        self.assertIsNone(self.parsed(old))
 
     def test_an_answer_about_another_group_than_the_one_asked_is_not_used(self):
         """R5.39: each group sends its own messages."""
@@ -1469,9 +1714,11 @@ class ParseReplyTest(unittest.TestCase):
             entry, statement = copy.deepcopy(ENTRY), copy.deepcopy(STATEMENT)
             entry["signed"]["lead_agent"] = statement["signed"]["lead_agent"] = bad
             for fields in ({"sending_grange": bad}, {"granges": {"alice": [1, 1, False], bad: [1, 1, False]}},
-                           {"lead_agent_digest": {bad: [1, 1]}}, {"key_entries": [entry]},
+                           {"lead_agent_digest": {bad: [1, 1]}}, {"read_only_agent_digest": {bad: 1}},
+                           {"key_entries": [entry]}, {"key_entries": [read_only(ENTRY, bad)]},
                            {"lead_agent_statements": [statement]}):
                 self.assertIsNone(self.parsed(self.answer(**fields)), (bad, list(fields)))
+        self.assertIsNotNone(self.parsed(self.answer(key_entries=[ENTRY, read_only(ENTRY)])))
 
     def test_a_malformed_answer_is_not_used(self):
         """R5.41: with a key entry or a statement that is not well formed, or is for another group."""
@@ -1483,21 +1730,38 @@ class ParseReplyTest(unittest.TestCase):
                      self.answer(key_entries=[{**ENTRY, "sig": ""}]), self.answer(key_entries=[elsewhere]),
                      self.answer(lead_agent_statements=[stated_elsewhere]), self.answer(granges=[]),
                      self.answer(granges={"alice": [1, 1]}), self.answer(lead_agent_digest={"alice-web": [1]}),
-                     self.answer(lead_agent_digest=[]), missing, {"proto": 4}, {"proto": 4, "group": "default"}):
+                     self.answer(lead_agent_digest=[]), missing, {"proto": 5}, {"proto": 5, "group": "default"},
+                     self.answer(read_only_agent_digest=[]),
+                     self.answer(read_only_agent_digest={"alice-frolic": [1, 0]}),
+                     self.answer(read_only_agent_digest={"alice-frolic": 0}),
+                     self.answer(read_only_agent_digest={"alice-frolic": "1"}),
+                     self.answer(key_entries=[{"signed": {**ENTRY["signed"], "read_only_agent": "alice-frolic"},
+                                               "sig": ENTRY["sig"]}]),
+                     self.answer(key_entries=[{**read_only(ENTRY), "sig": ""}])):
             self.assertIsNone(self.parsed(body))
 
     def test_an_answer_over_a_cap_is_not_used(self):
         """R5.17."""
         for fields in ({"granges": {f"g{i}": [1, 1, False] for i in range(1001)}},
                        {"lead_agent_digest": {f"lead-{i}": [1, 0] for i in range(1001)}},
-                       {"key_entries": [ENTRY] * 201}, {"lead_agent_statements": [STATEMENT] * 201}):
+                       {"read_only_agent_digest": {f"reader-{i}": 1 for i in range(1001)}},
+                       {"key_entries": [ENTRY] * 201}, {"key_entries": [ENTRY] * 100 + [read_only(ENTRY)] * 101},
+                       {"lead_agent_statements": [STATEMENT] * 201}):
             self.assertIsNone(self.parsed(self.answer(**fields)))
+        at_the_caps = self.parsed(self.answer(lead_agent_digest={f"lead-{i}": [1, 0] for i in range(1000)},
+                                              read_only_agent_digest={f"reader-{i}": 1 for i in range(1000)}))
+        self.assertEqual((len(at_the_caps.digest), len(at_the_caps.read_only_digest)), (1000, 1000))
 
-    def test_a_message_with_no_digest_is_no_answer_to_a_repair(self):
-        """R5.10: the answer has the answerer's own `lead_agent_digest`."""
-        body = self.answer()
-        del body["group"]["lead_agent_digest"]
-        self.assertIsNone(self.parsed(body))
+    def test_a_message_without_its_two_digests_is_no_answer_to_a_repair(self):
+        """R5.10: the answer has the answerer's own two digests. With
+        neither it is a push, and with one alone it is malformed."""
+        for names in (("lead_agent_digest",), ("read_only_agent_digest",),
+                      ("lead_agent_digest", "read_only_agent_digest")):
+            body = self.answer()
+            for name in names:
+                del body["group"][name]
+            self.assertIsNone(self.parsed(body), names)
+        self.assertIsNotNone(self.parsed(self.answer()))
 
 
 if __name__ == "__main__":

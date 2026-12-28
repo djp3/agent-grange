@@ -9,7 +9,7 @@ for an agent (R4.4, R9.11).
 What travels (5.3): a gossip message holds `proto` and one group object. In
 the object are the group's name, the hash of the super user key its sender has
 for it, the sending grange, the list of granges, in a repair a digest of lead
-agents, and key entries and statements.
+agents and one of read-only agents, and key entries and statements.
 """
 from __future__ import annotations
 
@@ -20,13 +20,15 @@ from typing import NamedTuple, Optional
 
 from . import keys
 from .config import (MAX_AGENTS, MAX_DIGEST_ENTRIES, MAX_GRANGES, MAX_KEY_ENTRIES_PER_MESSAGE,
-                     MAX_STATEMENTS_PER_MESSAGE, MAX_STRING_BYTES, PROTO, is_grange_id)
+                     MAX_READ_ONLY_DIGEST_ENTRIES, MAX_STATEMENTS_PER_MESSAGE, MAX_STRING_BYTES, PROTO,
+                     is_grange_id)
 
 GROUP_FIELD = "group"                           # R5.39: the one group object of a gossip message
 HASH_FIELD = "group_superuser_public_key_hash"  # R5.34: which super user key the sender has for the group
 SENDER_FIELD = "sending_grange"                 # the grange that sends this one message
 GRANGES_FIELD = "granges"                       # R4.5: one entry for each grange
 DIGEST_FIELD = "lead_agent_digest"              # R5.40: in a repair
+READ_ONLY_DIGEST_FIELD = "read_only_agent_digest"   # R5.40: in a repair, beside the digest of lead agents
 ENTRIES_FIELD = "key_entries"
 STATEMENTS_FIELD = "lead_agent_statements"
 
@@ -184,20 +186,34 @@ def same_agents(a, b) -> bool:
 
 @dataclass(frozen=True)
 class KeyEntry:
-    """A lead agent's public key with the signature of its group's super user
-    over it (4.4). The fields are named as the JSON names them. With no key
-    it is a removal (R4.23): the super user's word that the lead agent has no
-    key from this serial on."""
+    """A lead agent's public key, or a read-only agent's (R4.24), with the
+    signature of its group's super user over it (4.4). `kind` says which of
+    the two the key is for, and `agent_id` is the id the JSON gives under that
+    kind's name, `lead_agent` or `read_only_agent`. With no key it is a
+    removal (R4.23): the super user's word that the agent has no key from this
+    serial on."""
     group: str
-    lead_agent: str
+    agent_id: str
     key_serial: int
     public_key: Optional[str]           # None in a removal
     sig: str
     format_version: int = keys.FORMAT_VERSION
+    kind: str = keys.LEAD_AGENT         # keys.LEAD_AGENT or keys.READ_ONLY_AGENT
 
     @property
     def removed(self) -> bool:
         return self.public_key is None
+
+    @property
+    def read_only(self) -> bool:
+        return self.kind == keys.READ_ONLY_AGENT
+
+    @property
+    def lead_agent(self) -> str:
+        """The id of a lead agent's entry, under the name its JSON gives it."""
+        if self.kind != keys.LEAD_AGENT:
+            raise AttributeError("a read-only agent's entry names no lead agent")
+        return self.agent_id
 
     def public_key_hash(self) -> Optional[str]:
         """What /v1/mesh shows of the key (R5.20): its hash, or None for a removal."""
@@ -205,14 +221,15 @@ class KeyEntry:
 
     def to_json(self) -> dict:
         return {"signed": {"format_version": self.format_version, "group": self.group,
-                           "lead_agent": self.lead_agent, "key_serial": self.key_serial,
+                           self.kind: self.agent_id, "key_serial": self.key_serial,
                            "public_key": self.public_key},
                 "sig": self.sig}
 
     def signed_text(self) -> bytes:
         if self.public_key is None:
-            return keys.removal_text(self.format_version, self.group, self.lead_agent, self.key_serial)
-        return keys.signed_text(self.format_version, self.group, self.lead_agent, self.key_serial, self.public_key)
+            return keys.removal_text(self.format_version, self.group, self.agent_id, self.key_serial, self.kind)
+        return keys.signed_text(self.format_version, self.group, self.agent_id, self.key_serial, self.public_key,
+                                self.kind)
 
     def verified_by(self, superuser_key: str) -> bool:
         """R4.12. With no super user key for the group nothing is verified. A
@@ -243,15 +260,23 @@ def _signed(value, what: str, names: tuple) -> tuple:
 def parse_key_entry(value, what: str = "key") -> KeyEntry:
     """A well-formed entry (R4.11), or 400. The two long strings are held to
     their one length each, and a refusal repeats neither of them. `public_key`
-    is a key, or null in a removal (R4.23); the field is there either way."""
-    signed, sig = _signed(value, what, ("format_version", "group", "lead_agent", "key_serial", "public_key"))
+    is a key, or null in a removal (R4.23); the field is there either way. The
+    entry names a lead agent or a read-only agent (R4.24): one with both
+    names, or with neither, is not well formed."""
+    signed, sig = _signed(value, what, ("format_version", "group", "key_serial", "public_key"))
+    named = [kind for kind in keys.AGENT_KINDS if kind in signed]
+    if len(named) != 1:
+        raise bad(f"{what}.signed must have one of 'lead_agent' and 'read_only_agent', and has "
+                  f"{'both' if named else 'neither'}")
+    kind = named[0]
     group = _id(signed["group"], f"{what}.signed.group")
-    lead = _id(signed["lead_agent"], f"{what}.signed.lead_agent")
+    agent_id = _id(signed[kind], f"{what}.signed.{kind}")
     serial = _serial(signed["key_serial"], f"{what}.signed.key_serial")
     if signed["public_key"] is not None and keys.key_bytes(signed["public_key"]) is None:
         raise bad(f"{what}.signed.public_key is not a key: {keys.KEY_PREFIX} and {keys.KEY_BYTES} bytes in base64, "
                   f"or null in a removal")
-    return KeyEntry(group=group, lead_agent=lead, key_serial=serial, public_key=signed["public_key"], sig=sig)
+    return KeyEntry(group=group, agent_id=agent_id, key_serial=serial, public_key=signed["public_key"], sig=sig,
+                    kind=kind)
 
 
 # -------------------------------------------------------------------- statement
@@ -287,8 +312,9 @@ class Statement:
         """R4.17: the signature checks against the key of the entry with this
         statement's key serial, for this lead agent in this group. A removal
         has no key, and verifies nothing (R4.23)."""
-        if (entry is None or entry.public_key is None or entry.key_serial != self.key_serial
-                or entry.lead_agent != self.lead_agent or entry.group != self.group):
+        if (entry is None or entry.kind != keys.LEAD_AGENT or entry.public_key is None
+                or entry.key_serial != self.key_serial or entry.agent_id != self.lead_agent
+                or entry.group != self.group):
             return False
         return keys.verify(keys.key_bytes(entry.public_key), keys.sig_bytes(self.sig), self.signed_text())
 
@@ -357,20 +383,31 @@ def parse_lead_agent_digest(value, what: str = DIGEST_FIELD) -> dict:
     return out
 
 
+def parse_read_only_agent_digest(value, what: str = READ_ONLY_DIGEST_FIELD) -> dict:
+    """read-only agent id -> key_serial (R5.40): a number alone, since a
+    read-only agent has no statement."""
+    obj = _object(value, what)
+    if len(obj) > MAX_READ_ONLY_DIGEST_ENTRIES:
+        raise too_big(f"{what} has {len(obj)} entries; at most {MAX_READ_ONLY_DIGEST_ENTRIES}")
+    return {_id(agent, f"an id in {what}"): _serial(serial, f"{what}[{agent!r}]") for agent, serial in obj.items()}
+
+
 # -------------------------------------------------------------- gossip message
 
 @dataclass
 class GossipMessage:
     """POST /v1/gossip body (5.3): `proto`, and one group object. A push has
-    what changed and no digest; a repair request has the sender's whole list
-    of granges and its digest of lead agents; a repair answer has both of those
-    and the key entries and statements the requester lacks (R5.10)."""
+    what changed and neither digest; a repair request has the sender's whole
+    list of granges and its two digests, of lead agents and of read-only
+    agents; a repair answer has those and the key entries and statements the
+    requester lacks (R5.10)."""
     proto: int
     group: str                                  # the group object's `name`
     sender: str                                 # `sending_grange`
     granges: dict                               # grange id -> GrangeEntry
     digest: Optional[dict] = None               # lead agent id -> (key_serial, statement_serial); None in a push
-    key_entries: tuple = ()
+    read_only_digest: Optional[dict] = None     # read-only agent id -> key_serial; None in a push (R5.40)
+    key_entries: tuple = ()                     # of lead agents and of read-only agents (R4.24)
     statements: tuple = ()
     superuser_hash: Optional[str] = None        # R5.34; None when the sender has no super user key for the group
 
@@ -383,6 +420,7 @@ class GossipMessage:
                  GRANGES_FIELD: {gid: e.to_json() for gid, e in self.granges.items()}}
         if self.digest is not None:
             group[DIGEST_FIELD] = {lead: list(pair) for lead, pair in self.digest.items()}
+            group[READ_ONLY_DIGEST_FIELD] = dict(self.read_only_digest or {})
         group[ENTRIES_FIELD] = [e.to_json() for e in self.key_entries]
         group[STATEMENTS_FIELD] = [s.to_json() for s in self.statements]
         return {"proto": self.proto, GROUP_FIELD: group}
@@ -428,7 +466,9 @@ def parse_gossip(value) -> GossipMessage:
     parsed = tuple(parse_statement(s, f"{STATEMENTS_FIELD}[{i}]") for i, s in enumerate(statements))
     if any(e.group != name for e in key_entries) or any(s.group != name for s in parsed):
         raise bad(f"a key entry or a statement is for another group than the one it sits in")      # R5.39
-    digest = group.get(DIGEST_FIELD)
+    digest, read_only_digest = group.get(DIGEST_FIELD), group.get(READ_ONLY_DIGEST_FIELD)
+    if (digest is None) != (read_only_digest is None):
+        raise bad(f"a repair carries both {DIGEST_FIELD} and {READ_ONLY_DIGEST_FIELD}, and a push neither (R5.10)")
     return GossipMessage(
         proto=_int(obj["proto"], "proto"),
         group=name,
@@ -436,5 +476,6 @@ def parse_gossip(value) -> GossipMessage:
         superuser_hash=group[HASH_FIELD],
         granges=parse_granges(group[GRANGES_FIELD]),
         digest=None if digest is None else parse_lead_agent_digest(digest),
+        read_only_digest=None if read_only_digest is None else parse_read_only_agent_digest(read_only_digest),
         key_entries=key_entries,
         statements=parsed)

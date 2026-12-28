@@ -670,9 +670,9 @@ the records, and `farm_stale` they speak of are what this phase replaces.
 
 On the branch `remove-key`, started on 2026-12-26 from release 1.2.0 and the
 documentation commits after it. Don asked for a way to remove a signed key and
-answered each question of design that day (decisions 87 to 90). `proto` is 4,
-so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
-1.2.0 does: the tag moves and every grange of a group moves with it.
+answered each question of design that day (decisions 87 to 90). `proto` was 4
+for this phase. It was merged into `develop` on 2026-12-27 and not tagged:
+release 1.3.0 is this phase and phase 13 together (decision 105).
 
 1. The requirement text: R4.23, a removal, and R5.43, `DELETE /v1/key`, with
    the changes they bring to R4.11 to R4.17, section 5.1, R5.42, 5.5, 5.6,
@@ -690,6 +690,65 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 7. Rollout, with Don present, as step 7 of phase 11. A lead agent such as farm
    reads the new code `key_removed`, and grange-viz reads `public_key_hash`.
 
+## Phase 13: release 1.3.0, signed calls and read-only agents
+
+On the branch `signed-calls`, started on 2026-12-27 from the branch of phase
+12. Don asked for a grange that takes calls from other machines, each call
+signed, and for read-only agents' keys (decisions 93 to 97). The rest of the
+design was put to him in the requirement text, and he approved it the same day
+(decisions 98 to 103). The branch also carries the two review fixes of phase
+12, merged in before the build began. `proto` is 5, so granges of 1.2.0 and
+1.3.0 refuse each other, and the release goes out as 1.2.0 did: the tag moves
+and every grange of a group moves with it. It was written as release 1.4.0 and
+with the opened port in it; Don made it part of 1.3.0 and moved the opened
+port to 1.4.0, phase 14, the same day (decision 105).
+
+1. The requirement text: R3.13, R3.14, R4.24, section 5.7 (R5.44 to R5.48),
+   R8.18, R8.19, R9.22 to R9.24, R10.9, and the changes they bring.
+2. Read-only agents' entries: `keys.py` (the two first lines), `model.py` (an
+   entry of either kind), `state.py` (a second list with its cap and its
+   digest, taking and removing), `gossip.py` and `api_gossip.py`
+   (`read_only_agent_digest`, repair, push), the views, and `config.py`
+   (`proto` 5). No caller changes yet.
+3. Signed calls: `calls.py` (the six headers, the check in the order of R5.46,
+   the table of R5.47), in front of every route of `api_local.py`, with the
+   refusals of R5.42, one group to an answer, and the health check answered
+   unsigned by the loopback listener alone (`server.py`). The tools sign their
+   calls: `grange_key.py` with `READ_ONLY=1`, which reads the grange once so
+   that three signatures are enough, `grange_statement.py`, the new
+   `grange_call.py` in place of `query_server.py`, and both drivers, which
+   have `grange_call.py` sign inside the image and send the call themselves.
+4. The published port stays on the machine's loopback (R8.18). The setting
+   that opens it was built in this phase and taken out again: it is phase 14.
+5. The unit tests of R10.9 (`test_signed_calls.py`, `test_read_only_agents.py`,
+   `test_grange_call.py`, and the files that were there brought up to signed
+   calls and `proto` 5), the replays of 4.6, 5.6, and 5.7, the plain driver's
+   two scenarios, and the headscale driver's check of an unsigned call.
+6. The READMEs.
+7. Rollout, with Don present. Every program that calls a grange changes first:
+   farm signs its calls, and frolic, grange-viz, and HQ each sign with a
+   read-only agent's key. The tag moves when they are ready.
+
+## Phase 14: release 1.4.0, remote granges
+
+On a branch of its own, from the branch of phase 13 (Don, 2026-12-27; decision
+105). A grange's port can be opened to other machines.
+
+1. The requirement text: R8.18 as the rule for `GRANGE_PUBLISH_ADDRESS`, with
+   what it brings to R3.3, R3.13, section 7, R8.1, R9.14, R9.22, R9.24, and
+   R10.9, and step 6 of the example of 5.7.
+2. `GRANGE_PUBLISH_ADDRESS` in the compose file, in the check of R8.1, in
+   `config.py`, and in `.env.example`. It was built in phase 13 and is brought
+   back as it was.
+3. The plain driver's check of the compose file with the address set, and of
+   the check refusing a value that is not an IPv4 address; the configuration
+   tests.
+4. The check by hand, from a second machine, on Docker Desktop for Mac and on
+   Docker Engine on Linux: with the port opened a signed call is answered and
+   an unsigned one refused, and with it closed the second machine cannot
+   connect. What address a call arrives from is written down for each runtime.
+5. The READMEs.
+
 ## External dependencies
 
 | who | needs to do | by phase |
@@ -705,6 +764,9 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 | agent-frolic | read `groups` and `lead_agents` from `GET /v1/agents`, and `github_account` and `agent_name` of an agent | 11 |
 | agent-grange-viz | read the `/v1/mesh` and `/v1/mesh/gossip` of 1.2.0: `group=`, `lead_agent=`, `entry`, `carries`, `lead_agents` | 11 |
 | each group's super user | make each lead agent's key pair, put its entry, and hand the private key to its user | 11 |
+| agent-farm | sign every call with the lead agent's key, the calls that read as well as the put (R5.44) | 13 |
+| agent-frolic, agent-grange-viz, agent-hq | hold a read-only agent's key and sign every call with it; read one group from `GET /v1/agents` | 13 |
+| each group's super user | make each read-only agent's key pair, put its entry, and hand the private key and the entry file to its user | 13 |
 
 ## Where each requirement is built and checked
 
@@ -758,6 +820,11 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 | R8.16 as changed, R8.17, R10.8: the two tools | 11 | `test_grange_key.py`, `test_grange_statement.py` on a host with `openssl` 3.5; the plain driver, inside the image |
 | R4.23, R5.43, and R4.11 to R4.17, R5.1, R5.29 to R5.33, R5.36, R5.41, R5.42 as changed: a removal of a lead agent's key | 12 | `test_removal.py`, `test_api_local.py`, replay of 5.6, the removal scenario of the plain driver |
 | R8.16 as changed, R10.8: `make remove-key` | 12 | `test_grange_key.py` on a host with `openssl` 3.5; the plain driver, inside the image |
+| R3.13, R5.44 to R5.48, R5.42 as changed, R9.9, R9.22, R9.24: signed calls | 13 | `test_signed_calls.py`, `test_api_local.py`, replay of 5.7, the plain driver |
+| R3.14, R4.24, R5.40 as changed, R9.23: read-only agents | 13 | `test_read_only_agents.py`, `test_api_gossip.py`, `test_gossip.py`, the plain driver |
+| R8.18, R10.9: the port published on loopback alone | 13 | the compose check in the plain driver |
+| R8.18 as changed, R10.9: the opened port | 14 | the compose check in the plain driver; `test_config.py`; a check by hand on both runtimes |
+| R8.16 as changed, R8.19, R10.8: `READ_ONLY=1`, the tools' signed calls, `tools/grange_call.py` | 13 | `test_grange_key.py`, `test_grange_call.py` on a host with `openssl` 3.5 |
 
 ## Risks and how the plan handles them
 
