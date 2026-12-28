@@ -1,7 +1,7 @@
 """What the local API and the gossip endpoint share: JSON replies, bounded
 body reads, and the stale-image refusal (R5.16). And the local API's own: the
 encrypted port, its handshake on each connection's own thread, and a
-connection kept open from one call to the next (R5.49, R5.52)."""
+connection kept open from one call to the next (R5.50, R5.53)."""
 from __future__ import annotations
 
 import heapq
@@ -17,7 +17,7 @@ from .model import ValidationError, encode_json
 
 
 CALL_SECONDS = 40                 # R9.24: a handshake, or a call once begun, arrives whole in this
-IDLE_AFTER_SIGNED_SECONDS = 300   # R5.52: how long a connection that has taken a signed call waits for the next
+IDLE_AFTER_SIGNED_SECONDS = 300   # R5.53: how long a connection that has taken a signed call waits for the next
 TLS_HANDSHAKE_RECORD = 0x16       # the first byte of a TLS connection
 
 
@@ -75,7 +75,7 @@ class Watchdog:
 
 
 class TlsServer(Server):
-    """The local API's listener (R5.49). Accepting stays quick: the look at a
+    """The local API's listener (R5.50). Accepting stays quick: the look at a
     connection's first byte and the handshake are done on the connection's
     own thread, within CALL_SECONDS. A connection that does not begin with a
     TLS handshake is closed with no answer, and nothing is ever answered in
@@ -174,7 +174,7 @@ class JsonHandler(BaseHTTPRequestHandler):
 
 
 class KeptOpenHandler(JsonHandler):
-    """A handler whose connection serves one call after another (R5.52).
+    """A handler whose connection serves one call after another (R5.53).
     Until a call whose signature checked has been taken on it, the
     connection waits CALL_SECONDS for a call; after that, up to
     IDLE_AFTER_SIGNED_SECONDS. Once a call begins it arrives whole within

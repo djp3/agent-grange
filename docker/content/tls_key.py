@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The grange's TLS key, from the Makefile (R5.50), run inside the grange's
+"""The grange's TLS key, from the Makefile (R5.51), run inside the grange's
 container as its user:
 
   python3 /app/tls_key.py hash   print the hash a caller confirms

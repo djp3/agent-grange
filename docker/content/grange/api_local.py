@@ -23,8 +23,8 @@ what the route itself asks. A call is answered for the group it is signed for,
 and for no other. The one call answered unsigned is `GET /health` on the
 container's loopback address, which the grange's own health check makes (R5.48).
 
-Every connection is encrypted (R5.49), by the listener of httpbase.TlsServer,
-and serves one call after another (R5.52).
+Every connection is encrypted (R5.50), by the listener of httpbase.TlsServer,
+and serves one call after another (R5.53).
 """
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ class LocalApp:
         self.gossip_app = gossip_app      # api_gossip.GossipApp: the refusal list
         self.ticker = ticker              # ticker.Ticker: resumes noticed
         self.sidecar = sidecar if sidecar is not None else NoSidecar()
-        self.tls_public_key_hash = tls_public_key_hash   # R5.50: the hash of this grange's TLS key
+        self.tls_public_key_hash = tls_public_key_hash   # R5.51: the hash of this grange's TLS key
 
     def group_of(self, query: str, caller: Caller) -> str:
         """R5.5, R5.19: the group the board or a mesh route is asked about,
@@ -301,10 +301,10 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
             body, no_length = self._whole_body()
             if body is None:
                 return
-            self.arrived()                               # read whole: a long poll may wait as long as it asks (R5.52)
+            self.arrived()                               # read whole: a long poll may wait as long as it asks (R5.53)
             try:
                 caller = calls.check(app.store, self.headers, self.command, target, body)
-                self.signed_seen = True                  # the connection may now wait 300 s for the next (R5.52)
+                self.signed_seen = True                  # the connection may now wait 300 s for the next (R5.53)
             except Refusal as refusal:
                 app.stats.signature_refused()
                 sends_one = self.command in ("PUT", "DELETE", "POST") or "Transfer-Encoding" in self.headers

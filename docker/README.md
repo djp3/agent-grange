@@ -110,7 +110,7 @@ ML-DSA-44. A connection in plain HTTP is closed with no answer.
 - The tools here keep what you confirmed in `~/.agent-grange/known_granges`,
   one line for each address, readable by you alone. `--tls-key-hash` gives a
   tool the hash instead, for a script. `grange_statement.py`, which runs as a
-  lead agent with nobody there, never confirms a key itself (R5.51).
+  lead agent with nobody there, never confirms a key itself (R5.52).
 - `make new-tls-key` makes a new key, as when the old one may have been taken,
   and so does losing the volume. Every program then refuses the grange until
   you send the new hash and each of its users removes the old line and

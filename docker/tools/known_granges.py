@@ -1,7 +1,7 @@
-"""The TLS keys the tools confirmed (R5.51, R8.20).
+"""The TLS keys the tools confirmed (R5.52, R8.20).
 
 Every connection to a grange's port is encrypted, and the grange proves it
-holds a TLS key of its own (R5.49, R5.50). A tool holds each address it calls
+holds a TLS key of its own (R5.50, R5.51). A tool holds each address it calls
 to one such key, as `ssh` holds a host to its key: the first time, a person
 compares the hash the grange shows with the one its user sent, or, for the
 machine's own grange, the one `make up` printed, and confirms it; from then on
@@ -94,11 +94,11 @@ def changed(address: str, shown: str, confirmed: str, path: Path) -> Unconfirmed
         f"the grange at {address} shows the TLS key {shown}, and the key confirmed for that address in {path} is "
         f"{confirmed}. Either the grange has a new key or something else answers there, and this tool cannot tell "
         f"which, so nothing was sent. If the grange's user says its key is new, remove the line for {address} from "
-        f"{path} and run this again (R5.51)")
+        f"{path} and run this again (R5.52)")
 
 
 class Holder:
-    """How a tool holds a grange to a TLS key (R5.51). With `given`, to that
+    """How a tool holds a grange to a TLS key (R5.52). With `given`, to that
     hash and no other, and nothing is kept. Otherwise to the one confirmed for
     the address in the file of R8.20; with none there, a person at the
     terminal is asked when `may_ask`, and the program of R8.17, which runs
@@ -120,7 +120,7 @@ class Holder:
         if self.given is not None:
             if shown != self.given:
                 raise Unconfirmed(f"the grange at {address} shows the TLS key {shown}, and --tls-key-hash says "
-                                  f"{self.given}; nothing was sent (R5.51)")
+                                  f"{self.given}; nothing was sent (R5.52)")
             return
         path = self.path
         confirmed = read_known(path).get(address)
@@ -136,7 +136,7 @@ class Holder:
             f"no TLS key is confirmed for the grange at {address}, and nothing was sent to it. It shows {shown}. "
             f"Compare that with the hash the grange's user sent, or, for this machine's own grange, the one "
             f"`make up` printed; then {how}add the line `{address} {shown}` to {path}, or give "
-            f"--tls-key-hash {shown} (R5.51)")
+            f"--tls-key-hash {shown} (R5.52)")
 
     @staticmethod
     def ask(address: str, shown: str, path: Path) -> None:
@@ -144,7 +144,7 @@ class Holder:
             f"\nThe grange at {address} shows the TLS key\n\n  {shown}\n\n"
             f"No key is confirmed for that address yet. Compare this hash with the one the grange's user sent you,\n"
             f"or, for this machine's own grange, the one `make up` printed. Only a hash that came by a way nobody\n"
-            f"on the network can change is worth comparing with (R5.50).\n"
+            f"on the network can change is worth comparing with (R5.51).\n"
             f"Is it the same? Type yes to confirm it, anything else to stop: ")
         sys.stderr.flush()
         answer = sys.stdin.readline().strip().lower()

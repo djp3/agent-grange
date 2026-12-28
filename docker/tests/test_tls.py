@@ -1,4 +1,4 @@
-"""The encrypted port (R3.15, R5.49 to R5.52, R10.10): the TLS key and the
+"""The encrypted port (R3.15, R5.50 to R5.53, R10.10): the TLS key and the
 certificate made from it, what the port takes and refuses, and a connection
 kept open from one call to the next.
 
@@ -63,7 +63,7 @@ class Directory(unittest.TestCase):
 
 
 class HashTest(unittest.TestCase):
-    """R5.50: the hash is the SHA-256 of the key's 1312 bytes, as R5.34 writes one."""
+    """R5.51: the hash is the SHA-256 of the key's 1312 bytes, as R5.34 writes one."""
 
     def test_the_head_of_an_ml_dsa_44_key_and_its_hash(self):
         raw = bytes(range(256)) * 5 + bytes(32)
@@ -81,7 +81,7 @@ class HashTest(unittest.TestCase):
 
 @needs_tls
 class KeyTest(Directory):
-    """R5.50: made at the first start, the same one at the next, kept where
+    """R5.51: made at the first start, the same one at the next, kept where
     only the grange can read it, and refused when it is not as it was made."""
 
     def test_a_key_is_made_once_and_the_same_one_used_after(self):
@@ -168,7 +168,7 @@ def client(groups: str = None, maximum=None, server_sigalgs: str = None) -> ssl.
 @needs_tls
 @needs_openssl
 class PortTest(Directory):
-    """R5.49, R5.52, against the local API's own handler behind TlsServer."""
+    """R5.50, R5.53, against the local API's own handler behind TlsServer."""
 
     def setUp(self):
         super().setUp()
@@ -218,7 +218,7 @@ class PortTest(Directory):
         self.assertEqual(got, b"")
         return time.monotonic() - start
 
-    # ------------------------------------------------------------------ R5.49
+    # ------------------------------------------------------------------ R5.50
     def test_the_hybrid_exchange_tls_1_3_and_the_grange_s_own_key(self):
         version, group, sigalg, der = self.handshake(client())
         self.assertEqual((version, group, sigalg), ("TLSv1.3", "X25519MLKEM768", "mldsa44"))
@@ -259,7 +259,7 @@ class PortTest(Directory):
         self.assertIsNone(conn.sock)
         self.assertEqual(self.app.stats.signature_refusals, before)              # no call reached the grange
 
-    # ------------------------------------------------------------------ R5.52
+    # ------------------------------------------------------------------ R5.53
     def test_calls_follow_one_another_on_one_connection_each_checked_on_its_own(self):
         conn = self.connection()
         self.assertEqual(self.get(conn)[0], 200)

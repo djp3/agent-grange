@@ -27,7 +27,7 @@ writes the signing of another program.
   --grange-url       the grange's API (default: https://127.0.0.1 and GRANGE_PORT of the `.env`).
   --tls-key-hash     the hash of the grange's TLS key to hold it to, for a script; without it the
                      key confirmed in ~/.agent-grange/known_granges, or, the first time, the one a
-                     person confirms at the terminal (R5.51, R8.20).
+                     person confirms at the terminal (R5.52, R8.20).
   --passphrase-from  where openssl reads the key's passphrase, as env:NAME or file:PATH. Without it
                      openssl asks at the terminal.
   --no-send          print the headers of the signed call as JSON, and send nothing.
@@ -140,7 +140,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the local grange's .env")
     p.add_argument("--grange-url", help="the grange's API (default: https://127.0.0.1 and GRANGE_PORT)")
     p.add_argument("--tls-key-hash", metavar="HASH",
-                   help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.51)")
+                   help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.52)")
     p.add_argument("--no-send", action="store_true", help="print the signed call's headers as JSON and send nothing")
     return p
 

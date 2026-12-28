@@ -1,4 +1,4 @@
-"""The tools hold a grange to the TLS key a person confirmed (R5.51, R8.20,
+"""The tools hold a grange to the TLS key a person confirmed (R5.52, R8.20,
 R10.10): the file they keep, the first connection that asks, a changed key
 refused with both hashes, and the program of R8.17, which asks nobody.
 
@@ -95,7 +95,7 @@ class FileTest(unittest.TestCase):
 
 
 class HolderTest(FileTest):
-    """R5.51, as one tool holds one address to a key."""
+    """R5.52, as one tool holds one address to a key."""
 
     def holder(self, **how) -> Holder:
         return Holder(path=self.path, **how)

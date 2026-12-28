@@ -10,7 +10,7 @@
 #   grange     shares the sidecar's network namespace and reads its daemon
 #              socket for discovery and identity checks (R6.8, R5.13). Its
 #              port is encrypted, with a TLS key it makes at its first start
-#              and keeps in the volume grange-tls (R3.15, R5.50).
+#              and keeps in the volume grange-tls (R3.15, R5.51).
 #   check      a one-shot run of the grange's configuration check. The sidecar
 #              starts only after it exits 0, so an id the grange would refuse
 #              never reaches the control server as a hostname (R8.1).
@@ -141,7 +141,7 @@ services:
     volumes:
       # Read-only does not limit what a socket allows; the non-root user is the control (R8.7).
       - tailscale-socket:/var/run/tailscale:ro
-      # The TLS key, kept from one start to the next; the one place the grange writes (R5.50, R8.12).
+      # The TLS key, kept from one start to the next; the one place the grange writes (R5.51, R8.12).
       - grange-tls:/var/lib/grange-tls
     labels:
       agent-grange.service: grange

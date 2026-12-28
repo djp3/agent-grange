@@ -36,8 +36,8 @@ scenario says otherwise (R10.9).
                                    the lead agent back
   a client that cannot make the    every grange shows the TLS key its log gives, with
   exchange                         TLS 1.3 and X25519MLKEM768, and refuses a client that
-                                   offers only X25519 in the handshake (R5.49, R10.10)
-  a call in plain HTTP             gets no answer from any grange (R5.49, R10.10)
+                                   offers only X25519 in the handshake (R5.50, R10.10)
+  a call in plain HTTP             gets no answer from any grange (R5.50, R10.10)
   every call is signed             an unsigned call is refused with 401 by every grange,
                                    whatever it asks, /health through the published port
                                    included; each grange's own health check, unsigned on
@@ -330,7 +330,7 @@ def down() -> None:
 
 
 def logged_key(name: str):
-    """The hash of the TLS key a grange's container logged last that it serves with (R5.50), or None."""
+    """The hash of the TLS key a grange's container logged last that it serves with (R5.51), or None."""
     out = run(["docker", "logs", name], check=False)
     found = LOGGED_KEY.findall(out.stdout + out.stderr)
     return found[-1] if found else None
@@ -472,7 +472,7 @@ def compose_scenario() -> None:
            f"{host_paths}")
 
 
-# What a program in a container of the image finds at each grange's port (R5.49): the key the
+# What a program in a container of the image finds at each grange's port (R5.50): the key the
 # grange shows, a client that offers only the classical exchange, and a call in plain HTTP.
 PORT_PROBE = """
 import json, socket, ssl, sys
@@ -510,7 +510,7 @@ print(json.dumps(out))
 
 
 def encrypted_port_scenario() -> None:
-    """R5.49, R10.10: from a container of the image on the harness's network."""
+    """R5.50, R10.10: from a container of the image on the harness's network."""
     res = SHOP.run("python3", "-c", PORT_PROBE, json.dumps(sorted(PORTS)), network=NETWORK, check=False)
     try:
         found = json.loads(res.stdout)

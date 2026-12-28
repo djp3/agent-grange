@@ -80,8 +80,8 @@ time it connects (R3.15).
 | local API | the routes a grange serves on the port it publishes (5.1, 5.2, 5.4 to 5.7), as against the gossip port. A caller is on the grange's machine, or on another when the port is opened (R8.18) |
 | call | one request to a grange's local API. Every call is signed (R5.44) |
 | signer | the key a call is signed with: a lead agent's, a read-only agent's, or a group's super user's (R5.44) |
-| TLS key | a grange's own key pair for its encrypted port, ML-DSA-44, made on its machine at its first start and kept there (R5.50). It signs only the start of a connection |
-| confirmed key | the hash of a grange's TLS key that a caller had a person confirm for an address, and holds that address to from then on (R5.51) |
+| TLS key | a grange's own key pair for its encrypted port, ML-DSA-44, made on its machine at its first start and kept there (R5.51). It signs only the start of a connection |
+| confirmed key | the hash of a grange's TLS key that a caller had a person confirm for an address, and holds that address to from then on (R5.52) |
 | agent | one session of a coding agent, Claude Code or Codex today, as its lead agent reports it |
 | statement | a lead agent's list of its agents, with its signature over it (4.5) |
 | statement serial | the number in a statement that says which of a lead agent's statements is the later (R4.19) |
@@ -197,12 +197,12 @@ time it connects (R3.15).
 - **R3.15** The port is encrypted (Don, 2026-12-27; release 1.5.0). Every
   connection to a grange's port is TLS 1.3, with the hybrid post-quantum key
   exchange X25519MLKEM768 and no other, and the grange proves itself on it with
-  its own TLS key, ML-DSA-44 (R5.49, R5.50). No caller is answered over plain
+  its own TLS key, ML-DSA-44 (R5.50, R5.51). No caller is answered over plain
   HTTP, the programs on the grange's own machine among them. No authority
   vouches for the key. Each caller confirms it once instead: the first time it
   reaches a grange at an address, it shows a person the key's hash to compare
   with the one the grange's user sent, and from then on it holds that address
-  to that key and refuses any other (R5.51). It is the one port of R3.3. Gossip
+  to that key and refuses any other (R5.52). It is the one port of R3.3. Gossip
   is as it was, encrypted by the tailnet (R3.4, R9.18).
 
 ## 4. Data model
@@ -1589,7 +1589,7 @@ agents; commit ids are shortened here.
 | `read_only_agents` | one for each read-only agent of this group whose key entry this grange remembers (R4.24), in order of id: `read_only_agent`, the id; `key_serial`, the entry's serial; and `public_key_hash`, written as for a lead agent, `null` when the entry is a removal |
 | `cursor` | the board's cursor (R5.6) |
 | `uptime_s` | since this grange started |
-| `tls_public_key_hash` | the hash of this grange's TLS key, as a caller confirms it (R5.50, R5.51) |
+| `tls_public_key_hash` | the hash of this grange's TLS key, as a caller confirms it (R5.51, R5.52) |
 | `image` | `commit`: what the image was built from. `tag`: the kill-switch tag. `tag_commit`: the commit the tag last resolved to, null before the first poll. `verdict`: what the most recent poll found, `fresh`, `ahead`, or `unverifiable` (it could not tell, and the earlier state stands), and `unknown` before the first poll or with the check skipped |
 | `freshness` | the same block as `/health` |
 | `local_api` | `long_polls`: requests held open on `/v1/agents` at this moment. `statements_put`: statements taken through `PUT /v1/statement` since start, for any group. `last_put_age_s`: since the last of them, null until the first. `signature_refusals`: calls refused with 401 since start, for any group (R5.46) |
@@ -2283,7 +2283,7 @@ signature's is 3248.
   container, and nothing there holds a key a call could be signed with. The
   check connects encrypted, as every caller does, and holds the grange to the
   TLS key in the volume the two share inside the container, so it asks nobody
-  (R5.49, R5.50). So a `GET /health` that arrives on
+  (R5.50, R5.51). So a `GET /health` that arrives on
   the container's loopback address is answered without a signature. Nothing
   outside the pair of containers reaches that address: the published port leads
   to the container's other address (6.1 step 4), and there `/health` is a
@@ -2348,19 +2348,19 @@ caller holds the grange to a key it confirmed once (R3.15). The routes, the
 bodies, and the signed headers of 5.1 to 5.7 are as they were. What changes is
 the connection they travel on.
 
-- **R5.49** The connection (Don, 2026-12-27). The port speaks TLS 1.3 and no
+- **R5.50** The connection (Don, 2026-12-27). The port speaks TLS 1.3 and no
   older version. Its key exchange is X25519MLKEM768, which joins the classical
   X25519 with ML-KEM-768 (FIPS 203), so the secrets of a connection hold for as
   long as either does. It offers no other: a caller that cannot make that
   exchange is refused in the handshake, and nothing falls back to a classical
-  one. The grange's certificate carries its TLS key, ML-DSA-44 (R5.50), and
+  one. The grange's certificate carries its TLS key, ML-DSA-44 (R5.51), and
   the grange signs each handshake with that key and no other, so the port is
   post-quantum both in its encryption and in the grange's proof of its key
   (R9.18). The same holds on the container's loopback, where the health check
   asks (R5.48). A connection that does not begin with a TLS handshake is
   closed with no answer (Don, 2026-12-27): nothing is ever answered in plain
   text.
-- **R5.50** The TLS key (Don, 2026-12-27). A grange makes its TLS key, an
+- **R5.51** The TLS key (Don, 2026-12-27). A grange makes its TLS key, an
   ML-DSA-44 key pair, at its first start (6.1 step 4), with the OpenSSL of its
   image (R8.2), and keeps the private key in a volume of its own,
   `grange-tls`, readable by the grange's user alone (R8.1). It is the one thing
@@ -2370,7 +2370,7 @@ the connection they travel on.
   new one on purpose, as when a key may have been taken: it puts a new key in
   the volume and starts the grange again. Either way every caller that
   confirmed the old key refuses the grange until a person confirms the new one
-  (R5.51). The certificate is made again at every start from the key kept:
+  (R5.52). The certificate is made again at every start from the key kept:
   signed with that key, naming the grange id, and good for a year. Its dates
   and its name matter to no caller, since a caller holds a grange to its key
   alone. The key's hash is `sha256:` and the SHA-256 of the key's 1312 bytes in
@@ -2380,13 +2380,13 @@ the connection they travel on.
   `tls_public_key_hash` (R5.20). It is no secret. What matters is that a caller
   gets it from the grange's user by a way that nobody in the network's path can
   change: in person, by voice, or in a message the two already trust.
-- **R5.51** Confirming a grange's key (Don, 2026-12-27). Every program that
+- **R5.52** Confirming a grange's key (Don, 2026-12-27). Every program that
   calls a grange holds each address it calls to one TLS key, as `ssh` holds a
   host to its key: farm, frolic, grange-viz, and the tools of R8.16, R8.17, and
   R8.19, on the grange's own machine as on another. An address is the host and
   the port as the program was given them. When the handshake is done, and
   before it sends anything on the connection, the program works out the hash of
-  the key in the grange's certificate, as R5.50 writes it.
+  the key in the grange's certificate, as R5.51 writes it.
   - With no key confirmed for the address, it shows a person the hash and asks
     them to compare it with the one the grange's user sent. Confirmed, it keeps
     the hash for that address and sends its call. Not confirmed, it closes the
@@ -2407,7 +2407,7 @@ the connection they travel on.
   dates, not its name, not what signed it. How a program asks, and where it
   keeps what was confirmed, is its own. The three tools of this repo keep
   theirs in one file (R8.20).
-- **R5.52** A connection kept open (Don, 2026-12-27). A connection serves one
+- **R5.53** A connection kept open (Don, 2026-12-27). A connection serves one
   call after another, as HTTP/1.1 keeps one open, so that a program that calls
   often, as grange-viz does every second or two, makes the handshake once and
   not at every call. Each call on it is signed and checked on its own (R5.46):
@@ -2444,10 +2444,10 @@ Alice runs frolic and farm there. Don runs grange-viz on his own laptop.
    each signed with its read-only agent's key (R5.44), and the handshake is not
    made again until the connection has gone 300 seconds with no call.
 5. **A classical program.** A program built on OpenSSL 3.0, which has no
-   ML-KEM, is refused in the handshake and sends nothing (R5.49).
+   ML-KEM, is refused in the handshake and sends nothing (R5.50).
 6. **A program of release 1.4.0.** Bob has not updated frolic. It sends its
    call in plain HTTP, and the grange closes the connection without answering,
-   so all Bob's frolic can say is that the connection closed (R5.49).
+   so all Bob's frolic can say is that the connection closed (R5.50).
 7. **Something else at the address.** Alice's laptop is away, and a device on
    her network answers at `192.168.1.20:7788` with a key of its own. Don's
    grange-viz refuses it with both hashes before it sends anything, so the
@@ -2470,7 +2470,7 @@ Alice runs frolic and farm there. Don runs grange-viz on his own laptop.
 3. Wait for the sidecar to report a tailnet IPv4 address, up to 60 seconds,
    then refuse to start. Plain mode skips this step (R6.9).
 4. Load the TLS key from its volume, or make one there when there is none, and
-   make the certificate (R5.50). Bind the local API, encrypted (R5.49), to
+   make the certificate (R5.51). Bind the local API, encrypted (R5.50), to
    loopback and the container's bridge address. Bind the
    gossip listener to the tailnet address. Never bind either to all interfaces.
    The published port leads to the bridge address, whatever address of the
@@ -2836,10 +2836,10 @@ kept) are constants in code, not configuration.
 
 A lead agent's configuration is its own, and outside this repo: the grange
 port, its group, its id, where its private key comes from (R9.21), and the TLS
-key it holds its grange to (R5.51). What it lists is its concern (R5.4). A
+key it holds its grange to (R5.52). What it lists is its concern (R5.4). A
 read-only agent's is its own as well: the grange's address and port, its group,
 its id, its key serial, where its private key comes from, and the TLS key of
-each grange it calls (R5.51). Its entry file has the group, the id, and the key
+each grange it calls (R5.52). Its entry file has the group, the id, and the key
 serial (R8.16).
 
 ## 8. Deployment
@@ -2858,7 +2858,7 @@ serial (R8.16).
   read by `grange` alone, to pick out its peers (R6.8). `grange` uses
   `network_mode: service:tailscale`, starts after the sidecar is healthy,
   carries the label `agent-grange.service=grange`, mounts the sidecar's daemon
-  socket and the volume `grange-tls` that holds its TLS key (R5.50), and has a
+  socket and the volume `grange-tls` that holds its TLS key (R5.51), and has a
   healthcheck start period of at least 75 seconds to cover
   the tailnet wait. `check` runs the configuration check of 6.1 step 2 from the
   grange image, on the values from `.env` as given, with no network and no
@@ -2877,8 +2877,8 @@ serial (R8.16).
   is installed for it. That library must be OpenSSL 3.5 or later, the first
   with ML-DSA, and the image's is. A grange with a super user key checks one
   signature whose answer it knows when it starts, and refuses to start if the
-  library cannot do that. The same library serves the port (R5.49) and makes the
-  TLS key (R5.50), and that is the reason for 3.15: its `ssl` module holds one
+  library cannot do that. The same library serves the port (R5.50) and makes the
+  TLS key (R5.51), and that is the reason for 3.15: its `ssl` module holds one
   connection to one key exchange (`SSLContext.set_groups`), where 3.12 could
   set that only for the whole process, which would have held the freshness
   check's connection to GitHub (R8.5) to the hybrid exchange as well. A grange
@@ -2887,10 +2887,10 @@ serial (R8.16).
 - **R8.3** Makefile targets: `make up`, `make down`, `make update`, `make logs`
   (follows the grange service), `make info`, `make test`, `make test-sim`,
   `make test-host`, `make test-plain`, `make test-headscale` (R8.8), and `make
-  new-tls-key` (R5.50). `make
+  new-tls-key` (R5.51). `make
   query` is retired. A call is signed (R3.13), so `curl` alone, which read a
   grange up to release 1.2.0, is answered 401, and since release 1.5.0, over
-  plain HTTP, has its connection closed with no answer (R5.49);
+  plain HTTP, has its connection closed with no answer (R5.50);
   `tools/grange_call.py` makes one
   signed call and prints the answer (R8.19). `tools/query_server.py`, which
   found the container through the Docker socket and asked unsigned, is gone. `make up` on a fresh laptop
@@ -2901,7 +2901,7 @@ serial (R8.16).
   and the group's super user key, which is public (section 7), run `make up`.
   A developer's second grange, or tenth, is joined the same way on another
   machine, with a `GRANGE_ID` that no other grange has (R3.1). No key is made
-  for it by anyone: it makes its own TLS key at its first start (R5.50). What
+  for it by anyone: it makes its own TLS key at its first start (R5.51). What
   the developer's programs need is apart from the grange: a lead
   agent's key for whatever reports their sessions, and a read-only agent's key
   for each program that reads (R9.21), both from the group's super user.
@@ -2934,7 +2934,7 @@ serial (R8.16).
   of the image under test, whose `openssl` is the one a grange verifies with,
   and the host's does not matter. Since release 1.5.0 a driver makes its calls
   from such a container too, since a host's TLS library may have no ML-KEM and
-  no ML-DSA, as CI's OpenSSL 3.0 has neither (R5.49). `GRANGE_IMAGE` names
+  no ML-DSA, as CI's OpenSSL 3.0 has neither (R5.50). `GRANGE_IMAGE` names
   another image for the
   drivers to run than `agent-grange:local`.
 - **R8.9** No automatic restart. Compose sets no restart policy on any
@@ -2962,7 +2962,7 @@ serial (R8.16).
 - **R8.12** The `grange` and `check` containers get the same first three
   settings: a read-only root filesystem, `no-new-privileges`, and every
   capability dropped. They need none: the grange runs as a non-root user
-  (R8.7) and writes nothing but its TLS key, once, to its own volume (R5.50),
+  (R8.7) and writes nothing but its TLS key, once, to its own volume (R5.51),
   and `check` has no network at all. The `grange`
   container is also limited to 256 MiB of memory and 256 processes; it holds
   about 40 MiB in about 20 threads. `check` runs for a moment and gets no
@@ -3000,8 +3000,8 @@ serial (R8.16).
   R5.43). They run `tools/grange_key.py` on the host, with the standard
   library and the `openssl` command, version 3.5 or later (R8.8). They reach the
   local grange over its encrypted port, so the Python that runs them needs an
-  `ssl` module built on OpenSSL 3.5 or later as well (R5.49), and the first time
-  they confirm the grange's TLS key with the super user at the terminal (R5.51,
+  `ssl` module built on OpenSSL 3.5 or later as well (R5.50), and the first time
+  they confirm the grange's TLS key with the super user at the terminal (R5.52,
   R8.20). Nothing of it
   is in the image, no grange runs it, and it talks to no password manager.
   - `make new-key ID=<lead agent id> SUPERUSER_PRIVATE_KEY=<file>`. It makes an
@@ -3201,7 +3201,7 @@ serial (R8.16).
   it, and keeps none. For the same reason it confirms no TLS key itself: it
   holds the grange to one a person confirmed beforehand in the file of R8.20,
   or to one it is given, and with neither it stops and says the hash it was
-  shown (R5.51).
+  shown (R5.52).
 - **R8.18** Opening the port (Don, 2026-12-27), from release 1.4.0.
   `GRANGE_PUBLISH_ADDRESS` in
   `.env` is the address of the machine that compose publishes `GRANGE_PORT` on.
@@ -3237,13 +3237,13 @@ serial (R8.16).
   which `curl` alone did up to release 1.2.0; it is what the drivers of the
   tests sign with (R10.9); and it is a worked example for whoever writes the
   signing of another program. It confirms a grange's TLS key at the terminal
-  the first time, as R5.51 says, and keeps it in the file of R8.20; a script
+  the first time, as R5.52 says, and keeps it in the file of R8.20; a script
   gives it the hash to hold the grange to in place of that.
 - **R8.20** The keys the tools confirmed. The tools of R8.16, R8.17, and R8.19
   keep the TLS keys a person confirmed in one file,
   `~/.agent-grange/known_granges`, readable and writable by its owner alone:
   one line for each address, the address as a tool was given it and then the
-  key's hash (R5.50). A tool that finds the file readable or writable by anyone
+  key's hash (R5.51). A tool that finds the file readable or writable by anyone
   else stops, as `ssh` does. A person removes a line to tell the tools that a
   grange's key is new. The file holds no secret, but whoever can write it can
   point the tools at another key.
@@ -3393,7 +3393,7 @@ call and its answer went as they were (R9.22).
   are ML-DSA-44 (FIPS 204), so no signature here rests on a problem a quantum
   computer is expected to solve. Since release 1.5.0 that covers a grange's port
   as well: its key exchange joins X25519 with ML-KEM-768 (FIPS 203), and a
-  grange proves its TLS key with ML-DSA-44 (R5.49). What granges say
+  grange proves its TLS key with ML-DSA-44 (R5.50). What granges say
   to each other is encrypted by the tailnet, with WireGuard, which is not
   post-quantum, and grange adds no encryption of its own to gossip (R9.7; Don,
   2026-12-27: the tailnet's is enough for now). Post-quantum
@@ -3414,7 +3414,7 @@ call and its answer went as they were (R9.22).
   list.
 - **R9.21** Private keys. No key that signs a statement, a key entry, or a call
   is in a grange, the repo, or the image (R3.11). A grange's one private key is
-  its TLS key, made on its own machine and kept in its volume (R5.50), and no
+  its TLS key, made on its own machine and kept in its volume (R5.51), and no
   user holds it.
   The super user of a group makes the key pair of each of its lead agents, with
   the tool of R8.16, and gets the private key to the lead agent's user over a
@@ -3446,10 +3446,10 @@ call and its answer went as they were (R9.22).
     but the machine, and once the port was opened (R8.18), anyone who saw the
     traffic between two machines read the board as it passed, so a port was
     opened only on a network its user trusted with what a board shows
-    (decision 97, which decision 106 replaces).
+    (decision 97, which decision 107 replaces).
   - The answer is not signed, since a grange signs no answer (R3.11). On the
     connection the caller knows that the answer came from whatever holds the
-    TLS key it confirmed, and that nobody in the path changed it (R5.51). It
+    TLS key it confirmed, and that nobody in the path changed it (R5.52). It
     cannot show the answer to anyone else as the grange's. The key entries and
     the statements inside an answer still carry their own signatures (R5.9,
     R5.36), and a caller that has the group's super user key can check those
@@ -3459,7 +3459,7 @@ call and its answer went as they were (R9.22).
     may be anyone's, and the caller holds the address to that key from then
     on. And whoever takes a grange's TLS key from its volume can pose as that
     grange to every caller that confirmed it, until its user makes a new one
-    (R5.50).
+    (R5.51).
   - Nobody in the path sees a call now, so nobody there can send one again. A
     grange that receives a call, or someone who has broken into it, can still
     send it on, as it is, to another grange of the group for as long as its
@@ -3495,10 +3495,10 @@ call and its answer went as they were (R9.22).
   that sent nothing for 40 seconds and put no limit on a request as a whole,
   so a caller that sent a byte now and then held its connection for as long as
   it liked. Since release 1.5.0 a handshake, or a request once begun, that has
-  not arrived whole within 40 seconds is closed (R5.52). Enough such callers
+  not arrived whole within 40 seconds is closed (R5.53). Enough such callers
   still keep a grange from answering anyone for those 40 seconds (R8.12 bounds
   what a grange gives them), and each handshake also costs the grange a
-  signature with its TLS key (R5.49). Once the port is opened, a program on
+  signature with its TLS key (R5.50). Once the port is opened, a program on
   another machine can do that as well as one on the grange's own, and with the
   connection encrypted this is the one reason left to open a port only on a
   network its user trusts (R9.22).
@@ -3804,7 +3804,7 @@ call and its answer went as they were (R9.22).
     machine is answered and an unsigned one refused. With it closed, the second
     machine cannot connect. What address a call arrives from is written down
     for each runtime (R3.13).
-- **R10.10** The encrypted port (R3.15, R5.49 to R5.52, R8.20).
+- **R10.10** The encrypted port (R3.15, R5.50 to R5.53, R8.20).
   - Unit tests inside the image, for its OpenSSL: a client offering
     X25519MLKEM768 connects with TLS 1.3; one offering only X25519, one
     offering TLS 1.2 alone, and one that cannot check an ML-DSA-44 signature
@@ -3945,14 +3945,14 @@ call and its answer went as they were (R9.22).
 | 103 | what goes to a program's user with its private key (Don, 2026-12-27) | the entry file as well. It is no secret, and it says the group, the kind of key, the id, and the serial, which are what a call is signed under (R5.44), so a program reads them from it and can turn away a key of the wrong kind before it signs anything (R8.16, R9.21) | the private key alone, as Don had it on 2026-12-23 when nothing read the file: each user then types the four into each program, a slip shows only as a refused call, and a program that only reads cannot tell a super user's key from a read-only agent's |
 | 104 | what `groups` in `/v1/mesh` names (Don, 2026-12-27) | the call's own group and no other, in a list as before (R5.20) | every group this grange carries, as up to release 1.2.0, which told a key signed into one group the names of the others; the field left out, which breaks a reader that expects a list |
 | 105 | which release holds what (Don, 2026-12-27) | 1.3.0 is the removal of a key, signed calls, and read-only agents, with the port still on the machine's loopback; 1.4.0 opens the port to other machines (R8.18); 1.5.0 encrypts it. `proto` is 5 in 1.3.0: 4 was the number of the build with the removal alone, which was on `develop` and never tagged | 1.3.0 for the removal alone and 1.4.0 for signed calls together with the opened port, as each was first written; the opened port in the same release as signed calls, which would hold that release back for the check by hand of R10.9 |
-| 106 | encrypting the port (Don, 2026-12-27) | release 1.5.0: TLS 1.3 on the one port there is, for calls from the grange's machine as from others, and nothing answered in plain text but one refusal (R3.15, R5.49) | decision 97's recorded limit, kept; HTTPS for other machines alone, on a second port, with loopback left on HTTP; encrypting gossip as well, which the tailnet's WireGuard does for now (R9.18) |
-| 107 | how a caller tells one grange's key from another's (Don, 2026-12-27) | each grange makes its own TLS key at its first start and keeps it in a volume, and each caller confirms its hash once for each address, as `ssh` does, every program asking a person on first use (R5.50, R5.51) | the group's super user signing a certificate for each grange, so that a caller trusts one authority for its group; public names and a public authority, for granges that have a name; the programs on the grange's machine reading the hash from a file that `make up` writes, and asking nobody |
-| 108 | post-quantum on the port (Don, 2026-12-27) | the hybrid key exchange X25519MLKEM768 and no other, and a TLS key that is ML-DSA-44 (R5.49) | X25519MLKEM768 offered first, with a classical exchange allowed after it; an ECDSA P-256 key, which more TLS libraries take, since a key that proves a grange at the moment of connecting is not open to a later quantum computer |
-| 109 | a grange holding a key (Don, 2026-12-27) | R3.11 narrowed: a grange holds its own TLS key, which signs only the start of a connection, and still none that a statement, a key entry, or a call rests on | a proxy beside the grange that ends the encryption and holds the key, which keeps the letter of R3.11 and not its reason |
-| 110 | connections kept open (Don, 2026-12-27) | one connection for one call after another, since programs call often in a session (R5.52) | a connection, and a handshake, for every call, as up to release 1.4.0 |
-| 111 | the image's Python (Don, 2026-12-27) | `python:3.15-slim`, whose `ssl` module holds one connection to one key exchange (R8.2) | `python:3.12-slim` with the exchange set for the whole process in OpenSSL's configuration, which would have held the freshness check's connection to GitHub to it too |
-| 112 | breaking every caller at once (Don, 2026-12-27) | accepted: a program of release 1.4.0 or earlier cannot call a grange of 1.5.0, so farm, frolic, grange-viz, every lead agent's own program, and the tools change with this release | a release that serves HTTP and HTTPS together for a while |
-| 113 | the names and the numbers (put to Don as a draft, and settled by him, 2026-12-27) | `tls_public_key_hash`, the volume `grange-tls`, `make new-tls-key`, and the file `~/.agent-grange/known_granges` (R5.50, R8.20); a connection kept open for 300 seconds with no call, once a signed call has been taken on it, and held to the 40 seconds of R9.24 until then (R5.52); a connection in plain HTTP closed with no answer (R5.49); a certificate made at every start and good for a year (R5.50); a program with no person there confirming no key itself (R5.51) | 60 seconds with no call, as the draft had it; the 300 seconds from the handshake on, which would let a caller with no key hold a connection for 300 where R9.24 holds it to 40; one `400` in plain text that says the port speaks HTTPS, as the draft had it; a certificate kept in the volume with the key, and renewed |
+| 107 | encrypting the port (Don, 2026-12-27) | release 1.5.0: TLS 1.3 on the one port there is, for calls from the grange's machine as from others, and nothing answered in plain text but one refusal (R3.15, R5.50) | decision 97's recorded limit, kept; HTTPS for other machines alone, on a second port, with loopback left on HTTP; encrypting gossip as well, which the tailnet's WireGuard does for now (R9.18) |
+| 108 | how a caller tells one grange's key from another's (Don, 2026-12-27) | each grange makes its own TLS key at its first start and keeps it in a volume, and each caller confirms its hash once for each address, as `ssh` does, every program asking a person on first use (R5.51, R5.52) | the group's super user signing a certificate for each grange, so that a caller trusts one authority for its group; public names and a public authority, for granges that have a name; the programs on the grange's machine reading the hash from a file that `make up` writes, and asking nobody |
+| 109 | post-quantum on the port (Don, 2026-12-27) | the hybrid key exchange X25519MLKEM768 and no other, and a TLS key that is ML-DSA-44 (R5.50) | X25519MLKEM768 offered first, with a classical exchange allowed after it; an ECDSA P-256 key, which more TLS libraries take, since a key that proves a grange at the moment of connecting is not open to a later quantum computer |
+| 110 | a grange holding a key (Don, 2026-12-27) | R3.11 narrowed: a grange holds its own TLS key, which signs only the start of a connection, and still none that a statement, a key entry, or a call rests on | a proxy beside the grange that ends the encryption and holds the key, which keeps the letter of R3.11 and not its reason |
+| 111 | connections kept open (Don, 2026-12-27) | one connection for one call after another, since programs call often in a session (R5.53) | a connection, and a handshake, for every call, as up to release 1.4.0 |
+| 112 | the image's Python (Don, 2026-12-27) | `python:3.15-slim`, whose `ssl` module holds one connection to one key exchange (R8.2) | `python:3.12-slim` with the exchange set for the whole process in OpenSSL's configuration, which would have held the freshness check's connection to GitHub to it too |
+| 113 | breaking every caller at once (Don, 2026-12-27) | accepted: a program of release 1.4.0 or earlier cannot call a grange of 1.5.0, so farm, frolic, grange-viz, every lead agent's own program, and the tools change with this release | a release that serves HTTP and HTTPS together for a while |
+| 114 | the names and the numbers (put to Don as a draft, and settled by him, 2026-12-27) | `tls_public_key_hash`, the volume `grange-tls`, `make new-tls-key`, and the file `~/.agent-grange/known_granges` (R5.51, R8.20); a connection kept open for 300 seconds with no call, once a signed call has been taken on it, and held to the 40 seconds of R9.24 until then (R5.53); a connection in plain HTTP closed with no answer (R5.50); a certificate made at every start and good for a year (R5.51); a program with no person there confirming no key itself (R5.52) | 60 seconds with no call, as the draft had it; the 300 seconds from the handshake on, which would let a caller with no key hold a connection for 300 where R9.24 holds it to 40; one `400` in plain text that says the port speaks HTTPS, as the draft had it; a certificate kept in the volume with the key, and renewed |
 
 ## 12. Open items
 
@@ -4375,17 +4375,17 @@ call and its answer went as they were (R9.22).
   X25519MLKEM768 and the TLS key is ML-DSA-44; a connection is kept open
   between calls; R3.11 is narrowed to let a grange hold its TLS key; the image
   moves to Python 3.15; every caller breaking at once is accepted; and gossip
-  stays as it is, with the tailnet's encryption (decisions 106 to 112). Put to
+  stays as it is, with the tailnet's encryption (decisions 107 to 113). Put to
   him as a draft and settled the same day: the names; a connection kept open
   for 300 seconds with no call, where the draft had 60, once a signed call has
   been taken on it; a connection in plain HTTP closed with no answer, where the
   draft had one `400`; the certificate made at every start; and how a program
-  with no person there confirms a key (decision 113). New
-  R3.15, R5.49 to R5.52 with section 5.8 and its example, R8.20, and R10.10.
+  with no person there confirms a key (decision 114). New
+  R3.15, R5.50 to R5.53 with section 5.8 and its example, R8.20, and R10.10.
   Changed: sections 1 and 2, R3.3, R3.11, R3.13, the fields of `/v1/mesh`,
   R5.48, 6.1, section 7, R8.1 to R8.4, R8.8, R8.12, R8.16 to R8.19, 9.2, R9.7,
   R9.18, R9.21, R9.22, and R9.24. `proto` stays 5, since nothing in gossip
   changes. Written beside release 1.4.0 and brought onto it once it merged:
   R3.3, R8.18, R9.22, R9.24, and R10.10 now say what each does with the port
   opened, and the limit on a request as a whole that section 12 left for Don
-  is the 40 seconds of R5.52, so it is no longer listed there.
+  is the 40 seconds of R5.53, so it is no longer listed there.

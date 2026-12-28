@@ -1,16 +1,16 @@
 """The encrypted port (R3.15, 5.8): a grange's TLS key, the certificate made
 from it, the server's side of a connection and a caller's.
 
-The key is ML-DSA-44 (R5.50). The grange makes it at its first start with the
+The key is ML-DSA-44 (R5.51). The grange makes it at its first start with the
 image's `openssl` command and keeps it in its volume, and nothing else it
 keeps. The certificate is made again at every start, held in memory, and
 says nothing a caller goes by: a caller holds a grange to the key's hash, as
-`ssh` holds a host to its key (R5.51), so the certificate is never checked
+`ssh` holds a host to its key (R5.52), so the certificate is never checked
 against an authority, a name, or a date.
 
 A connection is TLS 1.3 with the key exchange X25519MLKEM768 and no other,
 and the grange proves its key with an ML-DSA-44 signature and no other
-(R5.49). No session ticket is given, so every connection proves the key again.
+(R5.50). No session ticket is given, so every connection proves the key again.
 
 This module is also what the repo's own callers use, the health check and the
 tools: the hash of the key a certificate carries, and a connection held to
@@ -31,9 +31,9 @@ from typing import Callable, Optional
 DIRECTORY = Path("/var/lib/grange-tls")      # the volume `grange-tls` (R8.1)
 PRIVATE_KEY_NAME = "tls_private_key.pem"
 PUBLIC_KEY_NAME = "tls_public_key.der"       # the public half, as SubjectPublicKeyInfo
-GROUP = "X25519MLKEM768"                     # R5.49: ML-KEM-768 (FIPS 203) joined with X25519
-SIGALG = "mldsa44"                           # R5.49: ML-DSA-44 (FIPS 204)
-CERTIFICATE_DAYS = 365                       # R5.50: a year; no caller looks at it
+GROUP = "X25519MLKEM768"                     # R5.50: ML-KEM-768 (FIPS 203) joined with X25519
+SIGALG = "mldsa44"                           # R5.50: ML-DSA-44 (FIPS 204)
+CERTIFICATE_DAYS = 365                       # R5.51: a year; no caller looks at it
 HASH_PREFIX = "sha256:"
 KEY_BYTES = 1312
 
@@ -65,7 +65,7 @@ def raw_key(spki: bytes) -> Optional[bytes]:
 
 
 def key_hash(raw: bytes) -> str:
-    """R5.50: `sha256:` and the SHA-256 of the key's bytes, as R5.34 writes a key's hash."""
+    """R5.51: `sha256:` and the SHA-256 of the key's bytes, as R5.34 writes a key's hash."""
     return HASH_PREFIX + hashlib.sha256(raw).hexdigest()
 
 
@@ -129,7 +129,7 @@ def hash_of_certificate(der: Optional[bytes]) -> Optional[str]:
 def _openssl(*args: str) -> bytes:
     command = shutil.which("openssl")
     if command is None:
-        raise TlsError("there is no `openssl` command to make the TLS key with (R5.50)")
+        raise TlsError("there is no `openssl` command to make the TLS key with (R5.51)")
     done = subprocess.run([command, *args], capture_output=True, timeout=60)
     if done.returncode != 0:
         said = done.stderr.decode("utf-8", "replace").strip().splitlines()
@@ -166,7 +166,7 @@ def public_key_hash(directory: Path) -> str:
 
 def load_key(directory: Path) -> tuple:
     """(the private key file, the key's hash, whether it was made now). A
-    directory with no key gets one (R5.50). One whose key others can read, or
+    directory with no key gets one (R5.51). One whose key others can read, or
     whose two halves do not belong together, is refused: `make new-tls-key`
     makes a new pair."""
     private, public = directory / PRIVATE_KEY_NAME, directory / PUBLIC_KEY_NAME
@@ -174,7 +174,7 @@ def load_key(directory: Path) -> tuple:
     if not private.exists():
         if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
             raise TlsError(f"{directory} is not a directory this grange can write its TLS key to; "
-                           f"the volume grange-tls is mounted there (R5.50)")
+                           f"the volume grange-tls is mounted there (R5.51)")
         make_key(directory)
         made = True
     if private.stat().st_mode & 0o077:
@@ -189,7 +189,7 @@ def load_key(directory: Path) -> tuple:
 
 
 def make_certificate(private: Path, grange_id: str) -> bytes:
-    """R5.50: a certificate in PEM, signed with the key itself, naming the
+    """R5.51: a certificate in PEM, signed with the key itself, naming the
     grange, good for a year."""
     return _openssl("x509", "-new", "-key", str(private), "-subj", f"/CN={grange_id}",
                     "-days", str(CERTIFICATE_DAYS))
@@ -214,7 +214,7 @@ def _load_chain(context: ssl.SSLContext, certificate: bytes, private: Path) -> N
 
 
 def server_context(private: Path, certificate: bytes) -> ssl.SSLContext:
-    """R5.49: TLS 1.3 alone, X25519MLKEM768 alone, ML-DSA-44 alone, no
+    """R5.50: TLS 1.3 alone, X25519MLKEM768 alone, ML-DSA-44 alone, no
     session tickets."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     if not hasattr(context, "set_groups") or not hasattr(context, "set_server_sigalgs"):
@@ -251,7 +251,7 @@ def setup(directory: Path, grange_id: str) -> Held:
 # ---------------------------------------------------------------------- a caller
 
 def client_context() -> ssl.SSLContext:
-    """A caller's side (R5.51): TLS 1.3, X25519MLKEM768 where this Python can
+    """A caller's side (R5.52): TLS 1.3, X25519MLKEM768 where this Python can
     be held to it (on an older one OpenSSL 3.5 offers it first anyway), and
     no check of the certificate itself: the key's hash is checked instead,
     once the handshake is done."""

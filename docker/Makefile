@@ -49,7 +49,7 @@ git-status:
 	@echo "  token        $(if $(GITHUB_TOKEN),set,unset)"
 	@echo "----------------------------------------"
 
-# The hash of the grange's TLS key (R5.50): what a caller compares with the one it is shown on its first
+# The hash of the grange's TLS key (R5.51): what a caller compares with the one it is shown on its first
 # connection, and what the grange's user sends to whoever calls it from another machine.
 TLS_KEY_LINE = docker compose exec -T grange python3 /app/tls_key.py
 
@@ -71,7 +71,7 @@ info: git-status    ## just the summary, and the TLS key's hash when the grange 
 update: git-status  ## what to run when a container reports it is out of date
 	git pull --ff-only
 	$(MAKE) up
-new-tls-key: git-status  ## a new TLS key for the running grange; every caller must confirm it again (R5.50)
+new-tls-key: git-status  ## a new TLS key for the running grange; every caller must confirm it again (R5.51)
 	@$(TLS_KEY_LINE) new >/dev/null || { echo "the grange must be running: make up"; exit 1; }
 	docker compose restart grange
 	docker compose up -d --wait

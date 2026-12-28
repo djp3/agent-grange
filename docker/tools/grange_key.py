@@ -32,7 +32,7 @@ to the agent's user, and deleting the key here, is for the super user to do.
 
 The local grange's port is encrypted (R3.15). The first time the tool
 reaches it, it asks the super user at the terminal to confirm the grange's TLS
-key, and keeps it in ~/.agent-grange/known_granges (R5.51, R8.20).
+key, and keeps it in ~/.agent-grange/known_granges (R5.52, R8.20).
 
 Host-side, Python 3.9 or later built on OpenSSL 3.5 or later, the standard
 library, and the `openssl` command, version 3.5 or later (R8.8). Nothing of it
@@ -323,8 +323,8 @@ class Known:
 class Grange:
     """A grange's local API, as far as the tools need it. Every call is
     signed (R5.44), with the key `signing` names, on one connection kept open
-    from call to call (R5.52) and held to the grange's TLS key as `holder`
-    says (R5.51)."""
+    from call to call (R5.53) and held to the grange's TLS key as `holder`
+    says (R5.52)."""
 
     def __init__(self, url: str, signing: Optional[Signing] = None, holder: Optional[Holder] = None):
         self.url = url.rstrip("/")
@@ -378,7 +378,7 @@ class Grange:
                     raise Stop(f"the grange at {self.url} did not make an encrypted connection ({e}). A grange of "
                                f"release 1.4.0 or earlier serves plain HTTP, and this tool needs one of 1.5.0 or "
                                f"later; and this Python is built on {ssl.OPENSSL_VERSION}, where OpenSSL 3.5 or "
-                               f"later is needed for its key exchange (R5.49)") from None
+                               f"later is needed for its key exchange (R5.50)") from None
                 return None, None
             try:
                 return answer.status, (json.loads(raw) if raw else None)
@@ -785,7 +785,7 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the grange's .env")
         p.add_argument("--grange-url", help="the local grange's API (default: https://127.0.0.1 and GRANGE_PORT)")
         p.add_argument("--tls-key-hash", metavar="HASH",
-                       help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.51)")
+                       help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.52)")
         p.add_argument("--no-put", action="store_true", help="write the entry file and put nothing")
         p.add_argument("--superuser-passphrase-from", metavar="SOURCE",
                        help="for running unattended: where openssl reads that passphrase, as env:NAME or file:PATH")

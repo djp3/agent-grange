@@ -9,8 +9,8 @@ It asks on the container's loopback address, and holds no key a call could be
 signed with. That is the one call a grange answers without a signature
 (R5.48): the published port leads to the container's other address, where
 /health is a signed call like any other. It connects encrypted, as every
-caller does (R5.49), and holds the grange to the TLS key in the volume the two
-share, so it asks nobody (R5.50, R5.51).
+caller does (R5.50), and holds the grange to the TLS key in the volume the two
+share, so it asks nobody (R5.51, R5.52).
 """
 import json
 import os

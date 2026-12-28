@@ -269,7 +269,7 @@ class ToolCase(unittest.TestCase):
     for the run, and for each test a `.env`, a place for keys, and an
     in-process grange. Every key file is under that directory, every run of a
     tool is told that `.env`, that place, and that grange, and no other. The
-    grange's port is encrypted with a TLS key made for the run (R5.49), and
+    grange's port is encrypted with a TLS key made for the run (R5.50), and
     HOME is a directory of the run's whose known_granges holds that key for
     the grange's address, as if somebody had confirmed it (R8.20)."""
 

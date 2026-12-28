@@ -7,7 +7,7 @@ itself. Startup, per requirements 6.1:
   2. read configuration; a missing or invalid GRANGE_ID refuses (exit 78)
   3. tailnet mode only: wait up to 60 s for the sidecar's tailnet IPv4
   4. load the TLS key from its volume, or make it, and make the certificate
-     (R5.50); bind the local API, encrypted (R5.49), to loopback and the
+     (R5.51); bind the local API, encrypted (R5.50), to loopback and the
      container's bridge address, and the gossip listener to its one address;
      never to all interfaces
   5. discovery once, then repairs with up to FANOUT peers, at most 5 s
@@ -111,7 +111,7 @@ def main() -> None:
         identity = discovery.is_grange           # R5.13: the device must carry TS_TAG
         resolve = None
 
-    # 4. the TLS key, made at the first start and kept in its volume (R5.50)
+    # 4. the TLS key, made at the first start and kept in its volume (R5.51)
     try:
         held = tls.setup(tls.DIRECTORY, cfg.grange_id)
     except tls.TlsError as e:
