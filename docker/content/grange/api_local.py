@@ -299,6 +299,10 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
                 caller = calls.check(app.store, self.headers, self.command, target, body)
             except Refusal as refusal:
                 app.stats.signature_refused()
+                sends_one = self.command in ("PUT", "DELETE", "POST") or "Transfer-Encoding" in self.headers
+                if refusal.reason == calls.SIGNATURE_INVALID and no_length is not None and sends_one:
+                    # A caller that signed the body it sent is told why this grange has another text.
+                    refusal.message += f"; no body was read from this call: {no_length}"
                 return self.send_json(refusal.status, refusal.body(), headers=calls.CHALLENGE,
                                       close=no_length is not None)
             allowed = ROUTES.get(path)

@@ -2548,6 +2548,23 @@ class HttpRoutesTest(Http):
                 self.assert_refusal(self.put_without_a_length(path, chunked), "malformed")
                 self.assert_not_signed(self.put_without_a_length(path, chunked, signed=False), "call_not_signed")
 
+    def test_a_body_that_was_signed_and_came_with_no_length_is_said(self):
+        """R5.45, R5.46: the signature is over the body, and none was read, so
+        it does not check. The refusal says that too, and says it of no call
+        that has no body to send."""
+        boss = as_superuser(self.boss)
+        for chunked, words in ((True, "chunked bodies are not supported"), (False, "Content-Length is required")):
+            headers = list(boss.signer.call_headers(boss.caller, self.store.now_ms(), "PUT", "/v1/key", b"{}").items())
+            if chunked:
+                headers.append(("Transfer-Encoding", "chunked"))
+            answer = self.exchange("PUT", "/v1/key", headers, b"2\r\n{}\r\n0\r\n\r\n" if chunked else b"")
+            self.assert_not_signed(answer, "signature_invalid")
+            self.assertIn(words, answer[1]["error"])
+        headers = boss.signer.call_headers(boss.caller, self.store.now_ms(), "GET", "/version").items()
+        answer = self.exchange("GET", "/health", headers)
+        self.assert_not_signed(answer, "signature_invalid")
+        self.assertNotIn("Content-Length", answer[1]["error"])
+
     def test_put_v1_farm_is_gone(self):
         """5.1, and step 7 of 4.6: a process with no key asks for the board,
         401, `call_not_signed`, and puts a list of agents to `PUT /v1/farm`,
