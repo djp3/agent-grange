@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""The grange's TLS key, from the Makefile (R5.51), run inside the grange's
-container as its user:
+"""The grange's TLS key, from the Makefile (R5.51), run as the grange's user:
+`hash` inside its container, and `new` in one of its own with the grange's
+volume, since a grange that refuses its key at start has none running:
 
   python3 /app/tls_key.py hash   print the hash a caller confirms
   python3 /app/tls_key.py new    put a new key pair in the volume; the grange

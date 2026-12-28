@@ -346,6 +346,34 @@ class PortTest(Directory):
         self.assertTrue(answer.will_close)
 
 
+MAKEFILE = Path(__file__).resolve().parent.parent / "Makefile"           # not in the image
+
+
+@unittest.skipUnless(MAKEFILE.is_file() and shutil.which("make"), "the Makefile and `make` are on the host")
+class NewTlsKeyTargetTest(unittest.TestCase):
+    """R5.51: `make new-tls-key` is what a grange that refuses its key at start
+    says to run, so it asks nothing of the grange's own container, which is
+    then not running. `make -n` prints the commands and runs none of them."""
+
+    def commands(self, **env) -> list:
+        given = {name: value for name, value in os.environ.items() if name != "COMPOSE_PROJECT_NAME"}
+        done = subprocess.run(["make", "-n", "-C", str(MAKEFILE.parent), "new-tls-key", "GITHUB_TOKEN=unused"],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True,
+                              env=dict(given, GIT_OPTIONAL_LOCKS="0", **env))
+        return done.stdout.splitlines()
+
+    def test_the_key_is_made_in_a_container_of_its_own_with_the_granges_volume(self):
+        for env, volume in (({}, "agent-grange_grange-tls"), ({"COMPOSE_PROJECT_NAME": "lab"}, "lab_grange-tls")):
+            lines = self.commands(**env)
+            made = [n for n, line in enumerate(lines) if "tls_key.py new" in line]
+            self.assertEqual(len(made), 1, lines)
+            self.assertIn("docker compose run --rm --no-deps", lines[made[0]])
+            self.assertIn(f"-v {volume}:/var/lib/grange-tls", lines[made[0]])
+            self.assertFalse([line for line in lines[:made[0] + 1] if "compose exec" in line], lines)
+            started = [n for n, line in enumerate(lines) if line.startswith("docker compose up -d --wait")]
+            self.assertTrue(started and started[0] > made[0], lines)     # and the grange starts with it
+
+
 @needs_tls
 class ServerContextTest(Directory):
     def test_without_the_ssl_of_python_3_15_the_grange_refuses_to_start(self):

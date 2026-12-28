@@ -2389,7 +2389,9 @@ the connection they travel on.
   (R8.12): a restart, `make update`, and a new image keep it. A grange whose
   volume is gone makes a new key at its next start. `make new-tls-key` makes a
   new one on purpose, as when a key may have been taken: it puts a new key in
-  the volume and starts the grange again. Either way every caller that
+  the volume and starts the grange again. It works whether the grange is
+  running or not, since a grange whose key others can read, is of another
+  kind, or has lost its public half refuses to start and says to run it. Either way every caller that
   confirmed the old key refuses the grange until a person confirms the new one
   (R5.52). The certificate is made again at every start from the key kept:
   signed with that key, naming the grange id, and good for a year. Its dates
