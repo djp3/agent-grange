@@ -3616,7 +3616,10 @@ for that reason.
     Docker Engine on Linux. With the port opened, a signed call from a second
     machine is answered and an unsigned one refused. With it closed, the second
     machine cannot connect. What address a call arrives from is written down
-    for each runtime (R3.13).
+    for each runtime (R3.13). Don did it on Docker Desktop for Mac on
+    2026-12-27, with `GRANGE_PUBLISH_ADDRESS=0.0.0.0`, and all three came out
+    so; the address the calls arrived from was not noted. Docker Engine on
+    Linux is still to be checked.
 
 ## 11. Decision log
 
@@ -3773,8 +3776,13 @@ for that reason.
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
 - Whether Docker Desktop for Mac publishes the port on one address of the
-  machine, as Docker Engine on Linux does. The check by hand of R10.9 settles
-  it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
+  machine, as Docker Engine on Linux does. The check by hand of R10.9 was done
+  on the Mac with `0.0.0.0`, which is every address, so it does not say. A
+  check with one address of the machine settles it, before
+  `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
+- What is left of the check by hand of the opened port (R10.9): all of it on
+  Docker Engine on Linux, and on Docker Desktop for Mac the address a call
+  arrives from.
 - What the programs that call a grange need before the tag moves to 1.3.0: farm
   signs its calls; frolic, grange-viz, and HQ each get a read-only agent's key,
   a place to keep it, and code that signs with ML-DSA-44. That is outside this
