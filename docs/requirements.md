@@ -3265,7 +3265,11 @@ was kept to the machine for that reason.
 - **R9.24** What a caller with no key learns. That a grange answers at the
   address, and what the refusal of R5.46 says: whether this grange carries a
   group the caller names, whether an id it names has a key here, and that key's
-  serial. None of those is a secret (R9.17). It learns no board, no address of
+  serial. While the grange's image is stale, every caller is answered the 503
+  of R5.16 before any signature is looked at, and that gives the commit the
+  image was built from, the kill-switch tag and its commit, and what to do
+  about it. None of those is a secret (R9.17), and the repository is public. It
+  learns no board, no address of
   another grange, no group's name that it did not already have, and not which
   routes the port has. Such a caller can make a grange check signatures that do
   not check, each of which costs the grange under a tenth of a millisecond, and
