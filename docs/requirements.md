@@ -628,7 +628,7 @@ The whole entry, with the super user key it verifies against, is in
       "group": "default",
       "read_only_agent": "alice-frolic",
       "key_serial": 1,
-      "public_key": "ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…"
+      "public_key": "ml-dsa-44:…"
     },
     "sig": "…"
   }
@@ -647,7 +647,7 @@ The whole entry, with the super user key it verifies against, is in
   default
   alice-frolic
   1
-  ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…
+  ml-dsa-44:…
   ```
 
   A removal of a read-only agent's key is the same entry with `null` for its
@@ -2107,7 +2107,7 @@ Grange-Signer-Kind: read_only_agent
 Grange-Signer-Id: alice-frolic
 Grange-Key-Serial: 1
 Grange-Signed-At: 1798362000000
-Grange-Signature: HtJgo3GUZEn8yUuE6oiYiJRu…
+Grange-Signature: …
 ```
 
 | header | meaning |
