@@ -269,6 +269,16 @@ class StatementToolTest(ToolCase):
         self.assertStoppedInALine(self.tool(passphrase="env:GK_WRONG"))
         self.assertEqual((self.puts, self.board()), ([], {}))
 
+    def test_a_passphrase_mistyped_for_the_call_that_puts_says_that_nothing_was_put(self):
+        right, wrong = PASSPHRASES["GK_LEAD"], PASSPHRASES["GK_WRONG"]
+        code, shown, asked = at_a_terminal(
+            [sys.executable, TOOLS / "grange_statement.py", "--lead-agent=alice-web", "--private-key", self.key,
+             "--agents", self.agents, "--env-file", self.env, "--grange-url", self.url],
+            [right, right, wrong], self.dir)
+        self.assertEqual((code, asked), (1, 3), shown)
+        self.assertIn("The statement was signed, and was not put", " ".join(shown.split()))
+        self.assertEqual((self.puts, self.board()), ([], {}))
+
     def test_a_key_file_that_is_not_there_or_is_no_key_stops_it(self):
         text = self.assertStoppedInALine(self.tool(key=self.dir / "nowhere.pem"))
         self.assertIn("nowhere.pem", text)

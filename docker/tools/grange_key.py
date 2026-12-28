@@ -631,8 +631,12 @@ def put(grange: Grange, entry: dict, group: str, agent_id: str, serial: int, rem
             f"Start it and run `make {again}` for {agent_id}.")
         return 1
     method = "DELETE" if removal else "PUT"
-    status, answer = grange.call(method, "/v1/key", entry,
-                                 why=f"that {'sends the removal' if removal else 'puts the entry'}")
+    try:
+        status, answer = grange.call(method, "/v1/key", entry,
+                                     why=f"that {'sends the removal' if removal else 'puts the entry'}")
+    except Stop as stop:                                # a mistyped passphrase, most often: the file is written by now
+        say(f"{stop}. The {what} was made and signed, and not {sent}: run `make {again}` for {agent_id}.")
+        return 1
     if status is None:
         say(f"the grange at {grange.url} did not answer, so the {what} was not {sent}. "
             f"Start it and run `make {again}` for {agent_id}.")

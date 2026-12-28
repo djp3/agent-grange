@@ -178,7 +178,10 @@ def main(argv=None) -> int:
         if not grange.answered:                             # not asked again, and no call signed for it
             say(f"the grange at {grange.url} did not answer, so the statement was not put")
             return 1
-        status, answer = grange.call("PUT", "/v1/statement", statement, why="that puts the statement")
+        try:
+            status, answer = grange.call("PUT", "/v1/statement", statement, why="that puts the statement")
+        except Stop as stop:
+            raise Stop(f"{stop}. The statement was signed, and was not put.") from None
         if status is None:
             say(f"the grange at {grange.url} did not answer, so the statement was not put")
             return 1
