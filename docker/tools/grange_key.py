@@ -344,6 +344,37 @@ class Grange:
             self._connection.close()
             self._connection = None
 
+    def meet(self) -> None:
+        """Have the grange's TLS key confirmed when none is yet for its
+        address (R5.52), before anything is signed: one connection to see the
+        key, closed before a person is asked, so that however long they take
+        to compare the hash neither a connection nor a signature waits on
+        them. The next connection is held to the key they confirmed. A grange
+        that does not answer is left for the call to find."""
+        try:
+            if self.holder.knows(self.address):
+                return
+            look = tls.HeldConnection(self.host, self.port, lambda shown: None, timeout=5)
+            try:
+                look.connect()
+            except OSError as e:
+                self._no_connection(e)
+                return
+            finally:
+                look.close()
+            self.holder.check(self.address, look.shown_hash)
+        except Unconfirmed as e:
+            raise Stop(str(e)) from None
+
+    def _no_connection(self, e: Exception) -> None:
+        """Stops the tool when a connection failed for a reason a person can
+        mend. Any other failure is a grange that does not answer."""
+        if isinstance(e, ssl.SSLError):
+            raise Stop(f"the grange at {self.url} did not make an encrypted connection ({e}). A grange of "
+                       f"release 1.4.0 or earlier serves plain HTTP, and this tool needs one of 1.5.0 or "
+                       f"later; and this Python is built on {ssl.OPENSSL_VERSION}, where OpenSSL 3.5 or "
+                       f"later is needed for its key exchange (R5.50)") from None
+
     def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None,
              timeout: float = 5):
         """(status, the JSON answered or None), or (None, None) when nothing
@@ -374,11 +405,7 @@ class Grange:
                 self.close()
                 if kept and attempt == 1:
                     continue                    # the grange closed a kept connection: once more on a new one
-                if isinstance(e, ssl.SSLError):
-                    raise Stop(f"the grange at {self.url} did not make an encrypted connection ({e}). A grange of "
-                               f"release 1.4.0 or earlier serves plain HTTP, and this tool needs one of 1.5.0 or "
-                               f"later; and this Python is built on {ssl.OPENSSL_VERSION}, where OpenSSL 3.5 or "
-                               f"later is needed for its key exchange (R5.50)") from None
+                self._no_connection(e)
                 return None, None
             try:
                 return answer.status, (json.loads(raw) if raw else None)
@@ -389,6 +416,7 @@ class Grange:
     def call(self, method: str, target: str, body=None, why: str = ""):
         """One signed call: (status, answer). `body` is JSON to send, or None."""
         data = None if body is None else json.dumps(body).encode("utf-8")
+        self.meet()
         return self.send(method, target, data, self.signing.headers(method, target, data or b"", why))
 
     def read(self, group: str, why: str) -> None:
@@ -398,6 +426,7 @@ class Grange:
         the serial, and the hash of the key. A grange that does not answer is
         noted and not asked again. One that refuses stops the tool here."""
         target = "/v1/mesh?group=" + urllib.parse.quote(group, safe="")
+        self.meet()
         try:
             self._read = (target, self.signing.headers("GET", target, b"", why))
         except Stop as stop:                            # a mistyped passphrase, most often: nothing has been done yet

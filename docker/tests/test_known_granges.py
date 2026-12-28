@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from grange import httpbase
 
 import toolsupport
 from toolsupport import TOOLS, ToolCase
@@ -189,6 +193,41 @@ class ToolsTest(ToolCase):
         self.assertStopped(code, printed)
         self.assertIn(f"{self.address} {self.tls_hash}", printed)
         self.assertEqual(self.calls, [])
+
+    def slow_to_say(self, answer: str, seconds: float) -> Terminal:
+        """A person who takes `seconds` to compare the hash and type `answer`."""
+        class Slow(Terminal):
+            def readline(self, *args):
+                time.sleep(seconds)
+                return super().readline(*args)
+        return Slow(answer)
+
+    def test_however_long_a_person_takes_to_compare_the_hash_the_call_goes_out(self):
+        """R5.52: the grange closes a connection that sends nothing, here
+        after 0.3 seconds, and a person takes longer. The call is signed after
+        they have answered, and goes out on a connection made after it."""
+        self.assertEqual(self.key_tool("new-key", "alice-web", "--serial", "7")[0], 0)
+        self.private("alice-web").rename(self.dir / "alice-web-private.pem")
+        shutil.rmtree(self.out)                                          # the grange alone knows of serial 7
+        self.known.unlink()
+        del self.calls[:]
+        began = toolsupport.now_ms()
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.3):
+            code, printed = self.key_tool("new-key", "alice-web", stdin=self.slow_to_say("yes\n", 1.0))
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.remembered(), [("alice-web", 8)])          # the read was answered, and the serial is right
+        self.assertEqual([call[:2] for call in self.calls], [("GET", "/v1/mesh?group=default"), ("PUT", "/v1/key")])
+        self.assertGreaterEqual(int(self.calls[0][3]) - began, 1000)     # signed after the person had answered
+        self.assertEqual(known_granges.read_known(self.known), {self.address: self.tls_hash})
+
+    def test_a_key_a_person_does_not_confirm_stops_it_with_nothing_signed(self):
+        self.known.unlink()
+        self.watch_openssl()
+        code, printed = self.key_tool("new-key", "alice-web", stdin=Terminal("no\n"))
+        self.assertStopped(code, printed)
+        self.assertIn("was not confirmed", printed)
+        self.assertEqual(([did for did in self.openssl_did() if did != "version"], self.calls, self.known.exists()),
+                         ([], [], False))
 
     def test_the_key_tool_holds_the_grange_to_a_hash_given(self):
         self.known.unlink()

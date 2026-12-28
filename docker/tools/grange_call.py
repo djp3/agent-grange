@@ -171,6 +171,8 @@ def main(argv=None) -> int:
             url = f"https://127.0.0.1:{read_env(args.env_file).get('GRANGE_PORT') or DEFAULT_PORT}"
         grange = None if args.no_send else Grange(url, holder=Holder(args.tls_key_hash))
         signing = Signing(OpenSSL(find_openssl()), private_key, args.passphrase_from, caller, WHOSE[caller.kind])
+        if grange is not None:
+            grange.meet()                               # its TLS key confirmed before the call is signed (R5.52)
         headers = signing.headers(method, args.path, body, why=None if args.no_send else f"{method} {args.path}")
         if args.no_send:
             print(json.dumps(headers, indent=2), flush=True)

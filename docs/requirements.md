@@ -2409,9 +2409,12 @@ the connection they travel on.
   before it sends anything on the connection, the program works out the hash of
   the key in the grange's certificate, as R5.51 writes it.
   - With no key confirmed for the address, it shows a person the hash and asks
-    them to compare it with the one the grange's user sent. Confirmed, it keeps
-    the hash for that address and sends its call. Not confirmed, it closes the
-    connection and sends nothing.
+    them to compare it with the one the grange's user sent. It closes the
+    connection first, since a person may take longer than the 40 seconds a
+    grange waits for a call (R5.53). Confirmed, it keeps the hash for that
+    address, connects again, holds that connection to the key confirmed, and
+    sends its call, signed after the person has answered (R5.46). Not confirmed, it sends
+    nothing.
   - With that key confirmed, it sends its call and asks nobody.
   - With another key confirmed, it closes the connection, sends nothing, and
     says so with both hashes. Either the grange has a new key or something else

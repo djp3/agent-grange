@@ -114,9 +114,17 @@ class Holder:
         return self._path if self._path is not None else known_file()
 
     def check_for(self, address: str) -> Callable[[str], None]:
-        return lambda shown: self.check(address, shown)
+        """The check of a connection a call is about to go out on. It asks
+        nobody: the grange closes a connection that sends nothing for 40
+        seconds (R5.53), and a person takes longer than that to compare two
+        hashes. Grange.meet asks, before anything is signed."""
+        return lambda shown: self.check(address, shown, ask=False)
 
-    def check(self, address: str, shown: str) -> None:
+    def knows(self, address: str) -> bool:
+        """Whether there is a key to hold the address to, given or confirmed."""
+        return self.given is not None or address in read_known(self.path)
+
+    def check(self, address: str, shown: str, ask: bool = True) -> None:
         if self.given is not None:
             if shown != self.given:
                 raise Unconfirmed(f"the grange at {address} shows the TLS key {shown}, and --tls-key-hash says "
@@ -128,7 +136,7 @@ class Holder:
             return
         if confirmed is not None:
             raise changed(address, shown, confirmed, path)
-        if self.may_ask and sys.stdin is not None and sys.stdin.isatty():
+        if ask and self.may_ask and sys.stdin is not None and sys.stdin.isatty():
             self.ask(address, shown, path)
             return
         how = ("run this again at a terminal to be asked, or " if self.may_ask else "")
