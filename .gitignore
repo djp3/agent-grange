@@ -6,6 +6,8 @@ __pycache__/
 # A private key file is never part of the repository. The key tool writes outside
 # the checkout (R8.16); this is for one that is put here by hand all the same.
 *.pem
+# A super user's own notes and scripts, which name people and where their keys are.
+docker/cheatsheets/
 .DS_Store
 security-surface.html
 security-surface.pdf
