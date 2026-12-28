@@ -10,8 +10,11 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import socket
+import ssl
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -219,6 +222,48 @@ class ToolsTest(ToolCase):
         self.assertEqual([call[:2] for call in self.calls], [("GET", "/v1/mesh?group=default"), ("PUT", "/v1/key")])
         self.assertGreaterEqual(int(self.calls[0][3]) - began, 1000)     # signed after the person had answered
         self.assertEqual(known_granges.read_known(self.known), {self.address: self.tls_hash})
+
+    def something_else(self, answer) -> str:
+        """The address, as a URL, of a listener that is no grange: `answer` is what it does with a connection."""
+        listener = socket.create_server(("127.0.0.1", 0))
+
+        def serve() -> None:
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:                                          # the test is over
+                    return
+                try:
+                    answer(conn)
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(listener.close)
+        return f"https://127.0.0.1:{listener.getsockname()[1]}"
+
+    def test_another_https_server_at_the_address_stops_it_in_a_line(self):
+        """R5.52: a certificate with no ML-DSA-44 key is no grange's, whether
+        the address is new or has a key confirmed."""
+        key, certificate = self.dir / "rsa.pem", self.dir / "rsa-certificate.pem"
+        done = toolsupport.openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=x", "-keyout",
+                                   str(key), "-out", str(certificate))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+
+        def serve(conn) -> None:
+            with context.wrap_socket(conn, server_side=True) as held:
+                held.recv(100)
+        url = self.something_else(serve)
+        for confirmed in (False, True):
+            if confirmed:
+                self.confirm(url.removeprefix("https://"), A)
+            code, printed = self.key_tool("new-key", "alice-web", url=url)
+            self.assertStopped(code, printed)
+            self.assertIn("no ML-DSA-44 key", printed)
+            self.assertIn(url, printed)
 
     def test_a_confirmed_key_that_cannot_be_kept_or_read_stops_it_and_says_why(self):
         """R8.20: it is the file that failed, and not the grange that is silent."""

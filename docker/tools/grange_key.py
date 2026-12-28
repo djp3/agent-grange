@@ -357,6 +357,8 @@ class Grange:
             look = tls.HeldConnection(self.host, self.port, lambda shown: None, timeout=5)
             try:
                 look.connect()
+            except tls.KeyRefused as e:
+                raise self._no_grange(e) from None
             except OSError as e:
                 self._no_connection(e)
                 return
@@ -365,6 +367,10 @@ class Grange:
             self.holder.check(self.address, look.shown_hash)
         except Unconfirmed as e:
             raise Stop(str(e)) from None
+
+    def _no_grange(self, e: tls.KeyRefused) -> Stop:
+        return Stop(f"{e}, which every grange has (R5.51), so it is no grange; nothing was sent. Check the address, "
+                    f"{self.url}")
 
     def _no_connection(self, e: Exception) -> None:
         """Stops the tool when a connection failed for a reason a person can
@@ -401,6 +407,9 @@ class Grange:
             except Unconfirmed as e:
                 self.close()
                 raise Stop(str(e)) from None
+            except tls.KeyRefused as e:
+                self.close()
+                raise self._no_grange(e) from None
             except (OSError, http.client.HTTPException) as e:
                 self.close()
                 if kept and attempt == 1:
