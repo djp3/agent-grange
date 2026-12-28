@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -146,8 +147,9 @@ def main(argv=None) -> int:
         if not private_key.is_file():
             raise Stop(f"{args.private_key} is not there; --private-key is the private key file that signs")
         method = args.method.upper()
-        if not args.path.startswith("/") or any(c.isspace() for c in args.path):
-            raise Stop(f"{args.path!r} is not a request target: it starts with / and has no space in it")
+        if re.fullmatch(r"/[!-~]*", args.path) is None or "#" in args.path:     # it is signed as it is sent (R5.45)
+            raise Stop(f"{args.path!r} is not a request target: it starts with /, and has printable ASCII characters "
+                       "alone, with no space and no #; write any other character as %XX")
         if args.entry_file is not None:
             if args.kind is not None or args.id is not None or args.key_serial is not None:
                 raise Stop("--entry-file says the kind, the id, and the key serial; give it, or the three, not both")

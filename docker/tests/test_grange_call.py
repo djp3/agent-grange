@@ -236,6 +236,10 @@ class CallToolTest(ToolCase):
                      ("--kind", "superuser", "--group", "Staging", "GET", "/v1/mesh"),
                      ("--entry-file", self.lead_entry, "GET", "v1/mesh"),                  # no request target
                      ("--entry-file", self.lead_entry, "GET", "/v1/mesh?group=a b"),
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh/gossip?lead_agent=caf\u00e9"),
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh#peers"),      # which urllib does not send
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh\x7f"),
+                     ("--entry-file", self.lead_entry, "GET", "/v1/mesh\n"),
                      ("--entry-file", self.lead_entry, "PUT", "/v1/key", "--body", self.dir / "nowhere.json")):
             with self.subTest(argv=argv[:4]):
                 self.assertStoppedInALine(self.tool(*argv))
