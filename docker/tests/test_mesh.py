@@ -302,7 +302,7 @@ class OneLeadAgentTest(unittest.TestCase):
                              superuser_hash=self.nodes[2].cfg.superuser_hash(GROUP))
         status, body = self.nodes[2].app.handle("100.64.0.40", encode_json(push.to_json()))    # a tagged device
         self.assertEqual(status, 403)
-        counted = [(r["source"], r["kind"], r["status"], r["count"]) for r in self.nodes[2].app.refusals()]
+        counted = [(r["source"], r["kind"], r["status"], r["count"]) for r in self.nodes[2].app.refusals("default")]
         self.assertEqual(counted, [("100.64.0.40", "statement", 403, 1)])
         self.sim.run_for(10)
         self.assertTrue(self.everyone_holds(true))
@@ -332,7 +332,7 @@ class OneLeadAgentTest(unittest.TestCase):
         push = GossipMessage(proto=PROTO, group=GROUP, sender="judy", granges={}, statements=(twelve,),
                              superuser_hash=self.nodes[2].cfg.superuser_hash(GROUP))
         self.assertEqual(self.nodes[2].app.handle("100.64.0.40", encode_json(push.to_json())), (204, None))
-        self.assertEqual(self.nodes[2].app.refusals(), [])                   # no refusal and no count
+        self.assertEqual(self.nodes[2].app.refusals("default"), [])                   # no refusal and no count
         self.sim.run_for(5)
         self.assertTrue(self.everyone_holds(thirteen))
         self.assertEqual(self.cursors(), cursors)

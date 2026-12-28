@@ -182,6 +182,27 @@ class StatementToolTest(ToolCase):
         self.assertIn("key_serial_mismatch", text)
         self.assertIn("serial 4", text)
 
+    def test_the_entry_file_says_the_key_serial_and_the_group(self):
+        """R8.17: with the entry file that came with the key, no call is
+        signed under a serial the grange does not have, and none is refused."""
+        self.assertEqual(self.key_tool("reload-key", "alice-web", "--private-key", self.key, "--serial", "4")[0], 0)
+        self.env_of_groups({"default": self.superuser_public, "staging": self.another_public})
+        entry = self.lead_dir("alice-web") / "alice-web-entry-4.json"
+        del self.calls[:]
+        code, said, errors = self.tool("--entry-file", entry)
+        self.assertEqual(code, 0, said + errors)
+        self.assertEqual([call[:2] for call in self.calls],
+                         [("GET", "/v1/mesh?group=default"), ("PUT", "/v1/statement")])
+        self.assertEqual((self.stats.signature_refusals, self.board()["alice-web"]["key_serial"]), (0, 4))
+        self.assertEqual(self.key_tool("new-key", "alice-frolic", "--read-only", "--group", "default")[0], 0)
+        reader = self.lead_dir("alice-frolic") / "alice-frolic-entry-1.json"
+        for more, how in ((("--entry-file", entry, "--key-serial", "4"), {}),
+                          (("--entry-file", entry, "--group", "staging"), {}),
+                          (("--entry-file", entry), {"lead": "bob-docs"}),
+                          (("--entry-file", reader), {"lead": "alice-frolic"})):
+            with self.subTest(more=more[2:], **how):
+                self.assertStoppedInALine(self.tool(*more, **how))
+
     def test_the_statement_serial_is_the_time_when_none_is_taken_and_one_more_after(self):
         """R8.17: the time in milliseconds, then one more than the grange has taken."""
         self.assertEqual(self.taken(), 0)
@@ -267,6 +288,16 @@ class StatementToolTest(ToolCase):
     # ----------------------------------------------------------------- stopping
     def test_a_wrong_passphrase_stops_it_with_nothing_put(self):
         self.assertStoppedInALine(self.tool(passphrase="env:GK_WRONG"))
+        self.assertEqual((self.puts, self.board()), ([], {}))
+
+    def test_a_passphrase_mistyped_for_the_call_that_puts_says_that_nothing_was_put(self):
+        right, wrong = PASSPHRASES["GK_LEAD"], PASSPHRASES["GK_WRONG"]
+        code, shown, asked = at_a_terminal(
+            [sys.executable, TOOLS / "grange_statement.py", "--lead-agent=alice-web", "--private-key", self.key,
+             "--agents", self.agents, "--env-file", self.env, "--grange-url", self.url],
+            [right, right, wrong], self.dir)
+        self.assertEqual((code, asked), (1, 3), shown)
+        self.assertIn("The statement was signed, and was not put", " ".join(shown.split()))
         self.assertEqual((self.puts, self.board()), ([], {}))
 
     def test_a_key_file_that_is_not_there_or_is_no_key_stops_it(self):

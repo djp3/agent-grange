@@ -1819,6 +1819,24 @@ class BeforeAndAfterTheSignatureTest(Grange):
         for target in ("/v1/agents?after=soon", "/v1/tailnet/ping"):
             self.assert_refused(self.send("GET" if "agents" in target else "POST", target), 401, "call_not_signed")
 
+    def test_a_request_line_with_no_http_version_is_a_call_not_signed(self):
+        """R5.46: HTTP/0.9 has no headers, so the call has none of the six. Its answer has no status line."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(b"GET /v1/agents\r\n\r\n")
+            answer = b"".join(iter(lambda: sock.recv(65536), b""))
+        self.assertEqual(json.loads(answer)["refusal_reason"], "call_not_signed")
+        with self.assertRaises(Refusal) as refused:              # what http.server has for one on newer Pythons
+            calls.read_headers({})
+        self.assertEqual(refused.exception.reason, "call_not_signed")
+
+    def test_a_cursor_of_thousands_of_digits_is_400(self):
+        """R5.7: Python turns no more than 4300 digits into a number, and the call is answered all the same."""
+        for digits in (4300, 4301, 5000):
+            status, answer = self.call("GET", "/v1/agents?wait=0&after=" + "9" * digits)[:2]
+            self.assertEqual(status, 200 if digits == 4300 else 400, answer)
+        self.assertIn("after", answer["error"])
+
+
 
 # --------------------------------------------------------------------------- the count (R5.46)
 

@@ -323,14 +323,16 @@ class Grange:
         self.mesh: Optional[dict] = None    # its /v1/mesh for the group, from the last read
         self._read: Optional[tuple] = None  # (target, headers) of that read, to send again
 
-    def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None):
-        """(status, the JSON answered or None), or (None, None) when nothing answers."""
+    def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None,
+             timeout: float = 5):
+        """(status, the JSON answered or None), or (None, None) when nothing
+        answers within `timeout` seconds."""
         sent = dict(headers or {})
         if data is not None:
             sent["Content-Type"] = "application/json"
         try:
             request = urllib.request.Request(self.url + target, data=data, method=method, headers=sent)
-            with urllib.request.urlopen(request, timeout=5) as answer:
+            with urllib.request.urlopen(request, timeout=timeout) as answer:
                 raw = answer.read()
                 return answer.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
@@ -629,8 +631,12 @@ def put(grange: Grange, entry: dict, group: str, agent_id: str, serial: int, rem
             f"Start it and run `make {again}` for {agent_id}.")
         return 1
     method = "DELETE" if removal else "PUT"
-    status, answer = grange.call(method, "/v1/key", entry,
-                                 why=f"that {'sends the removal' if removal else 'puts the entry'}")
+    try:
+        status, answer = grange.call(method, "/v1/key", entry,
+                                     why=f"that {'sends the removal' if removal else 'puts the entry'}")
+    except Stop as stop:                                # a mistyped passphrase, most often: the file is written by now
+        say(f"{stop}. The {what} was made and signed, and not {sent}: run `make {again}` for {agent_id}.")
+        return 1
     if status is None:
         say(f"the grange at {grange.url} did not answer, so the {what} was not {sent}. "
             f"Start it and run `make {again}` for {agent_id}.")

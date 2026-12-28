@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -51,12 +52,13 @@ sys.path.insert(0, str(HERE / "content"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from grange import keys  # noqa: E402
 from grange.calls import Caller  # noqa: E402
-from grange.config import is_grange_id  # noqa: E402
+from grange.config import WAIT_MAX_SECONDS, is_grange_id  # noqa: E402
 from grange.model import ValidationError, parse_key_entry  # noqa: E402
 from grange_key import (DEFAULT_PORT, Grange, OpenSSL, Signing, Stop, find_openssl, group_for,  # noqa: E402
                         groups_of, read_env)
 
 ID_RULE = "1 to 56 lowercase letters, digits, or hyphens, not starting or ending with a hyphen"
+ANSWER_SECONDS = WAIT_MAX_SECONDS + 10                  # a long poll is held for up to 30 seconds (R5.7)
 WHOSE = {keys.LEAD_AGENT: "the lead agent key's", keys.READ_ONLY_AGENT: "the read-only agent key's",
          keys.SUPERUSER: "the super user key's"}
 
@@ -145,8 +147,9 @@ def main(argv=None) -> int:
         if not private_key.is_file():
             raise Stop(f"{args.private_key} is not there; --private-key is the private key file that signs")
         method = args.method.upper()
-        if not args.path.startswith("/") or any(c.isspace() for c in args.path):
-            raise Stop(f"{args.path!r} is not a request target: it starts with / and has no space in it")
+        if re.fullmatch(r"/[!-~]*", args.path) is None or "#" in args.path:     # it is signed as it is sent (R5.45)
+            raise Stop(f"{args.path!r} is not a request target: it starts with /, and has printable ASCII characters "
+                       "alone, with no space and no #; write any other character as %XX")
         if args.entry_file is not None:
             if args.kind is not None or args.id is not None or args.key_serial is not None:
                 raise Stop("--entry-file says the kind, the id, and the key serial; give it, or the three, not both")
@@ -165,7 +168,8 @@ def main(argv=None) -> int:
         if args.no_send:
             print(json.dumps(headers, indent=2), flush=True)
             return 0
-        status, answer = Grange(url).send(method, args.path, body if args.body is not None else None, headers)
+        status, answer = Grange(url).send(method, args.path, body if args.body is not None else None, headers,
+                                          timeout=ANSWER_SECONDS)
         if status is None:
             print(f"the grange at {url} did not answer", flush=True)
             return 1

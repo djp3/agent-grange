@@ -75,7 +75,8 @@ def _header(headers, name: str, wanted: bool = True) -> Optional[str]:
     """The one value of a header, without the space HTTP allows around it.
     A header that is missing, or there twice, makes the call not signed, and
     so does one that a call of this kind does not have (R5.44)."""
-    values = headers.get_all(name) or []
+    # A request line with no HTTP version has no headers, and newer Pythons then give an empty dict.
+    values = headers.get_all(name) or [] if hasattr(headers, "get_all") else []
     if not wanted:
         if values:
             raise _unsigned(f"a call signed with a super user's key has no {name} header")

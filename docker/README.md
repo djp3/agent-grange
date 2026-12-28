@@ -41,7 +41,9 @@ make up
 
 Without the key your grange starts and reports healthy, and every grange that
 has the key refuses it: you are in nobody's list, and your board stays empty.
-`/health` on your grange then shows nobody live, and on theirs a count under
+Your grange can check no signature either, so it answers every call, `/health`
+included, with 401 and the code `group_without_superuser_key`: that code is how
+a missing key shows. On theirs `/health` has a count under
 `rejected.superuser`. A team with several groups sets `GRANGE_GROUPS` in place
 of the one key (see [Configuration](#configuration)).
 
@@ -286,7 +288,7 @@ private key and puts it, in calls signed with the same key (R8.17):
 
 ```bash
 python3 tools/grange_statement.py --lead-agent alice-web --private-key <its private key file> \
-    --agents agents.json --stands-for 300
+    --entry-file <the entry file that came with it> --agents agents.json --stands-for 300
 ```
 
 ## What the containers may do
@@ -326,7 +328,8 @@ user, and a grange carries up to 16. A group's super user key must be equal on
 every grange that carries the group: a grange with a different value, or with
 none where the others have one, is refused by the rest for that group with 409
 and counted in `/health` under `rejected.superuser` (R5.34). `null` means no
-super user key, and then the group takes no key entries and shows no agents.
+super user key, and then the group takes no key entries, and every call signed
+for it is answered 401, `group_without_superuser_key`.
 When `GRANGE_GROUPS` is empty, `GRANGE_GROUP` and `GRANGE_SUPERUSER_PUBLIC_KEY`
 name one group.
 

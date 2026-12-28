@@ -628,7 +628,7 @@ The whole entry, with the super user key it verifies against, is in
       "group": "default",
       "read_only_agent": "alice-frolic",
       "key_serial": 1,
-      "public_key": "ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…"
+      "public_key": "ml-dsa-44:…"
     },
     "sig": "…"
   }
@@ -647,7 +647,7 @@ The whole entry, with the super user key it verifies against, is in
   default
   alice-frolic
   1
-  ml-dsa-44:24egYpRVKL0SEbyvJ0PmWY/j…
+  ml-dsa-44:…
   ```
 
   A removal of a read-only agent's key is the same entry with `null` for its
@@ -1649,12 +1649,19 @@ agents; commit ids are shortened here.
   incarnation, whatever its counter, or the same incarnation with a greater
   counter.
 - **R5.25** `refusals` lists the incoming gossip requests refused and counted
-  under `rejected` (R5.14), by reason and source. Each entry has the `source`
+  under `rejected` (R5.14), by reason, source, and group. Each entry has the `source`
   IP; `address`, the discovered address that source is, or null when it is
   none; `kind`, the `rejected` counter it was counted under; the `status`
   answered; `count`; `last_age_s`; and `note`, the error text of the last one.
-  The newest comes first. At most 256 pairs of reason and source are kept; when
-  a new pair would make more, the pair refused longest ago is dropped. Ids
+  The newest comes first. At most 256 sets of reason, source, and group are
+  kept; when a new one would make more, the one refused longest ago is dropped.
+  A refusal is listed for the group its message was about, and a call is shown
+  those of its own group and those about no group this grange carries: a
+  source, a tag, a size, or a protocol number refused before the group was
+  read, and a message about a group this grange does not carry, whose `note`
+  does not name that group. So a key signed into one group is not told of
+  another by a refusal (decision 104). The counters under `rejected` are for
+  every group, and can be more than the refusals listed. Ids
   ignored beyond the caps count in `rejected.overflow` but are not requests, so
   they are not listed.
 
@@ -2100,7 +2107,7 @@ Grange-Signer-Kind: read_only_agent
 Grange-Signer-Id: alice-frolic
 Grange-Key-Serial: 1
 Grange-Signed-At: 1798362000000
-Grange-Signature: HtJgo3GUZEn8yUuE6oiYiJRu…
+Grange-Signature: …
 ```
 
 | header | meaning |
@@ -3004,7 +3011,9 @@ private key comes from. Its entry file has the middle three (R8.16).
   and puts the statement to the local grange with `PUT /v1/statement`, saying
   what the grange answered. Its two calls, the one that reads the serial and the
   put, are signed with the lead agent's key, as the statement is (R5.44). A
-  call names its key's serial. Told none, the program signs its first call
+  call names its key's serial. The entry file that came with the key (R8.16)
+  says it, and the group, so the program takes that file in place of the two.
+  Told neither, the program signs its first call
   under 1, and a grange that remembers another says which in its refusal
   (R5.46), so the program signs again under that one. Told both serials, it
   has nothing to read, and the put is its one call. The
@@ -3256,16 +3265,23 @@ was kept to the machine for that reason.
 - **R9.24** What a caller with no key learns. That a grange answers at the
   address, and what the refusal of R5.46 says: whether this grange carries a
   group the caller names, whether an id it names has a key here, and that key's
-  serial. None of those is a secret (R9.17). It learns no board, no address of
+  serial. While the grange's image is stale, every caller is answered the 503
+  of R5.16 before any signature is looked at, and that gives the commit the
+  image was built from, the kill-switch tag and its commit, and what to do
+  about it. None of those is a secret (R9.17), and the repository is public. It
+  learns no board, no address of
   another grange, no group's name that it did not already have, and not which
   routes the port has. Such a caller can make a grange check signatures that do
   not check, each of which costs the grange under a tenth of a millisecond, and
   v1 puts no limit on how many it asks. It can also hold a connection open
-  without finishing a request, for up to 40 seconds each, and enough of those
-  keep a grange from answering anyone until they end (R8.12 bounds what a
-  grange gives them). In this release only a program on the machine can do
-  that; it is one more reason a port will be opened only on a network its user
-  trusts (R9.22).
+  without finishing a request. A grange gives up on one that sends nothing for
+  40 seconds, and v1 puts no limit on a request as a whole, so a caller that
+  sends a byte now and then holds its connection for as long as it likes.
+  Enough of those keep a grange from answering anyone until they end (R8.12
+  bounds what a grange gives them). In this release only a program on the
+  machine can do that, and a limit on a request as a whole is for release
+  1.4.0, which opens the port; it is one more reason a port will be opened only
+  on a network its user trusts (R9.22).
 
 ### 9.3 Privacy
 
