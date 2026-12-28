@@ -33,8 +33,9 @@ from helpers import make_store, signed_call
 from keysupport import Lead, Signer, agent, needs_openssl
 
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
-WHOLE = 0.8                 # seconds for a request as a whole, where the grange has 60
-SILENCE = 0.5               # seconds of nothing before a read gives up, where the grange has 40
+# Far enough apart that a busy machine, which runs a test or a listener late, does not take one for the other.
+WHOLE = 2.5                 # seconds for a request as a whole, where the grange has 60
+SILENCE = 1.0               # seconds of nothing before a read gives up, where the grange has 40
 STEP = 0.1                  # how often the trickling caller sends a byte: never silent for SILENCE
 
 
@@ -131,7 +132,7 @@ class RequestLimitTest(unittest.TestCase):
         """What the limit changes: up to release 1.3.0 a caller that sent a
         byte now and then held its connection for as long as it liked (R9.24)."""
         sock = self.connect(self.listen(None))
-        took = self.trickle(sock, b"GET /v1/agents HTTP/1.1\r\nX-Filler: ", give_up=WHOLE * 3)
+        took = self.trickle(sock, b"GET /v1/agents HTTP/1.1\r\nX-Filler: ", give_up=WHOLE + 1.5)
         self.assertIsNone(took, "hung up on by a listener with no limit on the whole")
         sock.sendall(b"\r\n\r\n")                        # and it is still there to be answered: unsigned, so 401
         sock.settimeout(5)
