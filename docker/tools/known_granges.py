@@ -88,11 +88,13 @@ def remember(path: Path, address: str, hashed: str) -> None:
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _check_owned(path.parent, "a directory", 0o022)
+        ended = True                                    # a line added by hand may have no line break after it
         if path.exists():
             _check_owned(path, "a file", 0o077)
+            ended = path.read_bytes()[-1:] in (b"", b"\n")
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as out:
-            out.write(f"{address} {hashed}\n")
+            out.write(f"{'' if ended else chr(10)}{address} {hashed}\n")
     except OSError as e:
         raise Unconfirmed(f"the TLS key confirmed for {address} could not be kept in {path}: {e}. Nothing was sent. "
                           f"Mend that and run this again, or give --tls-key-hash {hashed} (R8.20)") from None

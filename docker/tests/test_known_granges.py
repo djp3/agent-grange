@@ -77,6 +77,16 @@ class FileTest(unittest.TestCase):
         self.assertEqual((self.path.stat().st_mode & 0o777, self.path.parent.stat().st_mode & 0o777), (0o600, 0o700))
         self.assertEqual(read_known(self.path), {"127.0.0.1:7788": A, "192.168.1.20:7788": B})
 
+    def test_a_last_line_with_no_line_break_is_not_run_together_with_the_next(self):
+        """A person adds a line by hand, as the tools tell them to, and leaves the break out."""
+        remember(self.path, "127.0.0.1:7788", A)
+        self.path.write_text(f"127.0.0.1:7788 {A}")
+        remember(self.path, "192.168.1.20:7788", B)
+        self.assertEqual(self.path.read_text(), f"127.0.0.1:7788 {A}\n192.168.1.20:7788 {B}\n")
+        self.path.write_text("")
+        remember(self.path, "192.168.1.20:7788", B)
+        self.assertEqual(self.path.read_text(), f"192.168.1.20:7788 {B}\n")
+
     def test_blank_lines_and_comments_are_passed_over_and_anything_else_stops(self):
         remember(self.path, "127.0.0.1:7788", A)
         self.path.write_text(f"# Alice's, by voice on 2026-12-27\n\n127.0.0.1:7788 {A}\n")
