@@ -1721,7 +1721,7 @@ class GossipViewTest(Signed):
     def test_asking_changes_nothing(self):
         """Nothing is merged, no counter and no cursor moves, and nothing is
         kept or sent, whether the request is answered or refused."""
-        before = (self.state(), self.app.mesh("default"), self.gossip_app.refusals())
+        before = (self.state(), self.app.mesh("default"), self.gossip_app.refusals("default"))
         for query in ("lead_agent=alice-web&group=default", "lead_agent=bob-docs&group=default",
                       "lead_agent=carol&group=default", "lead_agent=djp3&group=default", "group=default",
                       "read_only_agent=alice-frolic", "read_only_agent=carol&group=default",
@@ -1733,7 +1733,7 @@ class GossipViewTest(Signed):
                     self.app.gossip(query, superuser())
                 except Refusal:
                     pass
-        self.assertEqual((self.state(), self.app.mesh("default"), self.gossip_app.refusals()), before)
+        self.assertEqual((self.state(), self.app.mesh("default"), self.gossip_app.refusals("default")), before)
 
     def test_the_answer_is_about_one_group(self):
         """R5.19, R5.39: the group the call is signed for. In `staging` this

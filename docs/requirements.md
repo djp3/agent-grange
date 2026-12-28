@@ -1649,12 +1649,19 @@ agents; commit ids are shortened here.
   incarnation, whatever its counter, or the same incarnation with a greater
   counter.
 - **R5.25** `refusals` lists the incoming gossip requests refused and counted
-  under `rejected` (R5.14), by reason and source. Each entry has the `source`
+  under `rejected` (R5.14), by reason, source, and group. Each entry has the `source`
   IP; `address`, the discovered address that source is, or null when it is
   none; `kind`, the `rejected` counter it was counted under; the `status`
   answered; `count`; `last_age_s`; and `note`, the error text of the last one.
-  The newest comes first. At most 256 pairs of reason and source are kept; when
-  a new pair would make more, the pair refused longest ago is dropped. Ids
+  The newest comes first. At most 256 sets of reason, source, and group are
+  kept; when a new one would make more, the one refused longest ago is dropped.
+  A refusal is listed for the group its message was about, and a call is shown
+  those of its own group and those about no group this grange carries: a
+  source, a tag, a size, or a protocol number refused before the group was
+  read, and a message about a group this grange does not carry, whose `note`
+  does not name that group. So a key signed into one group is not told of
+  another by a refusal (decision 104). The counters under `rejected` are for
+  every group, and can be more than the refusals listed. Ids
   ignored beyond the caps count in `rejected.overflow` but are not requests, so
   they are not listed.
 

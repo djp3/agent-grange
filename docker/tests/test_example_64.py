@@ -513,7 +513,7 @@ class Example8NotAGrangeTest(unittest.TestCase):
         status, body = don.app.handle(stranger.ip, encode_json(stranger.store.repair_request(GROUP).to_json()))
         self.assertEqual(status, 403)
         self.assertEqual((set(don.listed()), don.store.cursor), before)
-        (refusal,) = don.app.refusals()
+        (refusal,) = don.app.refusals("default")
         self.assertEqual((refusal["source"], refusal["address"], refusal["kind"], refusal["status"]),
                          (stranger.ip, None, "identity", 403))
         sim.run_for(40)

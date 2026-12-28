@@ -108,7 +108,7 @@ class LocalApp:
                        "corrections": store["corrections"]},
             "duplicate_id": store["duplicate_id"], "duplicate_source": store["duplicate_source"],
             "peers": peers, "forgotten": store["forgotten"], "rejected": stats["rejected"],
-            "refusals": self.gossip_app.refusals() if self.gossip_app is not None else [],
+            "refusals": self.gossip_app.refusals(group) if self.gossip_app is not None else [],
         }
 
     def gossip(self, query: str, caller: Caller) -> dict:
