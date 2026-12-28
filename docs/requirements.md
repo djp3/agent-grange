@@ -3270,11 +3270,14 @@ was kept to the machine for that reason.
   routes the port has. Such a caller can make a grange check signatures that do
   not check, each of which costs the grange under a tenth of a millisecond, and
   v1 puts no limit on how many it asks. It can also hold a connection open
-  without finishing a request, for up to 40 seconds each, and enough of those
-  keep a grange from answering anyone until they end (R8.12 bounds what a
-  grange gives them). In this release only a program on the machine can do
-  that; it is one more reason a port will be opened only on a network its user
-  trusts (R9.22).
+  without finishing a request. A grange gives up on one that sends nothing for
+  40 seconds, and v1 puts no limit on a request as a whole, so a caller that
+  sends a byte now and then holds its connection for as long as it likes.
+  Enough of those keep a grange from answering anyone until they end (R8.12
+  bounds what a grange gives them). In this release only a program on the
+  machine can do that, and a limit on a request as a whole is for release
+  1.4.0, which opens the port; it is one more reason a port will be opened only
+  on a network its user trusts (R9.22).
 
 ### 9.3 Privacy
 
