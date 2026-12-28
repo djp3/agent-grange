@@ -1923,11 +1923,14 @@ class MeshWithNoCoreTest(Local, MeshFields):
                                                  "signature_refusals": 0})
             self.assertEqual((mesh["gossip"]["last_ok_age_s"], mesh["gossip"]["discovery_age_s"]), (None, None))
 
-    def test_the_group_asked_about_and_every_group_carried_in_the_order_given(self):
-        """5.5: `groups` in the order GRANGE_GROUPS gives them; the hash is the one sent for this group (R5.34)."""
+    def test_the_group_asked_about_and_no_other_group_this_grange_carries(self):
+        """5.5 (Don, 2026-12-27): `groups` holds the group the answer is
+        about and no other, on a grange that carries two, so a key signed
+        into one group is not told which others its grange carries (R5.42).
+        The hash is the one sent for this group (R5.34)."""
         default, staging = self.app.mesh("default"), self.app.mesh("staging")
-        self.assertEqual((default["group"], default["groups"]), ("default", ["staging", "default"]))
-        self.assertEqual((staging["group"], staging["groups"]), ("staging", ["staging", "default"]))
+        self.assertEqual((default["group"], default["groups"]), ("default", ["default"]))
+        self.assertEqual((staging["group"], staging["groups"]), ("staging", ["staging"]))
         self.assertEqual((default["group_superuser_public_key_hash"], staging["group_superuser_public_key_hash"]),
                          (KEY_HASH, None))
 

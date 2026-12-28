@@ -1553,7 +1553,7 @@ agents; commit ids are shortened here.
 | field | meaning |
 |---|---|
 | `grange`, `address`, `proto` | this grange's id, its own address for topology (R6.19), the protocol version |
-| `group`, `groups` | the group this answer is about (R5.19), and every group this grange carries, in the order `GRANGE_GROUPS` gives them |
+| `group`, `groups` | the group this answer is about (R5.19), and a list that holds that group and no other (Don, 2026-12-27). Up to release 1.3.0 `groups` named every group this grange carries; a key signed into one group is not told which others its grange carries (R5.42), and a program that shows several groups knows them by the keys it holds |
 | `incarnation`, `counter` | of this grange's own entry (4.2), the same in every group |
 | `group_superuser_public_key_hash` | what this grange sends under that name for this group (R5.34) |
 | `lead_agents` | one for each lead agent of this group whose key entry this grange remembers (R4.14), in order of id: `lead_agent`, the id; `key_serial`, the entry's serial; `public_key_hash`, `sha256:` and the SHA-256 of the key's 1312 bytes in 64 hex digits, written as `group_superuser_public_key_hash` is (R5.34), and `null` when the entry is a removal (R4.23; the name is Don's, 2026-12-26); `statement_serial`, that of the newest statement this grange has taken under that key, and 0 when there is none (R4.19); `expires_at` and `agents`, when the statement it holds expires and how many agents that lists, both null when it holds none |
@@ -3679,6 +3679,7 @@ for that reason.
 | 101 | the release, the protocol number, and the names (approved by Don, 2026-12-27) | release 1.4.0, with `proto` 5, since a message carries `read_only_agent_digest`, and entries that a grange of 1.3.0 refuses as malformed; and the names the revision brings: `read_only_agent`, `read_only_agents`, `read_only_agent_digest`, the six headers of R5.44, the refusal codes of R5.46 and R5.47, `signature_refusals`, `GRANGE_PUBLISH_ADDRESS`, `READ_ONLY=1`, and `tools/grange_call.py` | `proto` left at 4 |
 | 102 | how often the tool of R8.16 asks for the super user key's passphrase (Don, 2026-12-27) | three times in a run, once at each signature by that key: the call that reads, the entry or removal, and the call that puts it. That is accepted for now | once in a run, which means the tool reading the passphrase itself and handing it to `openssl`, or a copy of the key with no passphrase kept for the run; R8.16 rules out both |
 | 103 | what goes to a program's user with its private key (Don, 2026-12-27) | the entry file as well. It is no secret, and it says the group, the kind of key, the id, and the serial, which are what a call is signed under (R5.44), so a program reads them from it and can turn away a key of the wrong kind before it signs anything (R8.16, R9.21) | the private key alone, as Don had it on 2026-12-23 when nothing read the file: each user then types the four into each program, a slip shows only as a refused call, and a program that only reads cannot tell a super user's key from a read-only agent's |
+| 104 | what `groups` in `/v1/mesh` names (Don, 2026-12-27) | the call's own group and no other, in a list as before (R5.20) | every group this grange carries, as up to release 1.3.0, which told a key signed into one group the names of the others; the field left out, which breaks a reader that expects a list |
 
 ## 12. Open items
 
@@ -3713,19 +3714,15 @@ for that reason.
   take a third run over the budget: in the hour with half the granges dead,
   the worst grange in its worst minute measured 9,994 bytes per second on
   release 1.3.0, six under, and 10,041 on 1.4.0, forty-one over, so the
-  traffic assertion of that run fails too (2026-12-27). Leaving the digest
-  out of a repair when it is empty would undo that for a group with no
-  read-only agent, and for no other.
+  traffic assertion of that run fails too (2026-12-27), and is left failing
+  with the other two (Don, that day). Leaving the digest out of a repair when
+  it is empty would undo that for a group with no read-only agent, and for no
+  other.
 - What a false entry in `granges` does to how fast statements spread (R4.22).
   No run of the simulation measures it yet.
 - What program a lead agent is in the first rollout: farm with a key, or the
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
-- Whether `groups` in `/v1/mesh` should still name every group a grange
-  carries (R5.20), now that a call is answered for its own group alone and a
-  refusal names no other group (decision 99, R5.42). As it stands a key signed
-  into one group learns the names of the others its grange carries, and
-  nothing else of them. Don's to say.
 - Whether Docker Desktop for Mac publishes the port on one address of the
   machine, as Docker Engine on Linux does. The check by hand of R10.9 settles
   it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
@@ -4087,4 +4084,5 @@ for that reason.
   say that Bob's lead agent has an entry, which their steps 7 and 3 need, and
   R4.21 and the example of R5.42 that a clock more than a minute off has the
   call itself refused. R9.24 records that a caller with no key can hold
-  connections open.
+  connections open. And `groups` in `/v1/mesh` holds the call's own group
+  alone (decision 104), where it named every group a grange carries.

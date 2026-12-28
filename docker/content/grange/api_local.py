@@ -90,7 +90,9 @@ class LocalApp:
         peers = [dict(p, entry=entries.get(p["id"]) if p["id"] is not None else None) for p in core["peers"]]
         return {
             "grange": self.store.grange_id, "address": core["address"], "proto": PROTO,
-            "group": group, "groups": list(cfg.group_names), HASH_FIELD: cfg.superuser_hash(group),
+            # R5.20: `groups` holds the call's group and no other. A key signed into one group is not told
+            # which others this grange carries (R5.42).
+            "group": group, "groups": [group], HASH_FIELD: cfg.superuser_hash(group),
             "incarnation": store["incarnation"], "counter": store["counter"],
             "cursor": store["cursor"], "uptime_s": store["uptime_s"],
             "image": image, "freshness": fresh,

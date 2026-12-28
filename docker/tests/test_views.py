@@ -283,7 +283,7 @@ class GroupParameterTest(unittest.TestCase):
                 self.assertEqual(rig.local.group_of("", caller), group)
                 self.assertEqual(rig.local.group_of("lead_agent=alice-web", caller), group)
                 mesh = rig.local.mesh(rig.local.group_of("", caller))
-                self.assertEqual((mesh["group"], mesh["groups"]), (group, groups))
+                self.assertEqual((mesh["group"], mesh["groups"]), (group, [group]))      # and names no other (R5.20)
                 self.assertEqual(rig.local.gossip("lead_agent=alice-web", caller)["group"]["name"], group)
 
     def test_the_parameter_may_still_be_given_and_then_it_names_that_group(self):
@@ -338,8 +338,9 @@ class GroupParameterTest(unittest.TestCase):
         self.assertEqual((staging["peers"][0]["failed"], default["peers"][0]["failed"]), (False, True))
         self.assertEqual((staging["gossip"]["sent"]["repair"], default["gossip"]["sent"]["repair"]), (0, 1))
         self.assertEqual((staging["gossip"]["live"], default["gossip"]["live"]), (1, 0))
-        for name in ("grange", "address", "proto", "groups", "incarnation", "counter", "cursor", "rejected"):
+        for name in ("grange", "address", "proto", "incarnation", "counter", "cursor", "rejected"):
             self.assertEqual(staging[name], default[name], name)
+        self.assertEqual((staging["groups"], default["groups"]), ([STAGING], [GROUP]))    # each its own, and no other
         self.assertEqual(list(rig.gossip("lead_agent=x", STAGING)["group"]["granges"]), ["djp3", "alice"])
         self.assertEqual(list(rig.gossip("lead_agent=x", GROUP)["group"]["granges"]), ["djp3"])
 
@@ -1570,7 +1571,7 @@ class OverHttpTest(unittest.TestCase):
         """R5.19, R5.47: with `group=` left out, on a grange that carries two."""
         for by, group, granges in (("don", GROUP, ["alice", "djp3"]), ("staging", STAGING, ["djp3"])):
             status, mesh, _ = self.request("GET", "/v1/mesh", by)
-            self.assertEqual((status, mesh["group"], mesh["groups"]), (200, group, [GROUP, STAGING]))
+            self.assertEqual((status, mesh["group"], mesh["groups"]), (200, group, [group]))
             self.assertEqual(mesh["group_superuser_public_key_hash"], keys.key_hash(self.keys[by][0].public))
             status, message, _ = self.request("GET", "/v1/mesh/gossip?lead_agent=alice-web", by)
             self.assertEqual((status, message["group"]["name"], sorted(message["group"]["granges"])),
