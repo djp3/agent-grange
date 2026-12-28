@@ -1,7 +1,8 @@
 """What the local API and the gossip endpoint share: JSON replies, bounded
 body reads, and the stale-image refusal (R5.16). And the local API's own: the
-encrypted port, its handshake on each connection's own thread, and a
-connection kept open from one call to the next (R5.50, R5.53)."""
+encrypted port, its handshake on each connection's own thread, a connection
+kept open from one call to the next (R5.50, R5.53), and the time within which
+a request has to be sent whole (R5.49)."""
 from __future__ import annotations
 
 import heapq
@@ -12,11 +13,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .config import REQUEST_SECONDS
 from .freshness_watch import stale_body
 from .model import ValidationError, encode_json
 
 
-CALL_SECONDS = 40                 # R9.24: a handshake, or a call once begun, arrives whole in this
+SILENCE_SECONDS = 40              # R5.49: how long one read waits for a caller that sends nothing
 IDLE_AFTER_SIGNED_SECONDS = 300   # R5.53: how long a connection that has taken a signed call waits for the next
 TLS_HANDSHAKE_RECORD = 0x16       # the first byte of a TLS connection
 
@@ -77,9 +79,11 @@ class Watchdog:
 class TlsServer(Server):
     """The local API's listener (R5.50). Accepting stays quick: the look at a
     connection's first byte and the handshake are done on the connection's
-    own thread, within CALL_SECONDS. A connection that does not begin with a
-    TLS handshake is closed with no answer, and nothing is ever answered in
-    plain text."""
+    own thread. The handshake and the first call have REQUEST_SECONDS between
+    them (R5.49): one alarm is set when the connection is taken, and is the
+    handler's to disarm once that call has been read. A connection that does
+    not begin with a TLS handshake is closed with no answer, and nothing is
+    ever answered in plain text."""
 
     def __init__(self, address, handler, context, watchdog: Watchdog = None):
         self.context = context
@@ -88,24 +92,23 @@ class TlsServer(Server):
 
     def finish_request(self, request, client_address):
         guard = request.dup()
-        alarm = self.watchdog.arm(guard, CALL_SECONDS)
+        alarm = self.watchdog.arm(guard, REQUEST_SECONDS)
         try:
             try:
-                request.settimeout(CALL_SECONDS)
+                request.settimeout(SILENCE_SECONDS)
                 first = request.recv(1, socket.MSG_PEEK)
                 if not first or first[0] != TLS_HANDSHAKE_RECORD:
                     return
                 connection = self.context.wrap_socket(request, server_side=True)
             except OSError:                              # ssl.SSLError among them: refused in the handshake
                 return
-            finally:
-                self.watchdog.disarm(alarm)
-            connection.grange_guard = guard
+            connection.grange_guard, connection.grange_alarm = guard, alarm
             try:
                 self.RequestHandlerClass(connection, client_address, self)
             finally:
                 self.shutdown_request(connection)
         finally:
+            self.watchdog.disarm(alarm)
             guard.close()
 
     def handle_error(self, request, client_address):
@@ -118,7 +121,7 @@ class TlsServer(Server):
 class JsonHandler(BaseHTTPRequestHandler):
     server_version = "agent-grange"
     sys_version = ""
-    timeout = 40                      # socket reads; the long-poll wait is not a read
+    timeout = SILENCE_SECONDS         # socket reads; the long-poll wait is not a read
     fresh_cfg = None                  # freshness.Config, set by the factory
     fresh_state = None                # FreshnessState, set by the factory
     quiet_paths = ("/health",)
@@ -176,19 +179,25 @@ class JsonHandler(BaseHTTPRequestHandler):
 class KeptOpenHandler(JsonHandler):
     """A handler whose connection serves one call after another (R5.53).
     Until a call whose signature checked has been taken on it, the
-    connection waits CALL_SECONDS for a call; after that, up to
-    IDLE_AFTER_SIGNED_SECONDS. Once a call begins it arrives whole within
-    CALL_SECONDS, as the watchdog of the listener sees to; a handler sets
-    `signed_seen` when a call's signature checks, and calls `arrived()` once
-    the whole call has been read, before the answer is worked out, so a long
-    poll is never cut short."""
+    connection waits SILENCE_SECONDS for a call; after that, up to
+    IDLE_AFTER_SIGNED_SECONDS. A call is sent whole within REQUEST_SECONDS
+    (R5.49), as the watchdog of the listener sees to: the first counted from
+    when the connection was taken, with the handshake in it, and each later
+    one from its first byte, since the wait before it is not sending. A
+    handler sets `signed_seen` when a call's signature checks, and calls
+    `arrived()` once the whole call has been read, before the answer is
+    worked out, so a long poll is never cut short."""
 
     protocol_version = "HTTP/1.1"
     signed_seen = False
     _alarm = None
 
+    def setup(self) -> None:
+        super().setup()
+        self._alarm = getattr(self.connection, "grange_alarm", None)     # set when the connection was taken
+
     def handle_one_request(self):
-        self.connection.settimeout(IDLE_AFTER_SIGNED_SECONDS if self.signed_seen else CALL_SECONDS)
+        self.connection.settimeout(IDLE_AFTER_SIGNED_SECONDS if self.signed_seen else SILENCE_SECONDS)
         try:
             if not self.rfile.peek(1):
                 self.close_connection = True
@@ -196,11 +205,10 @@ class KeptOpenHandler(JsonHandler):
         except OSError:
             self.close_connection = True
             return
-        self.connection.settimeout(CALL_SECONDS)
+        self.connection.settimeout(SILENCE_SECONDS)
         guard = getattr(self.connection, "grange_guard", None)
-        watchdog = getattr(self.server, "watchdog", None)
-        if guard is not None and watchdog is not None:
-            self._alarm = watchdog.arm(guard, CALL_SECONDS)
+        if guard is not None and self._alarm is None:    # a later call: its time is its own
+            self._alarm = self.server.watchdog.arm(guard, REQUEST_SECONDS)
         try:
             super().handle_one_request()
         finally:

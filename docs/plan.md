@@ -748,7 +748,12 @@ decision 105). A grange's port can be opened to other machines. `proto` stays
    Docker Engine on Linux: with the port opened a signed call is answered and
    an unsigned one refused, and with it closed the second machine cannot
    connect. What address a call arrives from is written down for each runtime.
+   Done on Docker Desktop for Mac on 2026-12-27, with `0.0.0.0` and without the
+   address noted; to do on Docker Engine on Linux.
 5. The READMEs.
+6. The time for a request (R5.49; decision 106): `httpbase.py` reads what a
+   connection sends within 60 seconds for the request as a whole, on the local
+   API's listeners; `test_request_limit.py`.
 
 ## Phase 15: release 1.5.0, the encrypted port
 
@@ -766,7 +771,7 @@ gossip does not change. Every program that calls a grange changes with it.
    the image's `openssl`, the hash of a key as a certificate carries it, the
    server's context and the client's, and a connection held to one key), the
    handshake on each connection's own thread after a look at its first byte,
-   HTTP/1.1 with the 40 and 300 seconds of R5.53 (`httpbase.py`,
+   HTTP/1.1 with the times of R5.49 and R5.53 (`httpbase.py`,
    `api_local.py`), `tls_public_key_hash` in `/v1/mesh`, the volume
    `grange-tls` in the compose files, the health check over the encrypted
    port (R5.48), and `make up`, `make info`, and `make new-tls-key`.
@@ -860,6 +865,7 @@ gossip does not change. Every program that calls a grange changes with it.
 | R3.14, R4.24, R5.40 as changed, R9.23: read-only agents | 13 | `test_read_only_agents.py`, `test_api_gossip.py`, `test_gossip.py`, the plain driver |
 | R8.18, R10.9: the port published on loopback alone | 13 | the compose check in the plain driver |
 | R8.18 as changed, R10.9: the opened port | 14 | the compose check in the plain driver; `test_config.py`; a check by hand on both runtimes |
+| R5.49, R9.24 as changed: the time for a request | 14 | `test_request_limit.py` |
 | R8.16 as changed, R8.19, R10.8: `READ_ONLY=1`, the tools' signed calls, `tools/grange_call.py` | 13 | `test_grange_key.py`, `test_grange_call.py` on a host with `openssl` 3.5 |
 | R3.15, R5.50 to R5.53, R5.48 and R8.2 as changed, R10.10: the encrypted port and the TLS key | 15 | `test_tls.py` inside the image, the plain driver's two scenarios, the check by hand on both runtimes |
 | R8.16, R8.17, R8.19 as changed, R8.20, R10.10: the tools hold a grange to a confirmed key | 15 | `test_known_granges.py` and the tools' tests, on a host whose Python is built on OpenSSL 3.5 or later |

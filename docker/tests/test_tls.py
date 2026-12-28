@@ -275,7 +275,7 @@ class PortTest(Directory):
         self.assertIs(conn.sock, sock)
 
     def test_a_connection_with_no_signed_call_waits_the_shorter_time(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4), \
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4), \
                 mock.patch.object(httpbase, "IDLE_AFTER_SIGNED_SECONDS", 1.5):
             conn = self.connection()
             conn.connect()                                                       # a handshake, and no call
@@ -288,7 +288,7 @@ class PortTest(Directory):
             self.assertLess(took, 1.2)
 
     def test_a_connection_that_took_a_signed_call_waits_the_longer_time_and_no_more(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4), \
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4), \
                 mock.patch.object(httpbase, "IDLE_AFTER_SIGNED_SECONDS", 1.5):
             conn = self.connection()
             self.assertEqual(self.get(conn)[0], 200)
@@ -301,14 +301,14 @@ class PortTest(Directory):
             self.assertLess(took, 3.0)
 
     def test_a_handshake_that_does_not_finish_is_closed(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4):
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4):
             with socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
                 raw.sendall(b"\x16\x03\x01")                                     # the start of a record, and no more
                 took = self.closed_without_a_byte(raw, 5)
                 self.assertLess(took, 1.5)
 
     def test_a_call_begun_and_not_finished_is_closed_even_after_a_signed_call(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4), \
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4), \
                 mock.patch.object(httpbase, "IDLE_AFTER_SIGNED_SECONDS", 30):
             conn = self.connection()
             self.assertEqual(self.get(conn)[0], 200)
@@ -323,7 +323,8 @@ class PortTest(Directory):
             self.assertLess(time.monotonic() - start, 1.5)
 
     def test_a_long_poll_is_a_call_for_as_long_as_it_is_held(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.3):
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.3), \
+                mock.patch.object(httpbase, "REQUEST_SECONDS", 0.6):
             conn = self.connection()
             cursor = self.store.picture("default")["cursor"]
             target = f"/v1/agents?after={cursor}&wait=1.5"

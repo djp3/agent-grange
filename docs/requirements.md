@@ -2290,6 +2290,27 @@ signature's is 3248.
   signed call like any other. This is the one call a grange answers unsigned.
   `/version`, and every other route, is refused unsigned on loopback as
   anywhere.
+- **R5.49** The time for a request (Don, 2026-12-27, for the 60 seconds). A
+  caller has 60 seconds, from when a grange takes its connection, to send a
+  request whole: the request line, the headers, and the body. Since release
+  1.5.0 the handshake that comes first is counted in them, and on a connection
+  kept open (R5.53) each later request has 60 seconds of its own, from its
+  first byte: the wait before it is not sending. A grange that
+  has not read all of it by then hangs up with no answer, as it does on a
+  caller that sends nothing for 40 seconds, which is the most one read waits.
+  The two differ. The 40 seconds end a silence, and a caller that sent a byte
+  now and then never fell silent, so up to release 1.3.0 it held its
+  connection for as long as it liked (R9.24). The 60 seconds are for sending
+  and for nothing else: once a request has been read they are over, so a long
+  poll is held for as long as `wait` says (R5.7), and the answer is written
+  however long after the connection was made. Being hung up on is no refusal:
+  nothing is counted and nothing changes. The limit is the local API's. The
+  gossip listener, which only a device with the grange tag reaches (R5.13),
+  keeps the 40 seconds alone. Example: a caller sends its headers at once and
+  then one byte of a 400-byte body every ten seconds, the first of them ten
+  seconds after the headers. Each read ends well inside 40 seconds. At 60
+  seconds the grange hangs up, having read five bytes of the body, and the put
+  is not taken.
 
 **Example.** Don is the super user of `default`. Alice runs frolic on her
 laptop, where her grange `alice` runs, and later on a second laptop that has no
@@ -2414,12 +2435,11 @@ the connection they travel on.
   the connection proves the grange to the caller, and only a call's signature
   proves the caller to the grange. Once a call whose signature checked has been
   taken on a connection, the connection may wait up to 300 seconds for the
-  next (Don, 2026-12-27), and the grange closes it after that. Until then it is
-  held to the 40 seconds of R9.24, so that a caller with no key, which can
-  finish a handshake, cannot hold a connection longer than it could before. A
-  handshake, or a call once begun, that has not arrived whole within those 40
-  seconds is closed as well. A long poll (R5.5) is a call for as long as it is
-  held.
+  next (Don, 2026-12-27), and the grange closes it after that. Until then a
+  connection that sends nothing is closed after 40 seconds, so that a caller
+  with no key, which can finish a handshake, cannot hold a connection longer
+  than it could before. The handshake, and each call once begun, are held to
+  the times of R5.49. A long poll (R5.5) is a call for as long as it is held.
 
 **Example.** Alice's grange `alice` runs on her laptop, with
 `GRANGE_PUBLISH_ADDRESS=0.0.0.0` (R8.18, release 1.4.0) and the port at its
@@ -3491,13 +3511,14 @@ call and its answer went as they were (R9.22).
   routes the port has. Such a caller can make a grange check signatures that do
   not check, each of which costs the grange under a tenth of a millisecond, and
   v1 puts no limit on how many it asks. It can also hold a connection open
-  without finishing a request. Up to release 1.4.0 a grange gave up on one
-  that sent nothing for 40 seconds and put no limit on a request as a whole,
-  so a caller that sent a byte now and then held its connection for as long as
-  it liked. Since release 1.5.0 a handshake, or a request once begun, that has
-  not arrived whole within 40 seconds is closed (R5.53). Enough such callers
-  still keep a grange from answering anyone for those 40 seconds (R8.12 bounds
-  what a grange gives them), and each handshake also costs the grange a
+  without finishing a request. A grange gives up on one that sends nothing for
+  40 seconds, and on one that has not sent its request whole within 60, the
+  handshake counted in the first request's 60 (R5.49), so a caller with no key
+  holds a connection it does not use for a minute at most, where up to release
+  1.3.0 one that sent a byte now and then held it for as long as it liked.
+  Enough of those at once still keep a grange from answering anyone until they
+  end (R8.12 bounds what a grange gives them), v1 puts no limit on how many
+  connections a caller makes, and each handshake also costs the grange a
   signature with its TLS key (R5.50). Once the port is opened, a program on
   another machine can do that as well as one on the grange's own, and with the
   connection encrypted this is the one reason left to open a port only on a
@@ -3799,11 +3820,21 @@ call and its answer went as they were (R9.22).
     as R10.8 has it for the other tools: a call it signs for each kind of key
     taken by an in-process grange, and no passphrase or private key in what it
     prints.
+  - The time for a request (R5.49), on an in-process local API with real
+    sockets and the times made short: a request sent a byte at a time, by its
+    request line, its headers, or its body, hung up on once the time for the
+    whole has passed, with nothing taken and nothing counted; the same caller
+    still connected to a listener with no such limit; a caller that sends
+    nothing hung up on after the silence, as before; a request sent whole
+    answered; and a long poll held past the limit answered.
   - A check by hand before the tag moves, on Docker Desktop for Mac and on
     Docker Engine on Linux. With the port opened, a signed call from a second
     machine is answered and an unsigned one refused. With it closed, the second
     machine cannot connect. What address a call arrives from is written down
-    for each runtime (R3.13).
+    for each runtime (R3.13). Don did it on Docker Desktop for Mac on
+    2026-12-27, with `GRANGE_PUBLISH_ADDRESS=0.0.0.0`, and all three came out
+    so; the address the calls arrived from was not noted. Docker Engine on
+    Linux is still to be checked.
 - **R10.10** The encrypted port (R3.15, R5.50 to R5.53, R8.20).
   - Unit tests inside the image, for its OpenSSL: a client offering
     X25519MLKEM768 connects with TLS 1.3; one offering only X25519, one
@@ -3815,7 +3846,9 @@ call and its answer went as they were (R9.22).
     hash; calls follow one another on one connection, each checked on its own,
     an unsigned call after a signed one refused; a connection that has taken
     a signed call is closed after 300 seconds with no other, and one that has
-    taken none, or whose handshake does not finish, after 40.
+    taken none and sends nothing, or whose handshake does not finish, after
+    40; and the time for a request (R5.49) counts the handshake in the first
+    and starts again with each later one.
   - Unit tests of the tools on a host whose Python is built on OpenSSL 3.5 or
     later, as R10.8 has it: a first connection asks and keeps the hash, a
     second asks nothing, a changed key is refused with both hashes and nothing
@@ -3945,6 +3978,7 @@ call and its answer went as they were (R9.22).
 | 103 | what goes to a program's user with its private key (Don, 2026-12-27) | the entry file as well. It is no secret, and it says the group, the kind of key, the id, and the serial, which are what a call is signed under (R5.44), so a program reads them from it and can turn away a key of the wrong kind before it signs anything (R8.16, R9.21) | the private key alone, as Don had it on 2026-12-23 when nothing read the file: each user then types the four into each program, a slip shows only as a refused call, and a program that only reads cannot tell a super user's key from a read-only agent's |
 | 104 | what `groups` in `/v1/mesh` names (Don, 2026-12-27) | the call's own group and no other, in a list as before (R5.20) | every group this grange carries, as up to release 1.2.0, which told a key signed into one group the names of the others; the field left out, which breaks a reader that expects a list |
 | 105 | which release holds what (Don, 2026-12-27) | 1.3.0 is the removal of a key, signed calls, and read-only agents, with the port still on the machine's loopback; 1.4.0 opens the port to other machines (R8.18); 1.5.0 encrypts it. `proto` is 5 in 1.3.0: 4 was the number of the build with the removal alone, which was on `develop` and never tagged | 1.3.0 for the removal alone and 1.4.0 for signed calls together with the opened port, as each was first written; the opened port in the same release as signed calls, which would hold that release back for the check by hand of R10.9 |
+| 106 | how long a caller has to send a request (Don, 2026-12-27) | 60 seconds for a request as a whole, the request line, the headers, and the body, on the local API; then the grange hangs up. The time a long poll is held does not count (R5.49) | no limit but the 40 seconds a read waits, as up to release 1.3.0, which a caller that sends a byte now and then never meets (found in the review of 1.3.0, R9.24); a limit that also counts the time a long poll is held, which would cut every long poll short; the same limit on the gossip listener, which only tagged devices reach and which nothing asked for |
 | 107 | encrypting the port (Don, 2026-12-27) | release 1.5.0: TLS 1.3 on the one port there is, for calls from the grange's machine as from others, and nothing answered in plain text but one refusal (R3.15, R5.50) | decision 97's recorded limit, kept; HTTPS for other machines alone, on a second port, with loopback left on HTTP; encrypting gossip as well, which the tailnet's WireGuard does for now (R9.18) |
 | 108 | how a caller tells one grange's key from another's (Don, 2026-12-27) | each grange makes its own TLS key at its first start and keeps it in a volume, and each caller confirms its hash once for each address, as `ssh` does, every program asking a person on first use (R5.51, R5.52) | the group's super user signing a certificate for each grange, so that a caller trusts one authority for its group; public names and a public authority, for granges that have a name; the programs on the grange's machine reading the hash from a file that `make up` writes, and asking nobody |
 | 109 | post-quantum on the port (Don, 2026-12-27) | the hybrid key exchange X25519MLKEM768 and no other, and a TLS key that is ML-DSA-44 (R5.50) | X25519MLKEM768 offered first, with a classical exchange allowed after it; an ECDSA P-256 key, which more TLS libraries take, since a key that proves a grange at the moment of connecting is not open to a later quantum computer |
@@ -3952,7 +3986,7 @@ call and its answer went as they were (R9.22).
 | 111 | connections kept open (Don, 2026-12-27) | one connection for one call after another, since programs call often in a session (R5.53) | a connection, and a handshake, for every call, as up to release 1.4.0 |
 | 112 | the image's Python (Don, 2026-12-27) | `python:3.15-slim`, whose `ssl` module holds one connection to one key exchange (R8.2) | `python:3.12-slim` with the exchange set for the whole process in OpenSSL's configuration, which would have held the freshness check's connection to GitHub to it too |
 | 113 | breaking every caller at once (Don, 2026-12-27) | accepted: a program of release 1.4.0 or earlier cannot call a grange of 1.5.0, so farm, frolic, grange-viz, every lead agent's own program, and the tools change with this release | a release that serves HTTP and HTTPS together for a while |
-| 114 | the names and the numbers (put to Don as a draft, and settled by him, 2026-12-27) | `tls_public_key_hash`, the volume `grange-tls`, `make new-tls-key`, and the file `~/.agent-grange/known_granges` (R5.51, R8.20); a connection kept open for 300 seconds with no call, once a signed call has been taken on it, and held to the 40 seconds of R9.24 until then (R5.53); a connection in plain HTTP closed with no answer (R5.50); a certificate made at every start and good for a year (R5.51); a program with no person there confirming no key itself (R5.52) | 60 seconds with no call, as the draft had it; the 300 seconds from the handshake on, which would let a caller with no key hold a connection for 300 where R9.24 holds it to 40; one `400` in plain text that says the port speaks HTTPS, as the draft had it; a certificate kept in the volume with the key, and renewed |
+| 114 | the names and the numbers (put to Don as a draft, and settled by him, 2026-12-27) | `tls_public_key_hash`, the volume `grange-tls`, `make new-tls-key`, and the file `~/.agent-grange/known_granges` (R5.51, R8.20); a connection kept open for 300 seconds with no call, once a signed call has been taken on it, and closed after 40 seconds with no call until then (R5.53); a connection in plain HTTP closed with no answer (R5.50); a certificate made at every start and good for a year (R5.51); a program with no person there confirming no key itself (R5.52) | 60 seconds with no call, as the draft had it; the 300 seconds from the handshake on, which would let a caller with no key hold a connection for 300 where R9.24 holds it to 40; one `400` in plain text that says the port speaks HTTPS, as the draft had it; a certificate kept in the volume with the key, and renewed |
 
 ## 12. Open items
 
@@ -3998,8 +4032,13 @@ call and its answer went as they were (R9.22).
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
 - Whether Docker Desktop for Mac publishes the port on one address of the
-  machine, as Docker Engine on Linux does. The check by hand of R10.9 settles
-  it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
+  machine, as Docker Engine on Linux does. The check by hand of R10.9 was done
+  on the Mac with `0.0.0.0`, which is every address, so it does not say. A
+  check with one address of the machine settles it, before
+  `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
+- What is left of the check by hand of the opened port (R10.9): all of it on
+  Docker Engine on Linux, and on Docker Desktop for Mac the address a call
+  arrives from.
 - What the programs that call a grange need before the tag moves to 1.3.0: farm
   signs its calls; frolic, grange-viz, and HQ each get a read-only agent's key,
   a place to keep it, and code that signs with ML-DSA-44. That is outside this
@@ -4365,6 +4404,11 @@ call and its answer went as they were (R9.22).
   call itself refused. R9.24 records that a caller with no key can hold
   connections open. And `groups` in `/v1/mesh` holds the call's own group
   alone (decision 104), where it named every group a grange carries.
+- **2026-12-27, the time for a request.** For release 1.4.0. The review of
+  release 1.3.0 found that a caller could hold a connection for as long as it
+  liked by sending a byte now and then, and left a limit for the release that
+  opens the port. Don set it at 60 seconds (decision 106). New R5.49. Changed
+  R9.24, which no longer says that v1 has no such limit, and R10.9.
 - **2026-12-27, the encrypted port.** Release 1.5.0. Don asked what it would
   take for a grange to answer HTTPS alone, since release 1.4.0 is to let other
   machines reach its port. His, that day: the one port is encrypted for every
@@ -4387,5 +4431,6 @@ call and its answer went as they were (R9.22).
   R9.18, R9.21, R9.22, and R9.24. `proto` stays 5, since nothing in gossip
   changes. Written beside release 1.4.0 and brought onto it once it merged:
   R3.3, R8.18, R9.22, R9.24, and R10.10 now say what each does with the port
-  opened, and the limit on a request as a whole that section 12 left for Don
-  is the 40 seconds of R5.53, so it is no longer listed there.
+  opened. The limit on a request as a whole, 60 seconds (R5.49, decision 106),
+  merged while this was open, and R5.49 now says how it is counted on a
+  connection that begins with a handshake and serves more than one call.
