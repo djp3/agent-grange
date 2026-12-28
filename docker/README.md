@@ -143,6 +143,11 @@ is signed as before, from this machine or another. The answers are not
 encrypted and not signed, so anyone on the path can read a board and could
 change one on its way; open the port only on a network you trust (R9.22).
 
+A caller has 60 seconds to send a request whole, from this machine or another;
+after that the grange hangs up (R5.49). It hangs up sooner on a caller that
+sends nothing for 40 seconds before its request is whole. The time a long poll
+is held does not count.
+
 ## How lead agents, frolic, and grange-viz connect
 
 Each of them signs every call it makes, with the six headers of requirements

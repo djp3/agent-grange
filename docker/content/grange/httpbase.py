@@ -1,8 +1,11 @@
 """What the local API and the gossip endpoint share: JSON replies, bounded
-body reads, and the stale-image refusal (R5.16)."""
+body reads, the stale-image refusal (R5.16), and a time within which a request
+has to be sent whole (R5.49)."""
 from __future__ import annotations
 
+import io
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .freshness_watch import stale_body
@@ -15,13 +18,51 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 64
 
 
+class _Within(io.RawIOBase):
+    """What a connection sends, read within a time for the request as a whole
+    (R5.49). Each read still gives up after `each` seconds of nothing, as
+    before; and no read begins once `seconds` have passed since the
+    connection was taken, however steadily the caller has been sending. The
+    socket's own timeout is put back after every read, so that writing the
+    answer is held to `each` and to nothing shorter."""
+
+    def __init__(self, sock, seconds: float, each: float):
+        super().__init__()
+        self._sock, self._each = sock, each
+        self._until = time.monotonic() + seconds
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, into) -> int:
+        left = self._until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request was not sent whole in time")
+        self._sock.settimeout(min(self._each, left))
+        try:
+            return self._sock.recv_into(into)
+        finally:
+            self._sock.settimeout(self._each)
+
+
 class JsonHandler(BaseHTTPRequestHandler):
     server_version = "agent-grange"
     sys_version = ""
     timeout = 40                      # socket reads; the long-poll wait is not a read
+    request_seconds = None            # R5.49: how long a caller has to send a request whole; None for no such limit
     fresh_cfg = None                  # freshness.Config, set by the factory
     fresh_state = None                # FreshnessState, set by the factory
     quiet_paths = ("/health",)
+
+    def setup(self) -> None:
+        """As the server sets a connection up, with what it sends read within
+        the time of R5.49 when this listener has one. A caller that runs out
+        of it is hung up on with no answer, as one that sends nothing for
+        `timeout` seconds is: the server ends a request whose read times out."""
+        super().setup()
+        if self.request_seconds is not None:
+            self.rfile.close()                           # the server's own reader; the socket stays open
+            self.rfile = io.BufferedReader(_Within(self.connection, self.request_seconds, self.timeout))
 
     def send_json(self, code: int, body, close: bool = False, headers: dict = None) -> None:
         payload = encode_json(body) if body is not None else b""

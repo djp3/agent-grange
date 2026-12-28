@@ -749,6 +749,9 @@ decision 105). A grange's port can be opened to other machines. `proto` stays
    an unsigned one refused, and with it closed the second machine cannot
    connect. What address a call arrives from is written down for each runtime.
 5. The READMEs.
+6. The time for a request (R5.49; decision 106): `httpbase.py` reads what a
+   connection sends within 60 seconds for the request as a whole, on the local
+   API's listeners; `test_request_limit.py`.
 
 ## External dependencies
 
@@ -825,6 +828,7 @@ decision 105). A grange's port can be opened to other machines. `proto` stays
 | R3.14, R4.24, R5.40 as changed, R9.23: read-only agents | 13 | `test_read_only_agents.py`, `test_api_gossip.py`, `test_gossip.py`, the plain driver |
 | R8.18, R10.9: the port published on loopback alone | 13 | the compose check in the plain driver |
 | R8.18 as changed, R10.9: the opened port | 14 | the compose check in the plain driver; `test_config.py`; a check by hand on both runtimes |
+| R5.49, R9.24 as changed: the time for a request | 14 | `test_request_limit.py` |
 | R8.16 as changed, R8.19, R10.8: `READ_ONLY=1`, the tools' signed calls, `tools/grange_call.py` | 13 | `test_grange_key.py`, `test_grange_call.py` on a host with `openssl` 3.5 |
 
 ## Risks and how the plan handles them

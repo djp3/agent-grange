@@ -36,6 +36,7 @@ MAX_LEAD_AGENTS = 1000          # R5.17: lead agents a grange remembers a key en
 MAX_READ_ONLY_AGENTS = 1000     # R5.17: read-only agents a grange remembers a key entry for, in a group
 MAX_CALL_BODY_BYTES = 1 << 20   # R5.46: the most any route of the local API takes, checked before the signature
 SIGNED_AT_WINDOW_MS = 60 * 1000   # R5.46: how far a call's time of signing may be from this grange's clock
+REQUEST_SECONDS = 60.0          # R5.49: how long a caller has to send a request to the local API whole
 MAX_GROUPS = 16                 # R5.39: groups one grange carries
 MAX_EXPIRES_AHEAD_MS = 72 * 3600 * 1000   # R4.20: how far ahead of this grange's clock a statement may expire
 RESUME_GAP_SECONDS = 5.0        # R6.22

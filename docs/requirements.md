@@ -2258,6 +2258,24 @@ signature's is 3248.
   signed call like any other. This is the one call a grange answers unsigned.
   `/version`, and every other route, is refused unsigned on loopback as
   anywhere.
+- **R5.49** The time for a request (Don, 2026-12-27, for the 60 seconds). A
+  caller has 60 seconds, from when a grange takes its connection, to send a
+  request whole: the request line, the headers, and the body. A grange that
+  has not read all of it by then hangs up with no answer, as it does on a
+  caller that sends nothing for 40 seconds, which is the most one read waits.
+  The two differ. The 40 seconds end a silence, and a caller that sent a byte
+  now and then never fell silent, so up to release 1.3.0 it held its
+  connection for as long as it liked (R9.24). The 60 seconds are for sending
+  and for nothing else: once a request has been read they are over, so a long
+  poll is held for as long as `wait` says (R5.7), and the answer is written
+  however long after the connection was made. Being hung up on is no refusal:
+  nothing is counted and nothing changes. The limit is the local API's. The
+  gossip listener, which only a device with the grange tag reaches (R5.13),
+  keeps the 40 seconds alone. Example: a caller sends its headers at once and
+  then one byte of a 400-byte body every ten seconds, the first of them ten
+  seconds after the headers. Each read ends well inside 40 seconds. At 60
+  seconds the grange hangs up, having read five bytes of the body, and the put
+  is not taken.
 
 **Example.** Don is the super user of `default`. Alice runs frolic on her
 laptop, where her grange `alice` runs, and later on a second laptop that has no
@@ -3281,14 +3299,15 @@ for that reason.
   not check, each of which costs the grange under a tenth of a millisecond, and
   v1 puts no limit on how many it asks. It can also hold a connection open
   without finishing a request. A grange gives up on one that sends nothing for
-  40 seconds, and v1 puts no limit on a request as a whole, so a caller that
-  sends a byte now and then holds its connection for as long as it likes.
-  Enough of those keep a grange from answering anyone until they end (R8.12
-  bounds what a grange gives them). Once the port is opened, a program on
-  another machine can do that as well as one on the grange's own. A limit on a
-  request as a whole is to come with release 1.4.0 and is not built yet
-  (section 12); it is one more reason the port is opened only on a network its
-  user trusts (R9.22).
+  40 seconds, and on one that has not sent its request whole within 60
+  (R5.49), so a caller holds a connection for a minute at most, where up to
+  release 1.3.0 one that sent a byte now and then held it for as long as it
+  liked. Enough of those at once still keep a grange from answering anyone
+  until they end (R8.12 bounds what a grange gives them), and v1 puts no
+  limit on how many connections a caller makes. Once the port is opened, a
+  program on another machine can do that as well as one on the grange's own;
+  it is one more reason the port is opened only on a network its user trusts
+  (R9.22).
 
 ### 9.3 Privacy
 
@@ -3586,6 +3605,13 @@ for that reason.
     as R10.8 has it for the other tools: a call it signs for each kind of key
     taken by an in-process grange, and no passphrase or private key in what it
     prints.
+  - The time for a request (R5.49), on an in-process local API with real
+    sockets and the times made short: a request sent a byte at a time, by its
+    request line, its headers, or its body, hung up on once the time for the
+    whole has passed, with nothing taken and nothing counted; the same caller
+    still connected to a listener with no such limit; a caller that sends
+    nothing hung up on after the silence, as before; a request sent whole
+    answered; and a long poll held past the limit answered.
   - A check by hand before the tag moves, on Docker Desktop for Mac and on
     Docker Engine on Linux. With the port opened, a signed call from a second
     machine is answered and an unsigned one refused. With it closed, the second
@@ -3701,6 +3727,7 @@ for that reason.
 | 103 | what goes to a program's user with its private key (Don, 2026-12-27) | the entry file as well. It is no secret, and it says the group, the kind of key, the id, and the serial, which are what a call is signed under (R5.44), so a program reads them from it and can turn away a key of the wrong kind before it signs anything (R8.16, R9.21) | the private key alone, as Don had it on 2026-12-23 when nothing read the file: each user then types the four into each program, a slip shows only as a refused call, and a program that only reads cannot tell a super user's key from a read-only agent's |
 | 104 | what `groups` in `/v1/mesh` names (Don, 2026-12-27) | the call's own group and no other, in a list as before (R5.20) | every group this grange carries, as up to release 1.2.0, which told a key signed into one group the names of the others; the field left out, which breaks a reader that expects a list |
 | 105 | which release holds what (Don, 2026-12-27) | 1.3.0 is the removal of a key, signed calls, and read-only agents, with the port still on the machine's loopback; 1.4.0 opens the port to other machines (R8.18); 1.5.0 encrypts it. `proto` is 5 in 1.3.0: 4 was the number of the build with the removal alone, which was on `develop` and never tagged | 1.3.0 for the removal alone and 1.4.0 for signed calls together with the opened port, as each was first written; the opened port in the same release as signed calls, which would hold that release back for the check by hand of R10.9 |
+| 106 | how long a caller has to send a request (Don, 2026-12-27) | 60 seconds for a request as a whole, the request line, the headers, and the body, on the local API; then the grange hangs up. The time a long poll is held does not count (R5.49) | no limit but the 40 seconds a read waits, as up to release 1.3.0, which a caller that sends a byte now and then never meets (found in the review of 1.3.0, R9.24); a limit that also counts the time a long poll is held, which would cut every long poll short; the same limit on the gossip listener, which only tagged devices reach and which nothing asked for |
 
 ## 12. Open items
 
@@ -3745,11 +3772,6 @@ for that reason.
 - What program a lead agent is in the first rollout: farm with a key, or the
   program of R8.17 beside it, signing what farm reports. That is outside this
   repo, and it is needed before any board shows an agent.
-- A limit on a request as a whole (R9.24), found in the review of release
-  1.3.0 and left for release 1.4.0, which opens the port: how long a caller
-  may take to send a request, headers and body together, before a grange
-  gives up on it. Not written as a rule yet, and not built. Don's to say what
-  the limit is.
 - Whether Docker Desktop for Mac publishes the port on one address of the
   machine, as Docker Engine on Linux does. The check by hand of R10.9 settles
   it, before `GRANGE_PUBLISH_ADDRESS` is described for the Mac.
@@ -4118,3 +4140,8 @@ for that reason.
   call itself refused. R9.24 records that a caller with no key can hold
   connections open. And `groups` in `/v1/mesh` holds the call's own group
   alone (decision 104), where it named every group a grange carries.
+- **2026-12-27, the time for a request.** For release 1.4.0. The review of
+  release 1.3.0 found that a caller could hold a connection for as long as it
+  liked by sending a byte now and then, and left a limit for the release that
+  opens the port. Don set it at 60 seconds (decision 106). New R5.49. Changed
+  R9.24, which no longer says that v1 has no such limit, and R10.9.

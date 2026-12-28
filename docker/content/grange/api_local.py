@@ -32,7 +32,7 @@ from urllib.parse import parse_qs
 from . import calls, keys
 from .calls import ROUTES, Caller
 from .config import (MAX_CALL_BODY_BYTES, MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, MAX_STATEMENT_BODY_BYTES, PROTO,
-                     WAIT_MAX_SECONDS, is_grange_id)
+                     REQUEST_SECONDS, WAIT_MAX_SECONDS, is_grange_id)
 from .httpbase import JsonHandler
 from .model import HASH_FIELD, ValidationError, decode_json, parse_key_entry, parse_statement
 from .state import BODY_TOO_LARGE, MALFORMED, Refusal
@@ -252,6 +252,7 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
     class LocalHandler(JsonHandler):
         fresh_cfg = app.fresh_cfg
         fresh_state = app.fresh_state
+        request_seconds = REQUEST_SECONDS            # R5.49: a request is sent whole within this, or hung up on
 
         def __getattr__(self, name: str):
             # Whatever the method, the call comes here: its signature is checked before its method
