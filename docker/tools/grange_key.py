@@ -323,14 +323,16 @@ class Grange:
         self.mesh: Optional[dict] = None    # its /v1/mesh for the group, from the last read
         self._read: Optional[tuple] = None  # (target, headers) of that read, to send again
 
-    def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None):
-        """(status, the JSON answered or None), or (None, None) when nothing answers."""
+    def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None,
+             timeout: float = 5):
+        """(status, the JSON answered or None), or (None, None) when nothing
+        answers within `timeout` seconds."""
         sent = dict(headers or {})
         if data is not None:
             sent["Content-Type"] = "application/json"
         try:
             request = urllib.request.Request(self.url + target, data=data, method=method, headers=sent)
-            with urllib.request.urlopen(request, timeout=5) as answer:
+            with urllib.request.urlopen(request, timeout=timeout) as answer:
                 raw = answer.read()
                 return answer.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
