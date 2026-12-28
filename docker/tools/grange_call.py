@@ -8,7 +8,7 @@ Every call to a grange's local API is signed (requirements 5.7). This program
 builds the signed text of R5.45 for one call, has `openssl` sign it with a
 private key, sends the call with its headers (R5.44), and prints the status
 and the answer. It is how a person reads a grange from a terminal, which
-`curl` alone did up to release 1.3.0, and it is a worked example for whoever
+`curl` alone did up to release 1.2.0, and it is a worked example for whoever
 writes the signing of another program.
 
   METHOD PATH        the call: GET /v1/mesh, PUT /v1/statement, and so on. PATH is the request

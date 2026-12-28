@@ -199,7 +199,8 @@ class ProtoGroupAndSuperUserTest(Endpoint):
     groups = (("staging", OTHER_KEY), ("default", KEY), ("scratch", ""))
 
     def test_another_proto_is_409(self):
-        """R5.11, counted as `proto`: an older one, that of release 1.3.0 among them, or a later one."""
+        """R5.11, counted as `proto`: an older one, or a later one. 3 is that of release 1.2.0, and 4 that of
+        the build with key removal alone, which was never tagged (decision 105)."""
         for proto in (4, 3, 2, 1, 0, 6, 30):
             body = self.message(granges={"alice": [1763323200123, 418, False]})
             body["proto"] = proto
@@ -250,10 +251,10 @@ class ProtoGroupAndSuperUserTest(Endpoint):
         self.refused({"proto": 2}, 409, "proto")
         self.nothing_merged()
 
-    def test_a_message_of_release_1_3_0_is_409_and_not_400(self):
+    def test_a_message_with_proto_4_is_409_and_not_400(self):
         """R5.11, and decision 101: `proto` is 5 because a message now carries `read_only_agent_digest`. A
-        grange of release 1.3.0 sends `proto` 4, and a repair with the one digest it had. It is told of its
-        `proto`, before the rest is looked at, whatever the rest is."""
+        grange built before read-only agents sends `proto` 4, and a repair with the one digest it had. It is
+        told of its `proto`, before the rest is looked at, whatever the rest is."""
         old_repair = self.message(granges={"alice": [1763323200123, 418, False]},
                                   lead_agent_digest={"alice-web": [1, 12]})
         old_push = self.message(granges={"alice": [1763323200123, 418, False]})
@@ -1689,7 +1690,7 @@ class ParseReplyTest(unittest.TestCase):
             body = self.answer()
             body["proto"] = proto
             self.assertIsNone(self.parsed(body), proto)
-        old = self.answer()                                  # the answer of a grange of release 1.3.0
+        old = self.answer()                                  # the answer of a grange built before read-only agents
         old["proto"] = 4
         del old["group"]["read_only_agent_digest"]
         self.assertIsNone(self.parsed(old))

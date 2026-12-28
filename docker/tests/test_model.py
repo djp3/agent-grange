@@ -801,7 +801,7 @@ class GossipMessageTest(Checks):
                        {"lead_agent_digest": {"alice-web": [1, 12]}, "key_entries": [ENTRY]},
                        {"read_only_agent_digest": {"alice-frolic": 1}, "lead_agent_statements": [STATEMENT]}):
             self.refused(parse_gossip, message_json(**fields))
-        # the repair request of release 1.3.0, with the one digest it had
+        # the repair request as it was before read-only agents, with the one digest it had
         old = copy.deepcopy(REPAIR_REQUEST)
         del old["group"]["read_only_agent_digest"]
         self.refused(parse_gossip, old)
@@ -1127,7 +1127,7 @@ class GossipHeaderTest(Checks):
         """R5.11: so that a message in another form is answered 409 and not 400."""
         for body in ({"proto": 2, "group": "default", "from": "alice", "records": []}, {"proto": 3},
                      {"proto": 2, "group": {"name": "Not An Id"}}, {"proto": 1, "group": []},
-                     # a message of release 1.3.0, which had no read-only agents (R4.24)
+                     # a message with `proto` 4, from before read-only agents (R4.24)
                      {**message_json(lead_agent_digest={}), "proto": 4}, {"proto": 4}, {"proto": 6, "group": {}}):
             self.assertEqual(gossip_header(body)[0], body["proto"])
             self.assertNotEqual(body["proto"], 5)

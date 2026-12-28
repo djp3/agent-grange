@@ -1208,7 +1208,7 @@ class HttpRemovalTest(Refusals, unittest.TestCase):
     def test_a_removal_for_a_group_this_grange_cannot_check_calls_for_gets_no_further_than_the_call(self):
         """R5.46, R5.42: the group is the call's, so one this grange does not carry, or carries with
         no super user key, is refused with 401 before the removal is looked at, where up to release
-        1.3.0 the removal was refused with 409. The refusal names no group this grange carries."""
+        1.2.0 the removal was refused with 409. The refusal names no group this grange carries."""
         cases = (("other", "group_not_carried"), ("scratch", "group_without_superuser_key"))
         for group, code in cases:
             removal = self.boss.removal("alice-web", group=group)

@@ -276,7 +276,7 @@ class GroupParameterTest(unittest.TestCase):
 
     def test_a_call_is_answered_for_the_group_it_is_signed_for_with_the_parameter_left_out(self):
         """On a grange with one group and on one with several, where up to
-        release 1.3.0 the parameter had to be given."""
+        release 1.2.0 the parameter had to be given."""
         for rig, groups in self.carried:
             for group in groups:
                 caller = superuser(group)
@@ -314,7 +314,7 @@ class GroupParameterTest(unittest.TestCase):
 
     def test_a_name_that_breaks_the_rule_for_one_is_400(self):
         """R5.42: `malformed`, with the words and the code and nothing else;
-        up to release 1.3.0 the refusal listed the groups carried."""
+        up to release 1.2.0 the refusal listed the groups carried."""
         for rig, groups in self.carried:
             for name in ID_BREAKERS:
                 for refusal in (refusal_of(rig.local.group_of, f"group={name}", superuser(groups[0])),

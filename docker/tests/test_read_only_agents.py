@@ -845,7 +845,7 @@ class DigestAndRepairTest(ReadOnlyCase):
                          ({}, {"alice-frolic": 2, "alice-grange-viz": 1}))
         self.assertEqual((answer["group"]["key_entries"], answer["group"]["lead_agent_statements"]),
                          ([gone.to_json()], []))
-        del request["group"]["read_only_agent_digest"]              # as a grange of release 1.3.0 would ask
+        del request["group"]["read_only_agent_digest"]              # as a grange built before read-only agents would ask
         self.assertEqual(gossip.handle(ALICE_IP, encode_json(request))[0], 400)
         request["proto"] = 4
         self.assertEqual(gossip.handle(ALICE_IP, encode_json(request))[0], 409)

@@ -54,7 +54,7 @@ say what changed and what it breaks.
 
 ## The local API
 
-On `127.0.0.1:7788` (the default port) in JSON. From release 1.4.0 every call is signed: by a lead
+On `127.0.0.1:7788` (the default port) in JSON. From release 1.3.0 every call is signed: by a lead
 agent's key, a read-only agent's, or the super user's. `GRANGE_PUBLISH_ADDRESS` in `.env` opens the
 port to other machines.
 

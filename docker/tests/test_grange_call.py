@@ -321,7 +321,7 @@ class CallToolTest(ToolCase):
                              done.stdout + done.stderr)
 
     def test_it_is_not_in_the_image_and_the_tool_it_replaced_is_gone(self):
-        """R8.19: up to release 1.3.0 `curl` alone read a grange, with
+        """R8.19: up to release 1.2.0 `curl` alone read a grange, with
         `tools/query_server.py` as a fallback; a call is signed now."""
         self.assertFalse((TOOLS / "query_server.py").exists())
         self.assertEqual(keys.SIGNER_KINDS, ("lead_agent", "read_only_agent", "superuser"))

@@ -670,9 +670,9 @@ the records, and `farm_stale` they speak of are what this phase replaces.
 
 On the branch `remove-key`, started on 2026-12-26 from release 1.2.0 and the
 documentation commits after it. Don asked for a way to remove a signed key and
-answered each question of design that day (decisions 87 to 90). `proto` is 4,
-so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
-1.2.0 does: the tag moves and every grange of a group moves with it.
+answered each question of design that day (decisions 87 to 90). `proto` was 4
+for this phase. It was merged into `develop` on 2026-12-27 and not tagged:
+release 1.3.0 is this phase and phase 13 together (decision 105).
 
 1. The requirement text: R4.23, a removal, and R5.43, `DELETE /v1/key`, with
    the changes they bring to R4.11 to R4.17, section 5.1, R5.42, 5.5, 5.6,
@@ -690,15 +690,18 @@ so granges of 1.2.0 and 1.3.0 refuse each other, and the release goes out as
 7. Rollout, with Don present, as step 7 of phase 11. A lead agent such as farm
    reads the new code `key_removed`, and grange-viz reads `public_key_hash`.
 
-## Phase 13: release 1.4.0, signed calls, read-only agents, and the opened port
+## Phase 13: release 1.3.0, signed calls and read-only agents
 
 On the branch `signed-calls`, started on 2026-12-27 from the branch of phase
 12. Don asked for a grange that takes calls from other machines, each call
 signed, and for read-only agents' keys (decisions 93 to 97). The rest of the
 design was put to him in the requirement text, and he approved it the same day
 (decisions 98 to 103). The branch also carries the two review fixes of phase
-12, merged in before the build began. `proto` is 5, so the release goes out as
-1.2.0 and 1.3.0 do.
+12, merged in before the build began. `proto` is 5, so granges of 1.2.0 and
+1.3.0 refuse each other, and the release goes out as 1.2.0 did: the tag moves
+and every grange of a group moves with it. It was written as release 1.4.0 and
+with the opened port in it; Don made it part of 1.3.0 and moved the opened
+port to 1.4.0, phase 14, the same day (decision 105).
 
 1. The requirement text: R3.13, R3.14, R4.24, section 5.7 (R5.44 to R5.48),
    R8.18, R8.19, R9.22 to R9.24, R10.9, and the changes they bring.

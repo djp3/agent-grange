@@ -375,14 +375,14 @@ class GroupOfOneTest(Local):
         self.assertEqual(self.app.group_of("lead_agent=alice-web", superuser()), "default")
 
     def test_it_may_still_be_named(self):
-        """R5.19: as it had to be up to release 1.3.0 on a grange with
+        """R5.19: as it had to be up to release 1.2.0 on a grange with
         several groups, and then it names the call's group."""
         self.assertEqual(self.app.group_of("group=default", superuser()), "default")
         self.assertEqual(self.app.group_of("lead_agent=alice-web&group=default", superuser()), "default")
 
     def test_another_group_is_403(self):
         """R5.19, and R5.42: `not_the_signers_group`, with `group`, the one
-        the call is signed for. Up to release 1.3.0 a group not carried was
+        the call is signed for. Up to release 1.2.0 a group not carried was
         404 with the names of the groups carried. The refusal now names no
         group but the call's own."""
         body = self.assert_refusal(self.refused(self.app.group_of, "group=staging", superuser()),
@@ -405,7 +405,7 @@ class GroupOfSeveralTest(Local):
     groups = (("staging", KEY), ("default", KEY), ("scratch", ""))
 
     def test_leaving_it_out_takes_the_calls_group(self):
-        """R5.19, R5.42: up to release 1.3.0 this was 400, `group_required`,
+        """R5.19, R5.42: up to release 1.2.0 this was 400, `group_required`,
         with the names of the groups carried. A call now says its group
         before it asks anything. A parameter of another name is not `group=`."""
         for group in ("default", "staging"):
@@ -430,7 +430,7 @@ class GroupOfSeveralTest(Local):
         refusal is the same for a group this grange carries, with a super
         user key or with none, and for one it does not carry: it names no
         group but the call's own, and so says nothing of what else is here.
-        Up to release 1.3.0 a group not carried was 404, `group_not_carried`,
+        Up to release 1.2.0 a group not carried was 404, `group_not_carried`,
         with the names of those that are."""
         answers = [self.refused(self.app.group_of, f"group={group}", superuser())
                    for group in ("staging", "scratch", "other", "default-2", "stagin")]
@@ -485,7 +485,7 @@ class BoardTest(Signed):
 
     def test_groups_holds_the_one_group_the_call_is_signed_for(self):
         """R5.5, on a grange that carries three: `groups` holds that one
-        group, and stays a list. Up to release 1.3.0 the answer held every
+        group, and stays a list. Up to release 1.2.0 the answer held every
         group this grange carries. The top of the answer is the grange's own
         whichever group is asked (R5.9)."""
         theirs = Lead(self.second, "alice-web", group="staging")
@@ -573,7 +573,7 @@ class PutStatementTest(Signed):
 
     def test_a_statement_for_another_group_than_the_calls_is_403(self):
         """R5.1, R5.47, and R5.42: `not_the_signers_group`, with `group`, the
-        one the call is signed for. Up to release 1.3.0 a statement for a
+        one the call is signed for. Up to release 1.2.0 a statement for a
         group this grange does not carry was 409 with the names of the groups
         it does. The refusal now names no group but the call's own, and is
         the same whether this grange carries the other group or not, and
@@ -969,7 +969,7 @@ class PutKeyTest(Signed):
 
     def test_an_entry_for_another_group_than_the_calls_is_403(self):
         """R5.29, R5.47, and R5.42: `not_the_signers_group`, with `group`, the
-        one the call is signed for. Up to release 1.3.0 an entry for a group
+        one the call is signed for. Up to release 1.2.0 an entry for a group
         this grange does not carry was 409 with the names of the groups it
         does. The refusal now names no group but the call's own, and is the
         same whether this grange carries the other group or not, and whether
@@ -1441,14 +1441,14 @@ class TheRequirementsTest(unittest.TestCase):
 
     def test_the_refusals_of_the_views(self):
         """The two views that take `group=` refuse with two rows of the
-        tables, and the codes they had up to release 1.3.0 are no row's."""
+        tables, and the codes they had up to release 1.2.0 are no row's."""
         said = re.search(r"refuse in the same form: `(\w+)`, (\d+), for a group other than the call's, and "
                          r"`(\w+)`, (\d+), for a name or an id that breaks the rule\.", self.words)
         self.assertIsNotNone(said, "what R5.42 says of the two views")
         self.assertEqual(((said.group(1), int(said.group(2))), (said.group(3), int(said.group(4)))), VIEW_REFUSALS)
         for code, status in VIEW_REFUSALS:
             self.assertEqual(REFUSALS[code][0], status, code)
-        self.assertIn("Up to release 1.3.0 they had `group_required` and a `group_not_carried` of their own",
+        self.assertIn("Up to release 1.2.0 they had `group_required` and a `group_not_carried` of their own",
                       self.words)
         self.assertNotIn("group_required", {code for _, table in TABLES for code in table})
         self.assertNotIn("group_not_carried", REFUSALS)         # a row of the call's signature now, and of no put
@@ -1535,7 +1535,7 @@ class GossipParametersTest(Local):
     def test_the_group_is_as_r5_19_says(self):
         """R5.36 with R5.19: the group the call is signed for, which `group=`
         may name. Another group is 403 and a name that breaks the rule 400,
-        each in the form of R5.42. Up to release 1.3.0 leaving `group=` out
+        each in the form of R5.42. Up to release 1.2.0 leaving `group=` out
         on a grange with several groups was 400, `group_required`."""
         for group in ("default", "staging"):
             for query in ("lead_agent=alice-web", f"lead_agent=alice-web&group={group}",
@@ -2428,7 +2428,7 @@ class Http(Refusals, unittest.TestCase):
 
     def unsigned(self, method, target, body=None, raw=None) -> tuple:
         """One call with none of the six headers of R5.44, as every call came
-        up to release 1.3.0: (status, body, headers)."""
+        up to release 1.2.0: (status, body, headers)."""
         return signed_call(self.port, method, target, body=self.payload(body, raw))
 
     def exchange(self, method, target, headers=(), sent: bytes = b"") -> tuple:
@@ -3098,7 +3098,7 @@ class HttpRefusalsTest(Http):
     def test_a_call_for_a_group_this_grange_cannot_check_is_401_and_nothing_is_taken(self):
         """R5.46, and R5.42: `group_not_carried` for a group this grange does
         not carry, and `group_without_superuser_key` for one it carries with
-        no super user key, whatever the call asks. Up to release 1.3.0 these
+        no super user key, whatever the call asks. Up to release 1.2.0 these
         were refusals of a put, 409, the first with the names of the groups
         carried. A caller whose key has not been checked is told nothing of
         them: the refusal names no group but the call's own."""
@@ -3137,7 +3137,7 @@ class HttpRefusalsTest(Http):
         """R5.42 with R5.19 and R5.36: `not_the_signers_group`, 403, for a
         group other than the call's, the same whether this grange carries it
         or not, and `malformed`, 400, for a name or an id that breaks the
-        rule. Up to release 1.3.0 they had `group_required` and a
+        rule. Up to release 1.2.0 they had `group_required` and a
         `group_not_carried` of their own; a call now says its group, so one
         that leaves `group=` out is answered."""
         staging = as_superuser(self.second, "staging")

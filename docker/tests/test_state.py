@@ -1173,7 +1173,7 @@ class RefusalCodeTest(StoreCase):
 
     # ------------------------------------------------------------------------------- PUT /v1/statement
     def names_no_group_but(self, refusal: Refusal, asked: str) -> None:
-        """R5.42: a refusal names no group but the one it was asked about. Up to release 1.3.0 this one
+        """R5.42: a refusal names no group but the one it was asked about. Up to release 1.2.0 this one
         had `groups`, the names of the groups this grange carries."""
         self.assertNotIn("groups", refusal.body())
         for carried in self.s.cfg.group_names:
@@ -2694,7 +2694,7 @@ class BoardTest(StoreCase):
             self.assertEqual(self.s.wait_for(None, 0, group), self.s.picture(group))
 
     def test_the_board_of_one_group_holds_nothing_of_another(self):
-        """R5.5: up to release 1.3.0 the answer held every group this grange carries. A key is signed into
+        """R5.5: up to release 1.2.0 the answer held every group this grange carries. A key is signed into
         one group and reads no other, so a lead agent of `staging` is on the board of `staging` alone, and
         the top of the answer is the grange's own either way (R5.9)."""
         here, there = Lead(self.don, "alice-web", group="default"), Lead(self.alice, "bob-docs", group="staging")

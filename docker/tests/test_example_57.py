@@ -244,7 +244,7 @@ class WorkedExampleTest(unittest.TestCase):
     # ------------------------------------------------------------------------------------------ step 3
     def test_step_3_no_signature(self):
         """5.7, example, step 3: a script asks for `/v1/agents` with `curl`,
-        as it did up to release 1.3.0: 401, `call_not_signed`. It asks for
+        as it did up to release 1.2.0: 401, `call_not_signed`. It asks for
         `/v1/nothing`: 401 again, and not 404."""
         self.a_key_for_frolic()
         self.assert_refused(self.send("alice", "GET", "/v1/agents"), 401, "call_not_signed")

@@ -1289,7 +1289,7 @@ class TheToolsOwnCallsTest(ToolCase):
         self.assertEqual(self.stats.signature_refusals, 0)             # the grange refused none of them
 
     def test_it_asks_for_nothing_but_the_mesh_of_the_group(self):
-        """Up to release 1.3.0 the tool read /v1/mesh/gossip as well. The
+        """Up to release 1.2.0 the tool read /v1/mesh/gossip as well. The
         serial and the hash of the key in /v1/mesh are all it needs (R8.16),
         so that three signatures are enough."""
         self.two_groups()
