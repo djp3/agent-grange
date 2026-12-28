@@ -54,9 +54,11 @@ scenario says otherwise (R10.9).
 
 and, for the views of requirements section 5.5 (R10.6, R9.14):
 
-  only the grange reaches the      the compose file publishes one port, on 127.0.0.1 and no
-  sidecar                          other address (R8.18), and mounts the socket's volume in
-                                   the sidecar and the grange only
+  only the grange reaches the      the compose file publishes one port, on 127.0.0.1 unless
+  sidecar                          GRANGE_PUBLISH_ADDRESS names another address, which the
+                                   check refuses when it is not an IPv4 address (R8.18);
+                                   and it mounts the socket's volume in the sidecar and
+                                   the grange only
   each grange's mesh               /v1/mesh lists the other four with their roles and
                                    rising counts; /v1/mesh/gossip gives a lead agent's
                                    key entry and statement whole beside the list of all
@@ -393,28 +395,43 @@ def compose_services(name: str, env: dict = None) -> dict:
     return json.loads(res.stdout).get("services", {})
 
 
+def check_says(address: str) -> tuple:
+    """(exit code, what it said) of the configuration check of R8.1, run in
+    the image as compose runs it, with one GRANGE_PUBLISH_ADDRESS."""
+    res = run(["docker", "run", "--rm", "--network", "none", "-e", "GRANGE_ID=check", "-e",
+               f"GRANGE_PUBLISH_ADDRESS={address}", "--entrypoint", "python3", IMAGE, "/app/check_config.py"],
+              check=False, timeout=60)
+    return res.returncode, (res.stderr.strip() or res.stdout.strip())
+
+
 def compose_scenario() -> None:
-    """R9.14, against the compose file a deployment uses: one published port,
-    the local API's on loopback (R8.18), and the socket's volume in two
-    services. A GRANGE_PUBLISH_ADDRESS in the environment changes nothing:
-    opening the port is not in this release."""
+    """R9.14, R8.18, against the compose file a deployment uses: one
+    published port, the local API's, on loopback unless GRANGE_PUBLISH_ADDRESS
+    names another address; the check of R8.1 refusing an address that is not
+    IPv4; and the socket's volume in two services."""
     def published(env: dict = None) -> list:
         services = compose_services("docker-compose.yml", env)
         return [(name, p.get("host_ip"), p.get("target")) for name, s in services.items() for p in s.get("ports") or []]
     try:
         services = compose_services("docker-compose.yml")
-        ports, asked_open = published(), published({"GRANGE_PUBLISH_ADDRESS": "0.0.0.0"})
+        ports, opened = published(), published({"GRANGE_PUBLISH_ADDRESS": "0.0.0.0"})
+        one = published({"GRANGE_PUBLISH_ADDRESS": "192.0.2.7"})
+        checks = {address: check_says(address) for address in ("", "0.0.0.0", "192.0.2.7", "::1", "localhost")}
     except Exception as e:
         return record("only the grange reaches the sidecar", False, f"compose config failed: {e}")
     socket_users = sorted(name for name, s in services.items()
                           if any(v.get("source") == "tailscale-socket" for v in s.get("volumes") or []))
     host_paths = [(name, v.get("source")) for name, s in services.items()
                   for v in s.get("volumes") or [] if v.get("type") == "bind"]
-    ok = (ports == [("tailscale", "127.0.0.1", 8080)] and asked_open == ports
-          and socket_users == ["grange", "tailscale"] and not host_paths)
+    codes = {address: code for address, (code, _) in checks.items()}
+    refused = all("GRANGE_PUBLISH_ADDRESS" in checks[address][1] and "IPv4" in checks[address][1]
+                  for address in ("::1", "localhost"))
+    ok = (ports == [("tailscale", "127.0.0.1", 8080)] and opened == [("tailscale", "0.0.0.0", 8080)]
+          and one == [("tailscale", "192.0.2.7", 8080)] and socket_users == ["grange", "tailscale"] and not host_paths
+          and codes == {"": 0, "0.0.0.0": 0, "192.0.2.7": 0, "::1": 78, "localhost": 78} and refused)
     record("only the grange reaches the sidecar", ok,
-           f"published {ports}, and the same with GRANGE_PUBLISH_ADDRESS=0.0.0.0 in the environment; "
-           f"socket volume in {socket_users}; host paths mounted {host_paths}")
+           f"published {ports}, and {opened} and {one} with GRANGE_PUBLISH_ADDRESS set; the check's exit codes "
+           f"{codes}; socket volume in {socket_users}; host paths mounted {host_paths}")
 
 
 def key_scenario() -> None:

@@ -10,10 +10,12 @@ begin where step 1 ends, with frolic's key remembered by every grange of `defaul
 The text gives one time, 09:00:00 UTC on 2026-12-27, for the read of step 2. The replay starts a minute before
 it, and steps 3 to 9 follow the read.
 
-Step 6 has frolic call a second grange of Alice's, `alice-desk`. The replay has three granges, `djp3`, `alice`,
-and `bob`, and each of them stands for it in turn: the key is answered by every grange of its group. That a
-grange's port is published on its own machine alone is the compose file's doing (R8.18), which the plain driver
-checks and no test in one process can.
+Step 6 opens the published port to another machine, which no test in one process can do. What is replayed of it
+is what the grange does: it answers the same key whichever of its two listeners a call arrives on, and it refuses
+an unsigned call on the one the published port leads to. What is left is the check by hand of R10.9, on Docker
+Desktop for Mac and on Docker Engine on Linux: that with `GRANGE_PUBLISH_ADDRESS=0.0.0.0` a signed call from a
+second machine is answered and an unsigned one refused, that with the port closed the second machine cannot
+connect, and what address a call arrives from on each runtime.
 """
 from __future__ import annotations
 
@@ -303,28 +305,23 @@ class WorkedExampleTest(unittest.TestCase):
         self.assertIsNone(alice.key_entry(STAGING, "alice-frolic", READ))       # `staging` has no such read-only agent
 
     # ------------------------------------------------------------------------------------------ step 6
-    def test_step_6_another_grange(self):
-        """5.7, example, step 6. Frolic on Alice's second laptop, with the
-        same key, calls the grange there and is answered as before: every
-        grange of `default` remembers the entry, so the key is good at each
-        of them. Here each grange of the mesh stands for `alice-desk` in
-        turn. A script with no key is answered 401 whatever it sends, and a
-        grange's answer carries no signature of its own (R9.22). That a
-        grange's port is published on its own machine alone is the compose
-        file's doing (R8.18), which the plain driver checks."""
+    def test_step_6_from_another_machine(self):
+        """5.7, example, step 6, as far as one process shows it. Frolic on
+        the second laptop, with the same key, is answered as before: the
+        grange does not ask where a call comes from, so the same call is
+        answered alike on the listener the published port leads to and on
+        the container's loopback. A machine with no key is answered 401
+        whatever it sends. Opening the port itself, and what address a call
+        then arrives from, is the check by hand of R10.9."""
         self.a_key_for_frolic()
-        for grange in GRANGES:
-            for target in ("/v1/agents", "/v1/agents?after=0&wait=30", "/v1/mesh", "/health", "/version"):
-                signed = self.frolic.call_headers(self.store(grange).now_ms(), "GET", target)
-                self.assertEqual(self.send(grange, "GET", target, signed)[0], 200, (grange, target))
-        # the same call is answered alike on the listener the published port leads to and on loopback
         published, loopback = self.ports["alice"], self.listen("alice", health_unsigned=True)
-        for target in ("/v1/agents", "/v1/mesh/gossip?lead_agent=alice-web"):
+        for target in ("/v1/agents", "/v1/agents?after=0&wait=30", "/v1/mesh", "/v1/mesh/gossip?lead_agent=alice-web",
+                       "/health", "/version"):
             signed = self.frolic.call_headers(self.store("alice").now_ms(), "GET", target)
             answered = self.send("alice", "GET", target, signed, port=published)
             self.assertEqual(answered[0], 200, target)
             self.assertEqual(self.send("alice", "GET", target, signed, port=loopback)[:2], answered[:2], target)
-        # a script with no key
+        # another machine on that network, with no key
         for method, target, body in (("GET", "/v1/agents", None), ("GET", "/health", None), ("GET", "/version", None),
                                      ("GET", "/v1/mesh", None), ("GET", "/v1/tailnet", None), ("GET", "/", None),
                                      ("GET", "/v1/nothing", None), ("POST", "/v1/tailnet/ping?peer=bob", None),
@@ -334,24 +331,23 @@ class WorkedExampleTest(unittest.TestCase):
         # or with a key that nobody signed, under frolic's name
         forged = (Signer(), self.frolic.caller)
         self.assert_refused(self.call("alice", "GET", "/v1/agents", forged, port=published), 401, "signature_invalid")
-        # R9.22: the answer is as it is, with no signature of the grange's
+        # R9.22: the answer is as it is, with no signature of the grange's, for whoever sees it pass
         status, picture, headers = self.ask(port=published)
         self.assertEqual((status, header(headers, "Content-Type")), (200, "application/json"))
         self.assertEqual([name for name in headers if name.lower().startswith("grange-")], [])
 
     # ------------------------------------------------------------------------------------------ step 7
     def test_step_7_a_clock_that_is_wrong(self):
-        """5.7, example, step 7: the clock the grange goes by has run five
-        minutes ahead of the one frolic goes by. Frolic's calls are refused
-        with 401, `signed_too_long_ago`, and the refusal gives `signed_at`
-        and `grange_clock`, 300,000 apart."""
+        """5.7, example, step 7: the second laptop's clock is five minutes
+        slow. Its calls are refused with 401, `signed_too_long_ago`, and the
+        refusal gives `signed_at` and `grange_clock`, 300,000 apart."""
         self.a_key_for_frolic()
-        slow = NINE_O_CLOCK - 300_000                                               # 08:55:00 by frolic's clock
+        slow = NINE_O_CLOCK - 300_000                                               # 08:55:00 by the second laptop
         for target in ("/v1/agents", EXAMPLE_TARGET, "/v1/mesh", "/health"):
             body = self.assert_refused(self.ask(target=target, signed_at=slow), 401, "signed_too_long_ago",
                                        signed_at=slow, grange_clock=NINE_O_CLOCK)
             self.assertEqual(body["grange_clock"] - body["signed_at"], 300_000)     # by how much the clock is off
-        self.assertEqual(self.ask()[0], 200)                                        # a call signed by the grange's own time is answered
+        self.assertEqual(self.ask()[0], 200)                                        # the first laptop's are answered
 
     # ------------------------------------------------------------------------------------------ step 8
     def test_step_8_a_grange_that_has_just_started(self):

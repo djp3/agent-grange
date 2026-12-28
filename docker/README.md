@@ -133,6 +133,16 @@ maximum 30), until something changes. An `after` other than the current cursor
 answers at once, which covers a grange restart. `?group=<name>` on `/v1/mesh`
 and `/v1/mesh/gossip` may be left out; given, it has to be the call's own group.
 
+### From another machine
+
+From release 1.4.0, `GRANGE_PUBLISH_ADDRESS` in `.env` is the address of this
+machine that the port is published on. It is `127.0.0.1` unless you set it. Set to another IPv4
+address of this machine, or to `0.0.0.0` for all of them, it lets whatever can
+reach that address call the grange (R8.18). Nothing else changes: every call
+is signed as before, from this machine or another. The answers are not
+encrypted and not signed, so anyone on the path can read a board and could
+change one on its way; open the port only on a network you trust (R9.22).
+
 ## How lead agents, frolic, and grange-viz connect
 
 Each of them signs every call it makes, with the six headers of requirements
@@ -208,7 +218,8 @@ agent's key, made for that one program by the group's super user.
   hash of its key, which is `null` once the key is removed. A removal with no
   signature is not possible: nothing a program on the machine sends takes a
   key away but what the super user signed.
-- All of these use only `127.0.0.1:${GRANGE_PORT}`. The gossip port is never
+- All of these use only the one published port, on `127.0.0.1` unless
+  `GRANGE_PUBLISH_ADDRESS` opens it. The gossip port is never
   published, and nothing but the grange reaches into the sidecar (R9.14): a
   program that wants to know what the sidecar reports reads `/v1/tailnet`.
 
@@ -464,9 +475,8 @@ team is not in the middle of a review.
 
 - Publishing the gossip port, or binding the grange to all interfaces: gossip
   must stay on the tailnet (R3.4).
-- Publishing the local API's port beyond `127.0.0.1`: calls are signed, but
-  answers are neither encrypted nor signed (R9.22). Opening the port is for a
-  later release (R8.18).
+- Setting `GRANGE_PUBLISH_ADDRESS` on a network you do not trust: calls are
+  signed, but answers are neither encrypted nor signed (R9.22).
 - Passing `--advertise-tags` to the sidecar: with the tag owned by the admin,
   headscale refuses the registration. The tag comes from the key.
 - Any restart policy: a refusal would become a crash loop, and the grange is
