@@ -62,12 +62,17 @@ def _check_owned(path: Path, what: str, mask: int) -> None:
 def read_known(path: Path) -> dict:
     """address -> the hash confirmed for it. A file others may read or
     write, or a line that is not an address and a hash, stops the tool."""
-    if not path.exists():
-        return {}
-    _check_owned(path.parent, "a directory", 0o022)
-    _check_owned(path, "a file", 0o077)
+    try:
+        if not path.exists():
+            return {}
+        _check_owned(path.parent, "a directory", 0o022)
+        _check_owned(path, "a file", 0o077)
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:           # not a silent grange, which an OSError would pass for
+        raise Unconfirmed(f"{path}, which holds the TLS keys confirmed, could not be read: {e}. "
+                          f"Nothing was sent (R8.20)") from None
     known = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         words = line.split()
         if not words or words[0].startswith("#"):
             continue
@@ -80,13 +85,17 @@ def read_known(path: Path) -> dict:
 
 def remember(path: Path, address: str, hashed: str) -> None:
     """One more line, in a file and a directory only their owner can open."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _check_owned(path.parent, "a directory", 0o022)
-    if path.exists():
-        _check_owned(path, "a file", 0o077)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as out:
-        out.write(f"{address} {hashed}\n")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _check_owned(path.parent, "a directory", 0o022)
+        if path.exists():
+            _check_owned(path, "a file", 0o077)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as out:
+            out.write(f"{address} {hashed}\n")
+    except OSError as e:
+        raise Unconfirmed(f"the TLS key confirmed for {address} could not be kept in {path}: {e}. Nothing was sent. "
+                          f"Mend that and run this again, or give --tls-key-hash {hashed} (R8.20)") from None
 
 
 def changed(address: str, shown: str, confirmed: str, path: Path) -> Unconfirmed:

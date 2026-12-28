@@ -220,6 +220,23 @@ class ToolsTest(ToolCase):
         self.assertGreaterEqual(int(self.calls[0][3]) - began, 1000)     # signed after the person had answered
         self.assertEqual(known_granges.read_known(self.known), {self.address: self.tls_hash})
 
+    def test_a_confirmed_key_that_cannot_be_kept_or_read_stops_it_and_says_why(self):
+        """R8.20: it is the file that failed, and not the grange that is silent."""
+        self.known.unlink()
+        self.known.parent.chmod(0o500)
+        self.addCleanup(self.known.parent.chmod, 0o700)
+        code, printed = self.key_tool("new-key", "alice-web", stdin=Terminal("yes\n"))
+        self.assertStopped(code, printed)
+        self.assertIn(f"could not be kept in {self.known}", printed)
+        self.assertNotIn("did not answer", printed)
+        self.known.parent.chmod(0o700)
+        self.known.mkdir(mode=0o700)                                     # there, and no file to read
+        self.addCleanup(self.known.rmdir)
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertIn("could not be read", printed)
+        self.assertEqual((self.calls, self.lead_dir("alice-web").exists() and self.files("alice-web")), ([], []))
+
     def test_a_key_a_person_does_not_confirm_stops_it_with_nothing_signed(self):
         self.known.unlink()
         self.watch_openssl()
