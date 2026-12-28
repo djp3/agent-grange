@@ -748,6 +748,8 @@ decision 105). A grange's port can be opened to other machines. `proto` stays
    Docker Engine on Linux: with the port opened a signed call is answered and
    an unsigned one refused, and with it closed the second machine cannot
    connect. What address a call arrives from is written down for each runtime.
+   Done on Docker Desktop for Mac on 2026-12-27, with `0.0.0.0` and without the
+   address noted; to do on Docker Engine on Linux.
 5. The READMEs.
 6. The time for a request (R5.49; decision 106): `httpbase.py` reads what a
    connection sends within 60 seconds for the request as a whole, on the local
