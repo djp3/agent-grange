@@ -12,7 +12,7 @@ check the signature, gossip the statement to each other over a Tailscale tailnet
 run by headscale.  This enables programs like frolic to visualize agent state.
 Granges act as gatekeepers for authenticated messages, but don't authenticate anything themselves.
 
-The current release is **1.3.0**. Its [release notes](../../releases/tag/v1.3.0)
+The current release is **1.4.0**. Its [release notes](../../releases/tag/v1.4.0)
 say what changed and what it breaks.
 
 ```
