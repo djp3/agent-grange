@@ -42,7 +42,7 @@ from keysupport import Lead, Signer, needs_openssl
 
 DEFAULT, STAGING = "default", "staging"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
-TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.51)
 FIVE_MINUTES_MS = 300_000
 HEARTBEAT_SECONDS = 10           # R6.2
 REPAIR_SECONDS = 3               # R6.13

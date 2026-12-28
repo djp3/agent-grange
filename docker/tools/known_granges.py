@@ -1,7 +1,7 @@
-"""The TLS keys the tools confirmed (R5.51, R8.20).
+"""The TLS keys the tools confirmed (R5.52, R8.20).
 
 Every connection to a grange's port is encrypted, and the grange proves it
-holds a TLS key of its own (R5.49, R5.50). A tool holds each address it calls
+holds a TLS key of its own (R5.50, R5.51). A tool holds each address it calls
 to one such key, as `ssh` holds a host to its key: the first time, a person
 compares the hash the grange shows with the one its user sent, or, for the
 machine's own grange, the one `make up` printed, and confirms it; from then on
@@ -62,12 +62,17 @@ def _check_owned(path: Path, what: str, mask: int) -> None:
 def read_known(path: Path) -> dict:
     """address -> the hash confirmed for it. A file others may read or
     write, or a line that is not an address and a hash, stops the tool."""
-    if not path.exists():
-        return {}
-    _check_owned(path.parent, "a directory", 0o022)
-    _check_owned(path, "a file", 0o077)
+    try:
+        if not path.exists():
+            return {}
+        _check_owned(path.parent, "a directory", 0o022)
+        _check_owned(path, "a file", 0o077)
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:           # not a silent grange, which an OSError would pass for
+        raise Unconfirmed(f"{path}, which holds the TLS keys confirmed, could not be read: {e}. "
+                          f"Nothing was sent (R8.20)") from None
     known = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         words = line.split()
         if not words or words[0].startswith("#"):
             continue
@@ -80,13 +85,19 @@ def read_known(path: Path) -> dict:
 
 def remember(path: Path, address: str, hashed: str) -> None:
     """One more line, in a file and a directory only their owner can open."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _check_owned(path.parent, "a directory", 0o022)
-    if path.exists():
-        _check_owned(path, "a file", 0o077)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as out:
-        out.write(f"{address} {hashed}\n")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _check_owned(path.parent, "a directory", 0o022)
+        ended = True                                    # a line added by hand may have no line break after it
+        if path.exists():
+            _check_owned(path, "a file", 0o077)
+            ended = path.read_bytes()[-1:] in (b"", b"\n")
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as out:
+            out.write(f"{'' if ended else chr(10)}{address} {hashed}\n")
+    except OSError as e:
+        raise Unconfirmed(f"the TLS key confirmed for {address} could not be kept in {path}: {e}. Nothing was sent. "
+                          f"Mend that and run this again, or give --tls-key-hash {hashed} (R8.20)") from None
 
 
 def changed(address: str, shown: str, confirmed: str, path: Path) -> Unconfirmed:
@@ -94,11 +105,11 @@ def changed(address: str, shown: str, confirmed: str, path: Path) -> Unconfirmed
         f"the grange at {address} shows the TLS key {shown}, and the key confirmed for that address in {path} is "
         f"{confirmed}. Either the grange has a new key or something else answers there, and this tool cannot tell "
         f"which, so nothing was sent. If the grange's user says its key is new, remove the line for {address} from "
-        f"{path} and run this again (R5.51)")
+        f"{path} and run this again (R5.52)")
 
 
 class Holder:
-    """How a tool holds a grange to a TLS key (R5.51). With `given`, to that
+    """How a tool holds a grange to a TLS key (R5.52). With `given`, to that
     hash and no other, and nothing is kept. Otherwise to the one confirmed for
     the address in the file of R8.20; with none there, a person at the
     terminal is asked when `may_ask`, and the program of R8.17, which runs
@@ -114,13 +125,21 @@ class Holder:
         return self._path if self._path is not None else known_file()
 
     def check_for(self, address: str) -> Callable[[str], None]:
-        return lambda shown: self.check(address, shown)
+        """The check of a connection a call is about to go out on. It asks
+        nobody: the grange closes a connection that sends nothing for 40
+        seconds (R5.53), and a person takes longer than that to compare two
+        hashes. Grange.meet asks, before anything is signed."""
+        return lambda shown: self.check(address, shown, ask=False)
 
-    def check(self, address: str, shown: str) -> None:
+    def knows(self, address: str) -> bool:
+        """Whether there is a key to hold the address to, given or confirmed."""
+        return self.given is not None or address in read_known(self.path)
+
+    def check(self, address: str, shown: str, ask: bool = True) -> None:
         if self.given is not None:
             if shown != self.given:
                 raise Unconfirmed(f"the grange at {address} shows the TLS key {shown}, and --tls-key-hash says "
-                                  f"{self.given}; nothing was sent (R5.51)")
+                                  f"{self.given}; nothing was sent (R5.52)")
             return
         path = self.path
         confirmed = read_known(path).get(address)
@@ -128,7 +147,7 @@ class Holder:
             return
         if confirmed is not None:
             raise changed(address, shown, confirmed, path)
-        if self.may_ask and sys.stdin is not None and sys.stdin.isatty():
+        if ask and self.may_ask and sys.stdin is not None and sys.stdin.isatty():
             self.ask(address, shown, path)
             return
         how = ("run this again at a terminal to be asked, or " if self.may_ask else "")
@@ -136,7 +155,7 @@ class Holder:
             f"no TLS key is confirmed for the grange at {address}, and nothing was sent to it. It shows {shown}. "
             f"Compare that with the hash the grange's user sent, or, for this machine's own grange, the one "
             f"`make up` printed; then {how}add the line `{address} {shown}` to {path}, or give "
-            f"--tls-key-hash {shown} (R5.51)")
+            f"--tls-key-hash {shown} (R5.52)")
 
     @staticmethod
     def ask(address: str, shown: str, path: Path) -> None:
@@ -144,7 +163,7 @@ class Holder:
             f"\nThe grange at {address} shows the TLS key\n\n  {shown}\n\n"
             f"No key is confirmed for that address yet. Compare this hash with the one the grange's user sent you,\n"
             f"or, for this machine's own grange, the one `make up` printed. Only a hash that came by a way nobody\n"
-            f"on the network can change is worth comparing with (R5.50).\n"
+            f"on the network can change is worth comparing with (R5.51).\n"
             f"Is it the same? Type yes to confirm it, anything else to stop: ")
         sys.stderr.flush()
         answer = sys.stdin.readline().strip().lower()

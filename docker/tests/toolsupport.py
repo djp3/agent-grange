@@ -88,7 +88,7 @@ def run(main, argv, stdin: str = "") -> tuple:
     Python says so with a ResourceWarning, which a tool run as a command never
     shows, and which is kept out of what the tool printed."""
     said, errors = io.StringIO(), io.StringIO()
-    with mock.patch.object(sys, "stdin", io.StringIO(stdin)), contextlib.redirect_stdout(said), \
+    with mock.patch.object(sys, "stdin", stdin if isinstance(stdin, io.StringIO) else io.StringIO(stdin)), contextlib.redirect_stdout(said), \
             contextlib.redirect_stderr(errors), warnings.catch_warnings(record=True) as warned:
         warnings.simplefilter("always")
         code = main([str(arg) for arg in argv])
@@ -269,7 +269,7 @@ class ToolCase(unittest.TestCase):
     for the run, and for each test a `.env`, a place for keys, and an
     in-process grange. Every key file is under that directory, every run of a
     tool is told that `.env`, that place, and that grange, and no other. The
-    grange's port is encrypted with a TLS key made for the run (R5.49), and
+    grange's port is encrypted with a TLS key made for the run (R5.50), and
     HOME is a directory of the run's whose known_granges holds that key for
     the grange's address, as if somebody had confirmed it (R8.20)."""
 
@@ -445,7 +445,7 @@ class ToolCase(unittest.TestCase):
 
     # -------------------------------------------------------------- the key tool
     def key_tool(self, command: str, lead: str, *more: str, superuser=None, passphrase: str = "env:GK_SUPERUSER",
-                 out=None, url=None) -> tuple:
+                 out=None, url=None, stdin="") -> tuple:
         """(exit code, everything it printed) of one run of the key tool."""
         argv = [command, f"--id={lead}", "--superuser-private-key", superuser or self.superuser,
                 "--superuser-passphrase-from", passphrase, "--env-file", self.env, "--grange-url", url or self.url,
@@ -454,7 +454,7 @@ class ToolCase(unittest.TestCase):
             argv += ["--new-passphrase-from", "env:GK_LEAD"]
         elif command == "reload-key" and "--passphrase-from" not in more:
             argv += ["--passphrase-from", "env:GK_LEAD"]
-        code, said, errors = run(grange_key.main, argv)
+        code, said, errors = run(grange_key.main, argv, stdin)
         return code, said + errors
 
     def lead_dir(self, lead: str, group: str = "default") -> Path:

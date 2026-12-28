@@ -36,7 +36,7 @@ from keysupport import EXAMPLE, Lead, Reader, Signer, needs_openssl
 
 SOURCE = "100.64.0.9:7789"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
-TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.51)
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 READ_ONLY = keys.READ_ONLY_AGENT
 

@@ -1,5 +1,5 @@
 # 3.15 for SSLContext.set_groups, which holds one connection to one key exchange
-# (R5.49, R8.2). Its OpenSSL is 3.5, with ML-KEM and ML-DSA.
+# (R5.50, R8.2). Its OpenSSL is 3.5, with ML-KEM and ML-DSA.
 FROM python:3.15-slim
 
 # A non-root user (R8.7). The phase 5 spike confirmed that the sidecar's shared
@@ -8,7 +8,7 @@ FROM python:3.15-slim
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin grange
 
 # Where the volume grange-tls is mounted, owned by the grange's user alone, so a
-# new volume takes the same owner and mode (R5.50). The grange makes its TLS key
+# new volume takes the same owner and mode (R5.51). The grange makes its TLS key
 # there at its first start; it is the one place it writes (R8.12).
 RUN mkdir -p /var/lib/grange-tls && chown grange:grange /var/lib/grange-tls && chmod 700 /var/lib/grange-tls
 

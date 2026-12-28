@@ -51,7 +51,7 @@ from keysupport import Lead, Reader, Signer, needs_openssl
 
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
-TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.51)
 OWN, BOB = "100.64.0.6:7789", "100.64.0.9:7789"
 MIB = 1 << 20
 NINE_O_CLOCK = 1798362000000            # 09:00:00 UTC on 2026-12-27, in milliseconds: the time of the example of 5.7

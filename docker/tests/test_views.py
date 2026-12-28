@@ -55,7 +55,7 @@ from test_gossip import ALICE, FRANK, IVAN, OWN, STAGING, TWELVE, Rig, host, ip
 
 STRANGER = "100.64.0.40"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
-TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.50)
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.51)
 ID_BREAKERS = ("Not%20An%20Id", "Alice", "alice%0A", "%20alice", "-alice", "alice-", "a" * 57, "%1B%5B2J", "")
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 

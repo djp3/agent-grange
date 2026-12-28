@@ -748,17 +748,22 @@ decision 105). A grange's port can be opened to other machines. `proto` stays
    Docker Engine on Linux: with the port opened a signed call is answered and
    an unsigned one refused, and with it closed the second machine cannot
    connect. What address a call arrives from is written down for each runtime.
+   Done on Docker Desktop for Mac on 2026-12-27, with `0.0.0.0` and without the
+   address noted; to do on Docker Engine on Linux.
 5. The READMEs.
+6. The time for a request (R5.49; decision 106): `httpbase.py` reads what a
+   connection sends within 60 seconds for the request as a whole, on the local
+   API's listeners; `test_request_limit.py`.
 
 ## Phase 15: release 1.5.0, the encrypted port
 
 On the branch `https`, from `develop` with phases 13 and 14 merged (Don,
-2026-12-27; decisions 106 to 113). Every connection to a grange's
+2026-12-27; decisions 107 to 114). Every connection to a grange's
 port is TLS 1.3 with the hybrid key exchange X25519MLKEM768 and a TLS key of
 the grange's own, ML-DSA-44, which each caller confirms once. `proto` stays 5:
 gossip does not change. Every program that calls a grange changes with it.
 
-1. The requirement text: R3.15, section 5.8 (R5.49 to R5.52) and its example,
+1. The requirement text: R3.15, section 5.8 (R5.50 to R5.53) and its example,
    R8.20, R10.10, and what they bring to sections 1, 2, 3, 5.5, 5.7, 6.1, 7,
    8, and 9.
 2. The image moves to `python:3.15-slim` (R8.2).
@@ -766,13 +771,13 @@ gossip does not change. Every program that calls a grange changes with it.
    the image's `openssl`, the hash of a key as a certificate carries it, the
    server's context and the client's, and a connection held to one key), the
    handshake on each connection's own thread after a look at its first byte,
-   HTTP/1.1 with the 40 and 300 seconds of R5.52 (`httpbase.py`,
+   HTTP/1.1 with the times of R5.49 and R5.53 (`httpbase.py`,
    `api_local.py`), `tls_public_key_hash` in `/v1/mesh`, the volume
    `grange-tls` in the compose files, the health check over the encrypted
    port (R5.48), and `make up`, `make info`, and `make new-tls-key`.
 4. The tools: the file of R8.20, a key confirmed at the terminal on first use
    by `grange_key.py` and `grange_call.py`, and given or confirmed beforehand
-   for `grange_statement.py` (R5.51).
+   for `grange_statement.py` (R5.52).
 5. The drivers: every call from a relay in a container of the image under
    test, which holds each grange to the key its log gives; the plain driver's
    two scenarios of R10.10.
@@ -800,9 +805,9 @@ gossip does not change. Every program that calls a grange changes with it.
 | agent-farm | sign every call with the lead agent's key, the calls that read as well as the put (R5.44) | 13 |
 | agent-frolic, agent-grange-viz, agent-hq | hold a read-only agent's key and sign every call with it; read one group from `GET /v1/agents` | 13 |
 | each group's super user | make each read-only agent's key pair, put its entry, and hand the private key and the entry file to its user | 13 |
-| agent-farm | connect to the grange with TLS 1.3 and X25519MLKEM768, hold it to a TLS key a person confirmed, and stop with the hash when there is none (R5.51) | 15 |
-| agent-frolic, agent-grange-viz, agent-hq | connect with TLS 1.3 and X25519MLKEM768, ask a person to confirm each grange's TLS key on first use, and refuse a changed one with both hashes (R5.51) | 15 |
-| each grange's user | send the hash `make up` prints to whoever calls the grange from another machine, by a way nobody in the network's path can change (R5.50) | 15 |
+| agent-farm | connect to the grange with TLS 1.3 and X25519MLKEM768, hold it to a TLS key a person confirmed, and stop with the hash when there is none (R5.52) | 15 |
+| agent-frolic, agent-grange-viz, agent-hq | connect with TLS 1.3 and X25519MLKEM768, ask a person to confirm each grange's TLS key on first use, and refuse a changed one with both hashes (R5.52) | 15 |
+| each grange's user | send the hash `make up` prints to whoever calls the grange from another machine, by a way nobody in the network's path can change (R5.51) | 15 |
 
 ## Where each requirement is built and checked
 
@@ -860,8 +865,9 @@ gossip does not change. Every program that calls a grange changes with it.
 | R3.14, R4.24, R5.40 as changed, R9.23: read-only agents | 13 | `test_read_only_agents.py`, `test_api_gossip.py`, `test_gossip.py`, the plain driver |
 | R8.18, R10.9: the port published on loopback alone | 13 | the compose check in the plain driver |
 | R8.18 as changed, R10.9: the opened port | 14 | the compose check in the plain driver; `test_config.py`; a check by hand on both runtimes |
+| R5.49, R9.24 as changed: the time for a request | 14 | `test_request_limit.py` |
 | R8.16 as changed, R8.19, R10.8: `READ_ONLY=1`, the tools' signed calls, `tools/grange_call.py` | 13 | `test_grange_key.py`, `test_grange_call.py` on a host with `openssl` 3.5 |
-| R3.15, R5.49 to R5.52, R5.48 and R8.2 as changed, R10.10: the encrypted port and the TLS key | 15 | `test_tls.py` inside the image, the plain driver's two scenarios, the check by hand on both runtimes |
+| R3.15, R5.50 to R5.53, R5.48 and R8.2 as changed, R10.10: the encrypted port and the TLS key | 15 | `test_tls.py` inside the image, the plain driver's two scenarios, the check by hand on both runtimes |
 | R8.16, R8.17, R8.19 as changed, R8.20, R10.10: the tools hold a grange to a confirmed key | 15 | `test_known_granges.py` and the tools' tests, on a host whose Python is built on OpenSSL 3.5 or later |
 
 ## Risks and how the plan handles them

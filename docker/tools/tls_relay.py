@@ -3,11 +3,11 @@
 under test.
 
 A grange's port is encrypted, with X25519MLKEM768 and an ML-DSA-44 key
-(R5.49), and a host's TLS library may have neither, as CI's OpenSSL 3.0 has
+(R5.50), and a host's TLS library may have neither, as CI's OpenSSL 3.0 has
 neither. So a driver sends its calls in plain HTTP to this relay, on a port of
 the host's loopback, and the relay sends each one on, byte for byte, to its
 grange over the encrypted port, holding the grange to the key its log gives
-(R5.51). The answer comes back the same way. The relay changes nothing a call
+(R5.52). The answer comes back the same way. The relay changes nothing a call
 is signed over: the method, the request target as it was written, the body,
 and the headers.
 
@@ -19,7 +19,7 @@ and the headers.
 A grange the relay holds to no key, or one that shows another key, or does
 not answer, gets the driver's connection closed with no answer, as a grange
 that does not answer would. Connections to a grange are kept open and used
-again from one call to the next (R5.52).
+again from one call to the next (R5.53).
 """
 from __future__ import annotations
 

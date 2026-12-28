@@ -28,7 +28,7 @@ the grange has for the lead agent and the put, are signed with the same key
   --tls-key-hash     the hash of the grange's TLS key to hold it to. Without it, the key a person
                      confirmed for the address in ~/.agent-grange/known_granges. For the same reason
                      as the passphrase, this program confirms no key itself: with neither it stops,
-                     and says the hash it was shown (R5.51, R8.20).
+                     and says the hash it was shown (R5.52, R8.20).
 
 It is what the tests use for a lead agent (R10.2), and it serves a lead agent
 that has nothing of its own. It keeps no private key and no passphrase.
@@ -124,7 +124,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the grange's .env")
     p.add_argument("--grange-url", help="the local grange's API (default: https://127.0.0.1 and GRANGE_PORT)")
     p.add_argument("--tls-key-hash", metavar="HASH",
-                   help="the hash of the grange's TLS key to hold it to, in place of one a person confirmed (R5.51)")
+                   help="the hash of the grange's TLS key to hold it to, in place of one a person confirmed (R5.52)")
     p.add_argument("--no-put", action="store_true", help="print the statement and put nothing")
     return p
 
@@ -159,7 +159,7 @@ def main(argv=None) -> int:
             group = group_for(args.group, groups_of(env, args.env_file), args.env_file)
         agents = read_agents(args.agents)
         openssl = OpenSSL(find_openssl())
-        # R5.51: this program runs with nobody there, so it confirms no TLS key itself.
+        # R5.52: this program runs with nobody there, so it confirms no TLS key itself.
         grange = Grange(args.grange_url or f"https://127.0.0.1:{env.get('GRANGE_PORT') or DEFAULT_PORT}",
                         holder=Holder(args.tls_key_hash, may_ask=False))
         if args.key_serial is not None and not 1 <= args.key_serial < keys.SERIAL_LIMIT:

@@ -4,11 +4,11 @@
 #
 # Driven by `make test-plain` (tools/scenario.py). Uses the image `make build`
 # made, so the git metadata is baked in, or the one GRANGE_IMAGE names. Each
-# grange's port is encrypted (R5.49), and a host's TLS library may not make its
+# grange's port is encrypted (R5.50), and a host's TLS library may not make its
 # key exchange, so the driver calls a relay in a container of the same image,
 # on loopback ports away from 7788, and the relay calls each grange over its
 # encrypted port, held to the key the grange's log gives (R10.10). Each grange
-# keeps its TLS key in a volume of its own (R5.50).
+# keeps its TLS key in a volume of its own (R5.51).
 # grange-e checks freshness against the mock GitHub for the stale scenario; the
 # others skip the check. All five carry the group `default`; grange-a and
 # grange-d carry `staging` as well (R5.39). No restart policy (R8.9).

@@ -49,7 +49,7 @@ git-status:
 	@echo "  token        $(if $(GITHUB_TOKEN),set,unset)"
 	@echo "----------------------------------------"
 
-# The hash of the grange's TLS key (R5.50): what a caller compares with the one it is shown on its first
+# The hash of the grange's TLS key (R5.51): what a caller compares with the one it is shown on its first
 # connection, and what the grange's user sends to whoever calls it from another machine.
 TLS_KEY_LINE = docker compose exec -T grange python3 /app/tls_key.py
 
@@ -71,10 +71,15 @@ info: git-status    ## just the summary, and the TLS key's hash when the grange 
 update: git-status  ## what to run when a container reports it is out of date
 	git pull --ff-only
 	$(MAKE) up
-new-tls-key: git-status  ## a new TLS key for the running grange; every caller must confirm it again (R5.50)
-	@$(TLS_KEY_LINE) new >/dev/null || { echo "the grange must be running: make up"; exit 1; }
-	docker compose restart grange
-	docker compose up -d --wait
+# In a container of its own, since a grange that refuses its TLS key at start is not running to be
+# asked, and this is what its refusal says to run. The check service has the image and no network.
+# `compose run` takes a volume by its full name, which begins with the project's.
+TLS_VOLUME = $(or $(COMPOSE_PROJECT_NAME),agent-grange)_grange-tls
+new-tls-key: git-status  ## a new TLS key for the grange, running or not; every caller must confirm it again (R5.51)
+	@docker volume inspect $(TLS_VOLUME) >/dev/null 2>&1 || { echo "there is no volume $(TLS_VOLUME), so no key to replace: make up makes one"; exit 1; }
+	@docker compose run --rm --no-deps -T -v $(TLS_VOLUME):/var/lib/grange-tls --entrypoint python3 check /app/tls_key.py new >/dev/null
+	docker compose stop grange
+	docker compose up -d --wait || { docker compose logs --no-log-prefix --tail 15 check grange; exit 1; }
 	@echo "  TLS key      $$($(TLS_KEY_LINE) hash)   (new: send it to whoever calls this grange)"
 
 # ------------------------------------------------- the super user's keys (R8.16)

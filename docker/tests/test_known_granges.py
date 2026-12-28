@@ -1,4 +1,4 @@
-"""The tools hold a grange to the TLS key a person confirmed (R5.51, R8.20,
+"""The tools hold a grange to the TLS key a person confirmed (R5.52, R8.20,
 R10.10): the file they keep, the first connection that asks, a changed key
 refused with both hashes, and the program of R8.17, which asks nobody.
 
@@ -9,11 +9,18 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
+import socket
+import ssl
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from grange import httpbase
 
 import toolsupport
 from toolsupport import TOOLS, ToolCase
@@ -70,6 +77,16 @@ class FileTest(unittest.TestCase):
         self.assertEqual((self.path.stat().st_mode & 0o777, self.path.parent.stat().st_mode & 0o777), (0o600, 0o700))
         self.assertEqual(read_known(self.path), {"127.0.0.1:7788": A, "192.168.1.20:7788": B})
 
+    def test_a_last_line_with_no_line_break_is_not_run_together_with_the_next(self):
+        """A person adds a line by hand, as the tools tell them to, and leaves the break out."""
+        remember(self.path, "127.0.0.1:7788", A)
+        self.path.write_text(f"127.0.0.1:7788 {A}")
+        remember(self.path, "192.168.1.20:7788", B)
+        self.assertEqual(self.path.read_text(), f"127.0.0.1:7788 {A}\n192.168.1.20:7788 {B}\n")
+        self.path.write_text("")
+        remember(self.path, "192.168.1.20:7788", B)
+        self.assertEqual(self.path.read_text(), f"192.168.1.20:7788 {B}\n")
+
     def test_blank_lines_and_comments_are_passed_over_and_anything_else_stops(self):
         remember(self.path, "127.0.0.1:7788", A)
         self.path.write_text(f"# Alice's, by voice on 2026-12-27\n\n127.0.0.1:7788 {A}\n")
@@ -95,7 +112,7 @@ class FileTest(unittest.TestCase):
 
 
 class HolderTest(FileTest):
-    """R5.51, as one tool holds one address to a key."""
+    """R5.52, as one tool holds one address to a key."""
 
     def holder(self, **how) -> Holder:
         return Holder(path=self.path, **how)
@@ -189,6 +206,115 @@ class ToolsTest(ToolCase):
         self.assertStopped(code, printed)
         self.assertIn(f"{self.address} {self.tls_hash}", printed)
         self.assertEqual(self.calls, [])
+
+    def slow_to_say(self, answer: str, seconds: float) -> Terminal:
+        """A person who takes `seconds` to compare the hash and type `answer`."""
+        class Slow(Terminal):
+            def readline(self, *args):
+                time.sleep(seconds)
+                return super().readline(*args)
+        return Slow(answer)
+
+    def test_however_long_a_person_takes_to_compare_the_hash_the_call_goes_out(self):
+        """R5.52: the grange closes a connection that sends nothing, here
+        after 0.3 seconds, and a person takes longer. The call is signed after
+        they have answered, and goes out on a connection made after it."""
+        self.assertEqual(self.key_tool("new-key", "alice-web", "--serial", "7")[0], 0)
+        self.private("alice-web").rename(self.dir / "alice-web-private.pem")
+        shutil.rmtree(self.out)                                          # the grange alone knows of serial 7
+        self.known.unlink()
+        del self.calls[:]
+        began = toolsupport.now_ms()
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.3):
+            code, printed = self.key_tool("new-key", "alice-web", stdin=self.slow_to_say("yes\n", 1.0))
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.remembered(), [("alice-web", 8)])          # the read was answered, and the serial is right
+        self.assertEqual([call[:2] for call in self.calls], [("GET", "/v1/mesh?group=default"), ("PUT", "/v1/key")])
+        self.assertGreaterEqual(int(self.calls[0][3]) - began, 1000)     # signed after the person had answered
+        self.assertEqual(known_granges.read_known(self.known), {self.address: self.tls_hash})
+
+    def something_else(self, answer) -> str:
+        """The address, as a URL, of a listener that is no grange: `answer` is what it does with a connection."""
+        listener = socket.create_server(("127.0.0.1", 0))
+
+        def serve() -> None:
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:                                          # the test is over
+                    return
+                try:
+                    answer(conn)
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(listener.close)
+        return f"https://127.0.0.1:{listener.getsockname()[1]}"
+
+    def test_another_https_server_at_the_address_stops_it_in_a_line(self):
+        """R5.52: a certificate with no ML-DSA-44 key is no grange's, whether
+        the address is new or has a key confirmed."""
+        key, certificate = self.dir / "rsa.pem", self.dir / "rsa-certificate.pem"
+        done = toolsupport.openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=x", "-keyout",
+                                   str(key), "-out", str(certificate))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+
+        def serve(conn) -> None:
+            with context.wrap_socket(conn, server_side=True) as held:
+                held.recv(100)
+        url = self.something_else(serve)
+        for confirmed in (False, True):
+            if confirmed:
+                self.confirm(url.removeprefix("https://"), A)
+            code, printed = self.key_tool("new-key", "alice-web", url=url)
+            self.assertStopped(code, printed)
+            self.assertIn("no ML-DSA-44 key", printed)
+            self.assertIn(url, printed)
+
+    def test_a_port_that_takes_a_connection_and_closes_it_is_a_grange_that_does_not_answer(self):
+        """R8.16: as Docker's port proxy does with no grange behind it. The
+        entry is made and not put, and nothing is said of releases or OpenSSL."""
+        for number, answer in enumerate((lambda conn: None, lambda conn: conn.recv(4096))):
+            for confirmed in (False, True):
+                url = self.something_else(answer)
+                if confirmed:
+                    self.confirm(url.removeprefix("https://"), A)
+                agent = f"alice-{number}-{int(confirmed)}"
+                code, printed = self.key_tool("new-key", agent, url=url)
+                self.assertEqual(code, 1, printed)
+                self.assertIn("did not answer", printed)
+                self.assertNotIn("1.4.0", printed)
+                self.assertEqual(self.files(agent), [f"{agent}-entry-1.json", f"{agent}-private.pem"])
+
+    def test_a_confirmed_key_that_cannot_be_kept_or_read_stops_it_and_says_why(self):
+        """R8.20: it is the file that failed, and not the grange that is silent."""
+        self.known.unlink()
+        self.known.parent.chmod(0o500)
+        self.addCleanup(self.known.parent.chmod, 0o700)
+        code, printed = self.key_tool("new-key", "alice-web", stdin=Terminal("yes\n"))
+        self.assertStopped(code, printed)
+        self.assertIn(f"could not be kept in {self.known}", printed)
+        self.assertNotIn("did not answer", printed)
+        self.known.parent.chmod(0o700)
+        self.known.mkdir(mode=0o700)                                     # there, and no file to read
+        self.addCleanup(self.known.rmdir)
+        code, printed = self.key_tool("new-key", "alice-web")
+        self.assertStopped(code, printed)
+        self.assertIn("could not be read", printed)
+        self.assertEqual((self.calls, self.lead_dir("alice-web").exists() and self.files("alice-web")), ([], []))
+
+    def test_a_key_a_person_does_not_confirm_stops_it_with_nothing_signed(self):
+        self.known.unlink()
+        self.watch_openssl()
+        code, printed = self.key_tool("new-key", "alice-web", stdin=Terminal("no\n"))
+        self.assertStopped(code, printed)
+        self.assertIn("was not confirmed", printed)
+        self.assertEqual(([did for did in self.openssl_did() if did != "version"], self.calls, self.known.exists()),
+                         ([], [], False))
 
     def test_the_key_tool_holds_the_grange_to_a_hash_given(self):
         self.known.unlink()

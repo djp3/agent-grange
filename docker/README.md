@@ -110,7 +110,7 @@ ML-DSA-44. A connection in plain HTTP is closed with no answer.
 - The tools here keep what you confirmed in `~/.agent-grange/known_granges`,
   one line for each address, readable by you alone. `--tls-key-hash` gives a
   tool the hash instead, for a script. `grange_statement.py`, which runs as a
-  lead agent with nobody there, never confirms a key itself (R5.51).
+  lead agent with nobody there, never confirms a key itself (R5.52).
 - `make new-tls-key` makes a new key, as when the old one may have been taken,
   and so does losing the volume. Every program then refuses the grange until
   you send the new hash and each of its users removes the old line and
@@ -179,6 +179,11 @@ machine holds the grange to the TLS key its user confirmed, so send them the
 hash `make info` prints. The answers are still not signed, and whatever
 reaches the address can hold connections open and keep the grange busy, so
 open the port on a network you trust (R9.22, R9.24).
+
+A caller has 60 seconds to send a request whole, from this machine or another;
+after that the grange hangs up (R5.49). It hangs up sooner on a caller that
+sends nothing for 40 seconds before its request is whole. The time a long poll
+is held does not count.
 
 ## How lead agents, frolic, and grange-viz connect
 

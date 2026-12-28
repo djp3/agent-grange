@@ -32,7 +32,7 @@ to the agent's user, and deleting the key here, is for the super user to do.
 
 The local grange's port is encrypted (R3.15). The first time the tool
 reaches it, it asks the super user at the terminal to confirm the grange's TLS
-key, and keeps it in ~/.agent-grange/known_granges (R5.51, R8.20).
+key, and keeps it in ~/.agent-grange/known_granges (R5.52, R8.20).
 
 Host-side, Python 3.9 or later built on OpenSSL 3.5 or later, the standard
 library, and the `openssl` command, version 3.5 or later (R8.8). Nothing of it
@@ -323,8 +323,8 @@ class Known:
 class Grange:
     """A grange's local API, as far as the tools need it. Every call is
     signed (R5.44), with the key `signing` names, on one connection kept open
-    from call to call (R5.52) and held to the grange's TLS key as `holder`
-    says (R5.51)."""
+    from call to call (R5.53) and held to the grange's TLS key as `holder`
+    says (R5.52)."""
 
     def __init__(self, url: str, signing: Optional[Signing] = None, holder: Optional[Holder] = None):
         self.url = url.rstrip("/")
@@ -343,6 +343,46 @@ class Grange:
         if self._connection is not None:
             self._connection.close()
             self._connection = None
+
+    def meet(self) -> None:
+        """Have the grange's TLS key confirmed when none is yet for its
+        address (R5.52), before anything is signed: one connection to see the
+        key, closed before a person is asked, so that however long they take
+        to compare the hash neither a connection nor a signature waits on
+        them. The next connection is held to the key they confirmed. A grange
+        that does not answer is left for the call to find."""
+        try:
+            if self.holder.knows(self.address):
+                return
+            look = tls.HeldConnection(self.host, self.port, lambda shown: None, timeout=5)
+            try:
+                look.connect()
+            except tls.KeyRefused as e:
+                raise self._no_grange(e) from None
+            except OSError as e:
+                self._no_connection(e)
+                return
+            finally:
+                look.close()
+            self.holder.check(self.address, look.shown_hash)
+        except Unconfirmed as e:
+            raise Stop(str(e)) from None
+
+    def _no_grange(self, e: tls.KeyRefused) -> Stop:
+        return Stop(f"{e}, which every grange has (R5.51), so it is no grange; nothing was sent. Check the address, "
+                    f"{self.url}")
+
+    def _no_connection(self, e: Exception) -> None:
+        """Stops the tool when a connection failed for a reason a person can
+        mend. Any other failure is a grange that does not answer, and so is a
+        connection taken and closed in the handshake with no word, as
+        Docker's port proxy does while the grange behind it is starting or
+        has stopped."""
+        if isinstance(e, ssl.SSLError) and not isinstance(e, ssl.SSLEOFError):
+            raise Stop(f"the grange at {self.url} did not make an encrypted connection ({e}). A grange of "
+                       f"release 1.4.0 or earlier serves plain HTTP, and this tool needs one of 1.5.0 or "
+                       f"later; and this Python is built on {ssl.OPENSSL_VERSION}, where OpenSSL 3.5 or "
+                       f"later is needed for its key exchange (R5.50)") from None
 
     def send(self, method: str, target: str, data: Optional[bytes] = None, headers: Optional[dict] = None,
              timeout: float = 5):
@@ -370,15 +410,14 @@ class Grange:
             except Unconfirmed as e:
                 self.close()
                 raise Stop(str(e)) from None
+            except tls.KeyRefused as e:
+                self.close()
+                raise self._no_grange(e) from None
             except (OSError, http.client.HTTPException) as e:
                 self.close()
                 if kept and attempt == 1:
                     continue                    # the grange closed a kept connection: once more on a new one
-                if isinstance(e, ssl.SSLError):
-                    raise Stop(f"the grange at {self.url} did not make an encrypted connection ({e}). A grange of "
-                               f"release 1.4.0 or earlier serves plain HTTP, and this tool needs one of 1.5.0 or "
-                               f"later; and this Python is built on {ssl.OPENSSL_VERSION}, where OpenSSL 3.5 or "
-                               f"later is needed for its key exchange (R5.49)") from None
+                self._no_connection(e)
                 return None, None
             try:
                 return answer.status, (json.loads(raw) if raw else None)
@@ -389,6 +428,7 @@ class Grange:
     def call(self, method: str, target: str, body=None, why: str = ""):
         """One signed call: (status, answer). `body` is JSON to send, or None."""
         data = None if body is None else json.dumps(body).encode("utf-8")
+        self.meet()
         return self.send(method, target, data, self.signing.headers(method, target, data or b"", why))
 
     def read(self, group: str, why: str) -> None:
@@ -398,6 +438,7 @@ class Grange:
         the serial, and the hash of the key. A grange that does not answer is
         noted and not asked again. One that refuses stops the tool here."""
         target = "/v1/mesh?group=" + urllib.parse.quote(group, safe="")
+        self.meet()
         try:
             self._read = (target, self.signing.headers("GET", target, b"", why))
         except Stop as stop:                            # a mistyped passphrase, most often: nothing has been done yet
@@ -785,7 +826,7 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--env-file", type=Path, default=HERE / ".env", help="the grange's .env")
         p.add_argument("--grange-url", help="the local grange's API (default: https://127.0.0.1 and GRANGE_PORT)")
         p.add_argument("--tls-key-hash", metavar="HASH",
-                       help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.51)")
+                       help="the hash of the grange's TLS key to hold it to, in place of the one confirmed (R5.52)")
         p.add_argument("--no-put", action="store_true", help="write the entry file and put nothing")
         p.add_argument("--superuser-passphrase-from", metavar="SOURCE",
                        help="for running unattended: where openssl reads that passphrase, as env:NAME or file:PATH")

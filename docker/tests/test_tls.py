@@ -1,4 +1,4 @@
-"""The encrypted port (R3.15, R5.49 to R5.52, R10.10): the TLS key and the
+"""The encrypted port (R3.15, R5.50 to R5.53, R10.10): the TLS key and the
 certificate made from it, what the port takes and refuses, and a connection
 kept open from one call to the next.
 
@@ -63,7 +63,7 @@ class Directory(unittest.TestCase):
 
 
 class HashTest(unittest.TestCase):
-    """R5.50: the hash is the SHA-256 of the key's 1312 bytes, as R5.34 writes one."""
+    """R5.51: the hash is the SHA-256 of the key's 1312 bytes, as R5.34 writes one."""
 
     def test_the_head_of_an_ml_dsa_44_key_and_its_hash(self):
         raw = bytes(range(256)) * 5 + bytes(32)
@@ -81,7 +81,7 @@ class HashTest(unittest.TestCase):
 
 @needs_tls
 class KeyTest(Directory):
-    """R5.50: made at the first start, the same one at the next, kept where
+    """R5.51: made at the first start, the same one at the next, kept where
     only the grange can read it, and refused when it is not as it was made."""
 
     def test_a_key_is_made_once_and_the_same_one_used_after(self):
@@ -168,7 +168,7 @@ def client(groups: str = None, maximum=None, server_sigalgs: str = None) -> ssl.
 @needs_tls
 @needs_openssl
 class PortTest(Directory):
-    """R5.49, R5.52, against the local API's own handler behind TlsServer."""
+    """R5.50, R5.53, against the local API's own handler behind TlsServer."""
 
     def setUp(self):
         super().setUp()
@@ -218,7 +218,7 @@ class PortTest(Directory):
         self.assertEqual(got, b"")
         return time.monotonic() - start
 
-    # ------------------------------------------------------------------ R5.49
+    # ------------------------------------------------------------------ R5.50
     def test_the_hybrid_exchange_tls_1_3_and_the_grange_s_own_key(self):
         version, group, sigalg, der = self.handshake(client())
         self.assertEqual((version, group, sigalg), ("TLSv1.3", "X25519MLKEM768", "mldsa44"))
@@ -259,7 +259,7 @@ class PortTest(Directory):
         self.assertIsNone(conn.sock)
         self.assertEqual(self.app.stats.signature_refusals, before)              # no call reached the grange
 
-    # ------------------------------------------------------------------ R5.52
+    # ------------------------------------------------------------------ R5.53
     def test_calls_follow_one_another_on_one_connection_each_checked_on_its_own(self):
         conn = self.connection()
         self.assertEqual(self.get(conn)[0], 200)
@@ -275,7 +275,7 @@ class PortTest(Directory):
         self.assertIs(conn.sock, sock)
 
     def test_a_connection_with_no_signed_call_waits_the_shorter_time(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4), \
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4), \
                 mock.patch.object(httpbase, "IDLE_AFTER_SIGNED_SECONDS", 1.5):
             conn = self.connection()
             conn.connect()                                                       # a handshake, and no call
@@ -288,7 +288,7 @@ class PortTest(Directory):
             self.assertLess(took, 1.2)
 
     def test_a_connection_that_took_a_signed_call_waits_the_longer_time_and_no_more(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4), \
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4), \
                 mock.patch.object(httpbase, "IDLE_AFTER_SIGNED_SECONDS", 1.5):
             conn = self.connection()
             self.assertEqual(self.get(conn)[0], 200)
@@ -301,14 +301,14 @@ class PortTest(Directory):
             self.assertLess(took, 3.0)
 
     def test_a_handshake_that_does_not_finish_is_closed(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4):
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4):
             with socket.create_connection(("127.0.0.1", self.port), timeout=10) as raw:
                 raw.sendall(b"\x16\x03\x01")                                     # the start of a record, and no more
                 took = self.closed_without_a_byte(raw, 5)
                 self.assertLess(took, 1.5)
 
     def test_a_call_begun_and_not_finished_is_closed_even_after_a_signed_call(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.4), \
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.4), \
                 mock.patch.object(httpbase, "IDLE_AFTER_SIGNED_SECONDS", 30):
             conn = self.connection()
             self.assertEqual(self.get(conn)[0], 200)
@@ -323,7 +323,8 @@ class PortTest(Directory):
             self.assertLess(time.monotonic() - start, 1.5)
 
     def test_a_long_poll_is_a_call_for_as_long_as_it_is_held(self):
-        with mock.patch.object(httpbase, "CALL_SECONDS", 0.3):
+        with mock.patch.object(httpbase, "SILENCE_SECONDS", 0.3), \
+                mock.patch.object(httpbase, "REQUEST_SECONDS", 0.6):
             conn = self.connection()
             cursor = self.store.picture("default")["cursor"]
             target = f"/v1/agents?after={cursor}&wait=1.5"
@@ -343,6 +344,34 @@ class PortTest(Directory):
         answer = conn.getresponse()
         answer.read()
         self.assertTrue(answer.will_close)
+
+
+MAKEFILE = Path(__file__).resolve().parent.parent / "Makefile"           # not in the image
+
+
+@unittest.skipUnless(MAKEFILE.is_file() and shutil.which("make"), "the Makefile and `make` are on the host")
+class NewTlsKeyTargetTest(unittest.TestCase):
+    """R5.51: `make new-tls-key` is what a grange that refuses its key at start
+    says to run, so it asks nothing of the grange's own container, which is
+    then not running. `make -n` prints the commands and runs none of them."""
+
+    def commands(self, **env) -> list:
+        given = {name: value for name, value in os.environ.items() if name != "COMPOSE_PROJECT_NAME"}
+        done = subprocess.run(["make", "-n", "-C", str(MAKEFILE.parent), "new-tls-key", "GITHUB_TOKEN=unused"],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True,
+                              env=dict(given, GIT_OPTIONAL_LOCKS="0", **env))
+        return done.stdout.splitlines()
+
+    def test_the_key_is_made_in_a_container_of_its_own_with_the_granges_volume(self):
+        for env, volume in (({}, "agent-grange_grange-tls"), ({"COMPOSE_PROJECT_NAME": "lab"}, "lab_grange-tls")):
+            lines = self.commands(**env)
+            made = [n for n, line in enumerate(lines) if "tls_key.py new" in line]
+            self.assertEqual(len(made), 1, lines)
+            self.assertIn("docker compose run --rm --no-deps", lines[made[0]])
+            self.assertIn(f"-v {volume}:/var/lib/grange-tls", lines[made[0]])
+            self.assertFalse([line for line in lines[:made[0] + 1] if "compose exec" in line], lines)
+            started = [n for n, line in enumerate(lines) if line.startswith("docker compose up -d --wait")]
+            self.assertTrue(started and started[0] > made[0], lines)     # and the grange starts with it
 
 
 @needs_tls
