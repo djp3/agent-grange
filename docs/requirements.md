@@ -2433,6 +2433,10 @@ the connection they travel on.
   dates, not its name, not what signed it. How a program asks, and where it
   keeps what was confirmed, is its own. The three tools of this repo keep
   theirs in one file (R8.20).
+
+  No program falls back to plain HTTP (Don, 2026-12-27). One that cannot make
+  the encrypted connection says so and sends nothing, and one given an
+  `http://` address refuses it and says to give `https://`.
 - **R5.53** A connection kept open (Don, 2026-12-27). A connection serves one
   call after another, as HTTP/1.1 keeps one open, so that a program that calls
   often, as grange-viz does every second or two, makes the handshake once and
