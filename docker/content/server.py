@@ -6,8 +6,10 @@ itself. Startup, per requirements 6.1:
 
   2. read configuration; a missing or invalid GRANGE_ID refuses (exit 78)
   3. tailnet mode only: wait up to 60 s for the sidecar's tailnet IPv4
-  4. bind the local API to loopback and the container's bridge address, and
-     the gossip listener to its one address; never to all interfaces
+  4. load the TLS key from its volume, or make it, and make the certificate
+     (R5.51); bind the local API, encrypted (R5.50), to loopback and the
+     container's bridge address, and the gossip listener to its one address;
+     never to all interfaces
   5. discovery once, then repairs with up to FANOUT peers, at most 5 s
   6. serve
 
@@ -28,7 +30,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import freshness
-from grange import api_gossip, freshness_watch, runtime
+from grange import api_gossip, freshness_watch, runtime, tls
 from grange.api_local import LocalApp, make_handler
 from grange.clock import SystemClock
 from grange.config import (EX_CONFIG, TAILNET_WAIT_SECONDS, TS_SOCKET_PATH, Config, ConfigError,
@@ -36,7 +38,7 @@ from grange.config import (EX_CONFIG, TAILNET_WAIT_SECONDS, TS_SOCKET_PATH, Conf
 from grange.discovery import (LocalAPI, StaticDiscovery, TailscaleDiscovery, is_tailnet_ip,
                               wait_for_tailnet)
 from grange.gossip import Core
-from grange.httpbase import Server
+from grange.httpbase import Server, TlsServer, Watchdog
 from grange.netaddr import default_route_address, in_networks, local_api_addresses, local_networks
 from grange.state import Store
 from grange.stats import Stats
@@ -53,8 +55,10 @@ def refuse(reason: str) -> None:
     sys.exit(EX_CONFIG)
 
 
-def bind(addr: str, port: int, handler, what: str) -> Server:
+def bind(addr: str, port: int, handler, what: str, context=None, watchdog=None) -> Server:
     try:
+        if context is not None:
+            return TlsServer((addr, port), handler, context, watchdog)
         return Server((addr, port), handler)
     except OSError as e:
         refuse(f"cannot bind the {what} to {addr}:{port}: {e}")
@@ -107,6 +111,14 @@ def main() -> None:
         identity = discovery.is_grange           # R5.13: the device must carry TS_TAG
         resolve = None
 
+    # 4. the TLS key, made at the first start and kept in its volume (R5.51)
+    try:
+        held = tls.setup(tls.DIRECTORY, cfg.grange_id)
+    except tls.TlsError as e:
+        refuse(str(e))
+    if held.made:
+        log(f"made a new TLS key in {tls.DIRECTORY}: {held.public_key_hash}")
+
     pool = ThreadPoolExecutor(max_workers=2 * cfg.fanout, thread_name_prefix="gossip")
     core = Core(store, cfg, clock, runtime.HttpTransport(cfg, pool), discovery, own_address,
                 stats=stats, resolve=resolve, log=log)
@@ -117,11 +129,13 @@ def main() -> None:
     ticker = Ticker(store, clock, on_resume=core.on_resume, log=log)
     app = api_gossip.GossipApp(store, core, stats, cfg, allow, identity=identity, log=log)
     local = LocalApp(store, stats, build, fresh_cfg, fresh_state,
-                     core=core, gossip_app=app, ticker=ticker, sidecar=sidecar)
+                     core=core, gossip_app=app, ticker=ticker, sidecar=sidecar,
+                     tls_public_key_hash=held.public_key_hash)
     # R5.48: the listener on loopback answers `GET /health` unsigned, for the grange's own health
     # check, and the one on the bridge address, which the published port reaches, answers nothing unsigned.
+    watchdog = Watchdog()
     local_servers = [bind(a, cfg.api_port, make_handler(local, health_unsigned=ipaddress.ip_address(a).is_loopback),
-                          "local API") for a in local_api_addresses()]
+                          "local API", held.context, watchdog) for a in local_api_addresses()]
     serve(bind(gossip_addr, cfg.gossip_port, api_gossip.make_handler(app, fresh_cfg, fresh_state),
                "gossip listener"), "gossip")       # gossip serves at once: peers' follow-ups arrive here
 
@@ -140,7 +154,8 @@ def main() -> None:
     where = ", ".join(f"{s.server_address[0]}:{s.server_address[1]}" for s in local_servers)
     mode = (f"plain mode as {own_address}, peers {', '.join(cfg.peers)}" if cfg.plain_mode
             else f"tailnet mode as {own_address}, peers by tag {cfg.ts_tag}")
-    log(f"grange {cfg.grange_id!r} incarnation {store.incarnation} serving the local API on {where}; {mode}")
+    log(f"grange {cfg.grange_id!r} incarnation {store.incarnation} serving the local API on {where}, "
+        f"encrypted, with TLS key {held.public_key_hash}; {mode}")
 
     stop.wait()
     log("SIGTERM: leaving the mesh")

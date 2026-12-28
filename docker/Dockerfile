@@ -1,9 +1,16 @@
-FROM python:3.12-slim
+# 3.15 for SSLContext.set_groups, which holds one connection to one key exchange
+# (R5.50, R8.2). Its OpenSSL is 3.5, with ML-KEM and ML-DSA.
+FROM python:3.15-slim
 
 # A non-root user (R8.7). The phase 5 spike confirmed that the sidecar's shared
 # daemon socket answers status and whois for a non-root caller. Nothing is
 # installed: the image stays the standard library only (R8.2).
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin grange
+
+# Where the volume grange-tls is mounted, owned by the grange's user alone, so a
+# new volume takes the same owner and mode (R5.51). The grange makes its TLS key
+# there at its first start; it is the one place it writes (R8.12).
+RUN mkdir -p /var/lib/grange-tls && chown grange:grange /var/lib/grange-tls && chmod 700 /var/lib/grange-tls
 
 # Compile once, here, and never write a compiled file at run time (R8.15): every
 # module a Python start imports is then loaded from its compiled file. (The
@@ -15,7 +22,7 @@ RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin gran
 # keeps an entry for every one of those names. The healthcheck is a Python
 # start every 2 seconds: in ten days it had filled about 400 MiB of kernel
 # cache charged to the container, and recompiled 118 modules each time.
-RUN python3 -m compileall -q /usr/local/lib/python3.12
+RUN python3 -m compileall -q /usr/local/lib/python3.15
 ENV PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app

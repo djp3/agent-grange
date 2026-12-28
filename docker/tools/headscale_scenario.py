@@ -21,12 +21,14 @@ agent-grange:local.
                                      403, counted in rejected.identity (R5.13)
 
 and, for signed calls (R10.9), which the driver's own calls all are, signed
-with the super user key it made for the run:
+with the super user key it made for the run, and sent through a relay in a
+container of the image to each grange's encrypted port, held to the TLS key
+the grange's log gives (R10.10, tools/tls_relay.py):
 
-  every call is signed               through the port the sidecar publishes an unsigned call
-                                     is refused with 401, /health included, while each
-                                     grange's own health check, on its loopback, finds it
-                                     healthy (R5.46, R5.48)
+  every call is signed               at the sidecar's address, where a published port leads,
+                                     an unsigned call is refused with 401, /health included,
+                                     while each grange's own health check, on its loopback
+                                     and encrypted, finds it healthy (R5.46, R5.48)
 
 and, for the views of requirements section 5.5 (R10.6):
 
@@ -152,6 +154,9 @@ def up(policy: str = "") -> None:
         env["HEADSCALE_POLICY"] = policy
     say(f"bringing up {PROJECT} from {IMAGE}{' with ' + policy if policy else ''}")
     compose("up", "-d", "--wait", env=env, timeout=300)
+    held = scenario.hold_to_logged_keys({g: container(f"grange-{g}") for g in PORTS},
+                                        {g: f"ts-{g}:8080" for g in PORTS}, relay="http://127.0.0.1:17980")
+    say(f"the relay holds each grange to the TLS key its log gives: {len(set(held.values()))} keys")
 
 
 def put_and_time(g: str, statement: dict):
@@ -192,7 +197,7 @@ def main() -> int:
                f"key entry put to b: {entry}; a statement put to a: {first}, on all three boards after {took(t1)}; "
                f"a changed one: {second}, after {took(t2)} (bound 5s each)")
 
-        # every call is signed, through the port a sidecar publishes
+        # every call is signed, at the sidecar's address, where a published port leads
         asked = [(g, route) for g in PORTS for route in ("/v1/agents", "/health", "/v1/nothing")]
         unsigned = {pair: http_json(f"http://127.0.0.1:{PORTS[pair[0]]}{pair[1]}", headers={}, timeout=3)
                     for pair in asked}

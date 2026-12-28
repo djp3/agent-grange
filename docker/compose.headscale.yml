@@ -8,6 +8,8 @@
 #   ts-a/b/c        Tailscale sidecars, each with a grange in its namespace,
 #   grange-a/b/c    exactly as docker-compose.yml pairs them (R8.1)
 #   ts-x            a sidecar joined without the tag
+#   relay           the driver's way to each grange's encrypted port, from a
+#                   container of the image under test (R10.10, tools/tls_relay.py)
 #
 # HEADSCALE_POLICY=policy-open.hujson swaps in a test-only policy that opens
 # the ACL, so the whois check alone has to reject the untagged device (R10.3).
@@ -146,7 +148,6 @@ services:
     <<: *sidecar
     hostname: grange-a
     environment: {<<: *sidecar-env, TS_HOSTNAME: grange-a}
-    ports: ["127.0.0.1:17981:8080"]
     labels: {agent-grange.service: tailscale}
     volumes: [ts-a-state:/var/lib/tailscale, ts-a-sock:/var/run/tailscale, keys:/keys:ro, certs:/certs:ro]
 
@@ -154,7 +155,6 @@ services:
     <<: *sidecar
     hostname: grange-b
     environment: {<<: *sidecar-env, TS_HOSTNAME: grange-b}
-    ports: ["127.0.0.1:17982:8080"]
     labels: {agent-grange.service: tailscale}
     volumes: [ts-b-state:/var/lib/tailscale, ts-b-sock:/var/run/tailscale, keys:/keys:ro, certs:/certs:ro]
 
@@ -162,7 +162,6 @@ services:
     <<: *sidecar
     hostname: grange-c
     environment: {<<: *sidecar-env, TS_HOSTNAME: grange-c}
-    ports: ["127.0.0.1:17983:8080"]
     labels: {agent-grange.service: tailscale}
     volumes: [ts-c-state:/var/lib/tailscale, ts-c-sock:/var/run/tailscale, keys:/keys:ro, certs:/certs:ro]
 
@@ -182,7 +181,7 @@ services:
     depends_on: {ts-a: {condition: service_healthy}}
     labels: {agent-grange.service: grange}
     environment: {<<: *grange-env, GRANGE_ID: a}
-    volumes: [ts-a-sock:/var/run/tailscale:ro]
+    volumes: [ts-a-sock:/var/run/tailscale:ro, grange-a-tls:/var/lib/grange-tls]
 
   grange-b:
     <<: *grange
@@ -190,7 +189,7 @@ services:
     depends_on: {ts-b: {condition: service_healthy}}
     labels: {agent-grange.service: grange}
     environment: {<<: *grange-env, GRANGE_ID: b}
-    volumes: [ts-b-sock:/var/run/tailscale:ro]
+    volumes: [ts-b-sock:/var/run/tailscale:ro, grange-b-tls:/var/lib/grange-tls]
 
   grange-c:
     <<: *grange
@@ -198,7 +197,20 @@ services:
     depends_on: {ts-c: {condition: service_healthy}}
     labels: {agent-grange.service: grange}
     environment: {<<: *grange-env, GRANGE_ID: c}
-    volumes: [ts-c-sock:/var/run/tailscale:ro]
+    volumes: [ts-c-sock:/var/run/tailscale:ro, grange-c-tls:/var/lib/grange-tls]
+
+  relay:
+    image: ${GRANGE_IMAGE:-agent-grange:local}
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [tailnet-lab]
+    entrypoint: ["python3", "/tools/tls_relay.py"]
+    volumes: ["./tools:/tools:ro"]
+    ports: ["127.0.0.1:17980:17980", "127.0.0.1:17981:17981", "127.0.0.1:17982:17982", "127.0.0.1:17983:17983"]
+    environment:
+      RELAY_ADMIN_PORT: "17980"
+      RELAY_ROUTES: '{"17981": "ts-a:8080", "17982": "ts-b:8080", "17983": "ts-c:8080"}'
 
 networks:
   tailnet-lab:
@@ -219,3 +231,6 @@ volumes:
   ts-c-sock:
   ts-x-state:
   ts-x-sock:
+  grange-a-tls:
+  grange-b-tls:
+  grange-c-tls:

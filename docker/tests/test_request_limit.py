@@ -1,5 +1,6 @@
 """The time a caller has to send a request whole (R5.49, R9.24), on an
-in-process local API on loopback, with real sockets and a real clock.
+in-process local API on loopback, encrypted as it is served (R5.50), with real
+sockets and a real clock.
 
 A grange has always given up on a caller that sends nothing for 40 seconds.
 That bounds each read and not the request, so a caller that sent a byte now
@@ -10,28 +11,36 @@ the whole is longer than the limit on a silence, and the caller that trickles
 never falls silent for long.
 
   a request sent a byte at a time       hung up on when the time for the whole has passed
-  the same on a listener with no limit  still connected, which is what the limit changes
+  the same with the limit out of the way  still connected, which is what the limit changes
   a caller that sends nothing           hung up on after the silence, as before
   a body that trickles                  hung up on, with nothing taken and nothing counted
   a request sent whole                  answered, at once and at the last moment
   a long poll held past the limit       answered: the time is for sending, not for the answer
+  a slow handshake                      counted in the first request's time
+  a later request on a kept connection  has the whole time of its own, from its first byte
 """
 import itertools
+import json
+import shutil
 import socket
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from grange import config, keys
+from grange import config, httpbase, keys, tls
 from grange.api_gossip import make_handler as make_gossip_handler
 from grange.api_local import LocalApp, make_handler
 from grange.calls import Caller
 from grange.clock import SystemClock
-from grange.httpbase import JsonHandler, Server
+from grange.httpbase import KeptOpenHandler, TlsServer
 from grange.stats import Stats
 
-from helpers import make_store, signed_call
+from helpers import make_store
 from keysupport import Lead, Signer, agent, needs_openssl
+from test_tls import needs_tls
 
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
 # Far enough apart that a busy machine, which runs a test or a listener late, does not take one for the other.
@@ -40,37 +49,52 @@ SILENCE = 1.0               # seconds of nothing before a read gives up, where t
 STEP = 0.1                  # how often the trickling caller sends a byte: never silent for SILENCE
 
 
+@needs_tls
 @needs_openssl
 class RequestLimitTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
         cls.boss = Signer()
+        cls.dir = Path(tempfile.mkdtemp(prefix="grange-limit-test-"))
+        cls.addClassCleanup(shutil.rmtree, cls.dir, ignore_errors=True)
+        cls.held = tls.setup(cls.dir, "alice")
 
     def setUp(self):
         self.store = make_store("alice", SystemClock(), superuser_key=self.boss.public)
         self.stats = Stats(self.store.clock)
         self.app = LocalApp(self.store, self.stats, BUILD)
-        self.port = self.listen(WHOLE)
+        self.times(WHOLE)
         self.caller = Caller("default", keys.SUPERUSER)
+        self.server = TlsServer(("127.0.0.1", 0), make_handler(self.app), self.held.context)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.port = self.server.server_address[1]
 
-    def listen(self, whole) -> int:
-        """A listener of the local API whose handler has `whole` seconds for a
-        request and SILENCE for a read; `whole` None is a listener with no
-        limit on the whole, as every listener was up to release 1.3.0."""
-        class Handler(make_handler(self.app)):
-            request_seconds = whole
-            timeout = SILENCE
-        server = Server(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        return server.server_address[1]
+    def times(self, whole: float) -> None:
+        """The grange's two times made short: `whole` for a request, SILENCE for a read."""
+        for name, value in (("REQUEST_SECONDS", whole), ("SILENCE_SECONDS", SILENCE)):
+            patched = mock.patch.object(httpbase, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
 
-    def connect(self, port=None) -> socket.socket:
-        sock = socket.create_connection(("127.0.0.1", port or self.port), timeout=5)
-        self.addCleanup(sock.close)
-        return sock
+    def held_connection(self, timeout: float = 5) -> tls.HeldConnection:
+        conn = tls.HeldConnection("127.0.0.1", self.port, tls.held_to(self.held.public_key_hash), timeout=timeout)
+        self.addCleanup(conn.close)
+        return conn
+
+    def connect(self) -> socket.socket:
+        """An encrypted connection with its handshake done and nothing sent on it."""
+        conn = self.held_connection()
+        conn.connect()
+        return conn.sock
+
+    def call(self, target: str, conn=None, timeout: float = 5) -> tuple:
+        conn = conn or self.held_connection(timeout)
+        conn.request("GET", target, headers=self.boss.call_headers(self.caller, self.store.now_ms(), "GET", target))
+        answer = conn.getresponse()
+        return answer.status, json.loads(answer.read())
 
     def trickle(self, sock: socket.socket, first: bytes, give_up: float, drip: bytes = b"x") -> float:
         """Send `first` at once and then `drip`, over and over, a byte every
@@ -106,12 +130,12 @@ class RequestLimitTest(unittest.TestCase):
         """R5.49: the number, and where it holds. The local API's listeners
         have it; the gossip listener, which only devices with the grange tag
         reach, has the limit on a silence alone, as before."""
-        self.assertEqual(config.REQUEST_SECONDS, 60.0)
-        self.assertEqual(make_handler(self.app).request_seconds, 60.0)
-        self.assertEqual(make_handler(self.app, health_unsigned=True).request_seconds, 60.0)
-        self.assertEqual(make_handler(self.app).timeout, 40)
-        self.assertIsNone(JsonHandler.request_seconds)
-        self.assertIsNone(make_gossip_handler(None).request_seconds)
+        mock.patch.stopall()
+        self.assertEqual((config.REQUEST_SECONDS, httpbase.REQUEST_SECONDS, httpbase.SILENCE_SECONDS), (60.0, 60.0, 40))
+        for unsigned in (False, True):
+            self.assertTrue(issubclass(make_handler(self.app, health_unsigned=unsigned), KeptOpenHandler))
+        self.assertFalse(issubclass(make_gossip_handler(None), KeptOpenHandler))
+        self.assertEqual(make_gossip_handler(None).timeout, 40)
 
     def test_a_request_sent_a_byte_at_a_time_is_hung_up_on_when_its_time_has_passed(self):
         """R5.49, R9.24: the caller is never silent for as long as a read
@@ -128,15 +152,16 @@ class RequestLimitTest(unittest.TestCase):
         self.assertIsNotNone(took, "still connected long after the time for a whole request")
         self.assertLess(took, WHOLE + 1.0)
 
-    def test_the_same_caller_holds_a_listener_that_has_no_such_limit(self):
+    def test_the_same_caller_stays_connected_with_the_limit_out_of_the_way(self):
         """What the limit changes: up to release 1.3.0 a caller that sent a
         byte now and then held its connection for as long as it liked (R9.24)."""
-        sock = self.connect(self.listen(None))
+        self.times(3600)
+        sock = self.connect()
         took = self.trickle(sock, b"GET /v1/agents HTTP/1.1\r\nX-Filler: ", give_up=WHOLE + 1.5)
-        self.assertIsNone(took, "hung up on by a listener with no limit on the whole")
+        self.assertIsNone(took, "hung up on with no limit on the whole to do it")
         sock.sendall(b"\r\n\r\n")                        # and it is still there to be answered: unsigned, so 401
         sock.settimeout(5)
-        self.assertTrue(sock.recv(64).startswith(b"HTTP/1.0 401"))
+        self.assertTrue(sock.recv(64).startswith(b"HTTP/1.1 401"))
 
     def test_a_caller_that_sends_nothing_is_hung_up_on_after_the_silence_as_before(self):
         sock = self.connect()
@@ -166,7 +191,7 @@ class RequestLimitTest(unittest.TestCase):
     # ------------------------------------------------------------------ what it leaves alone
     def test_a_request_sent_whole_is_answered(self):
         """At once, and when its last byte comes a moment before the time is up."""
-        status, picture, _ = signed_call(self.port, "GET", "/v1/agents", self.boss, self.caller, self.store.now_ms())
+        status, picture = self.call("/v1/agents")
         self.assertEqual((status, picture["grange"]), (200, "alice"))
         headers = self.boss.call_headers(self.caller, self.store.now_ms(), "GET", "/v1/mesh")
         whole = ("GET /v1/mesh HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items()) + "\r\n").encode()
@@ -178,7 +203,7 @@ class RequestLimitTest(unittest.TestCase):
         self.assertLess(2 * pause, WHOLE)                # and the whole of it inside the time for a request
         sock.sendall(whole[-1:])
         sock.settimeout(5)
-        self.assertTrue(sock.recv(64).startswith(b"HTTP/1.0 200"))
+        self.assertTrue(sock.recv(64).startswith(b"HTTP/1.1 200"))
 
     def test_a_long_poll_held_past_the_limit_is_answered(self):
         """R5.49, R5.7: the time is for sending the request. Once it has
@@ -186,8 +211,7 @@ class RequestLimitTest(unittest.TestCase):
         answer is written however long after the connection was made."""
         cursor = self.store.picture()["cursor"]
         started = time.monotonic()
-        status, picture, _ = signed_call(self.port, "GET", f"/v1/agents?after={cursor}&wait={WHOLE * 2}",
-                                         self.boss, self.caller, self.store.now_ms(), timeout=WHOLE * 2 + 5)
+        status, picture = self.call(f"/v1/agents?after={cursor}&wait={WHOLE * 2}", timeout=WHOLE * 2 + 5)
         self.assertEqual(status, 200)
         self.assertGreaterEqual(time.monotonic() - started, WHOLE * 2 - 0.1)       # held past the limit
         self.assertEqual(picture["cursor"], cursor)
@@ -201,11 +225,39 @@ class RequestLimitTest(unittest.TestCase):
             time.sleep(WHOLE + 0.3)
             self.store.put_statement(lead.statement(self.store.now_ms() + 300_000, [agent("acme-web-pr-98")]))
         threading.Thread(target=change, daemon=True).start()
-        status, picture, _ = signed_call(self.port, "GET", f"/v1/agents?after={cursor}&wait=30",
-                                         self.boss, self.caller, self.store.now_ms(), timeout=WHOLE + 10)
+        status, picture = self.call(f"/v1/agents?after={cursor}&wait=30", timeout=WHOLE + 10)
         self.assertEqual(status, 200)
         self.assertNotEqual(picture["cursor"], cursor)
         self.assertEqual([row["lead_agent"] for row in picture["groups"][0]["lead_agents"]], ["alice-web"])
+
+    # ------------------------------------------------------------------ on an encrypted connection kept open
+    def test_a_slow_handshake_is_counted_in_the_first_requests_time(self):
+        """R5.49: one time from when the connection is taken. A caller that
+        is slow to begin the handshake has that much less for its request."""
+        raw = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        self.addCleanup(raw.close)
+        started = time.monotonic()
+        time.sleep(SILENCE * 0.7)                        # not yet a silence too long
+        sock = tls.client_context().wrap_socket(raw)
+        self.addCleanup(sock.close)
+        self.assertIsNotNone(self.trickle(sock, b"GET /v1/agents HTTP/1.1\r\nX-Filler: ", give_up=WHOLE + 3))
+        self.assertGreaterEqual(time.monotonic() - started, WHOLE - STEP)
+        self.assertLess(time.monotonic() - started, WHOLE + SILENCE * 0.7 - 0.1)     # not WHOLE from the handshake on
+
+    def test_a_later_request_has_the_whole_time_of_its_own(self):
+        """R5.49, R5.53: a kept connection outlives the limit, since the wait
+        between calls is not sending; and a later request that trickles is
+        hung up on WHOLE seconds after its own first byte."""
+        conn = self.held_connection()
+        self.assertEqual(self.call("/v1/mesh", conn)[0], 200)
+        sock = conn.sock
+        time.sleep(WHOLE + 0.3)
+        self.assertEqual(self.call("/v1/mesh", conn)[0], 200)
+        self.assertIs(conn.sock, sock)
+        took = self.trickle(sock, b"GET /v1/agents HTTP/1.1\r\nX-Filler: ", give_up=WHOLE + 3)
+        self.assertIsNotNone(took, "a later request had no limit")
+        self.assertGreaterEqual(took, WHOLE - STEP)
+        self.assertLess(took, WHOLE + 1.0)
 
 
 if __name__ == "__main__":

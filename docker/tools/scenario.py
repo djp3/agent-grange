@@ -34,6 +34,10 @@ scenario says otherwise (R10.9).
                                    and 409 in one the super user signed, and the removed
                                    entry with 409; an entry with a higher serial brings
                                    the lead agent back
+  a client that cannot make the    every grange shows the TLS key its log gives, with
+  exchange                         TLS 1.3 and X25519MLKEM768, and refuses a client that
+                                   offers only X25519 in the handshake (R5.50, R10.10)
+  a call in plain HTTP             gets no answer from any grange (R5.50, R10.10)
   every call is signed             an unsigned call is refused with 401 by every grange,
                                    whatever it asks, /health through the published port
                                    included; each grange's own health check, unsigned on
@@ -57,8 +61,9 @@ and, for the views of requirements section 5.5 (R10.6, R9.14):
   only the grange reaches the      the compose file publishes one port, on 127.0.0.1 unless
   sidecar                          GRANGE_PUBLISH_ADDRESS names another address, which the
                                    check refuses when it is not an IPv4 address (R8.18);
-                                   and it mounts the socket's volume in the sidecar and
-                                   the grange only
+                                   it mounts the socket's volume in the sidecar and the
+                                   grange only, and the TLS key's volume in the grange
+                                   alone (R10.10)
   each grange's mesh               /v1/mesh lists the other four with their roles and
                                    rising counts; /v1/mesh/gossip gives a lead agent's
                                    key entry and statement whole beside the list of all
@@ -84,6 +89,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -104,6 +110,9 @@ PORTS = {"grange-a": 17881, "grange-b": 17882, "grange-c": 17883, "grange-d": 17
 STAGING = ["grange-a", "grange-d"]                       # the granges that carry the second group
 MOCK = "http://127.0.0.1:17890"
 EXPIRE_SECONDS = 60
+RELAY = "http://127.0.0.1:17880"                        # where the relay is told each grange's key (tls_relay.py)
+LOGGED_KEY = re.compile(r"with TLS key (sha256:[0-9a-f]{64})")
+TLS_KEYS: dict = {}                                     # service -> the hash of its TLS key, as its log gives it
 RESULTS: list = []
 SHOP: Workshop = None                                   # made in main()
 LEADS: dict = {}                                        # lead agent id -> Lead
@@ -308,6 +317,8 @@ def up(fanout: str = "") -> None:
            "PLAIN_GROUPS_TWO": json.dumps({"default": default, "staging": staging})}
     say(f"bringing up {PROJECT} from {IMAGE}{' with FANOUT=' + fanout if fanout else ''}")
     run(COMPOSE + ["up", "-d", "--wait", "--force-recreate"], env=env, timeout=240)
+    TLS_KEYS.update(hold_to_logged_keys({s: container(s) for s in PORTS}, {s: f"{s}:8080" for s in PORTS}))
+    say(f"the relay holds each grange to the TLS key its log gives: {len(set(TLS_KEYS.values()))} keys")
     t = wait_for(lambda: all(listed(s) == set(others(s)) for s in PORTS), 90)
     if t is None:
         raise RuntimeError("the five granges never saw each other")
@@ -315,7 +326,30 @@ def up(fanout: str = "") -> None:
 
 
 def down() -> None:
-    run(COMPOSE + ["down", "-t", "3"], check=False, timeout=120)
+    run(COMPOSE + ["down", "-v", "-t", "3"], check=False, timeout=120)
+
+
+def logged_key(name: str):
+    """The hash of the TLS key a grange's container logged last that it serves with (R5.51), or None."""
+    out = run(["docker", "logs", name], check=False)
+    found = LOGGED_KEY.findall(out.stdout + out.stderr)
+    return found[-1] if found else None
+
+
+def hold_to_logged_keys(names: dict, addresses: dict, relay: str = RELAY) -> dict:
+    """R10.10: the relay holds each grange to the key its log gives. `names`
+    maps a service to its container, `addresses` to where the relay reaches
+    it. Returns service -> hash."""
+    held = {}
+    for service, name in names.items():
+        hashed = logged_key(name)
+        if hashed is None:
+            raise RuntimeError(f"{name} logged no TLS key")
+        held[service] = hashed
+    status = http_json(relay + "/pins", "PUT", {addresses[s]: h for s, h in held.items()}, signed=False)[0]
+    if status != 200:
+        raise RuntimeError(f"the relay did not take the keys: {status}")
+    return held
 
 
 def docker(*args) -> None:
@@ -421,17 +455,80 @@ def compose_scenario() -> None:
         return record("only the grange reaches the sidecar", False, f"compose config failed: {e}")
     socket_users = sorted(name for name, s in services.items()
                           if any(v.get("source") == "tailscale-socket" for v in s.get("volumes") or []))
+    tls_users = sorted(name for name, s in services.items()
+                       if any(v.get("source") == "grange-tls" for v in s.get("volumes") or []))
     host_paths = [(name, v.get("source")) for name, s in services.items()
                   for v in s.get("volumes") or [] if v.get("type") == "bind"]
     codes = {address: code for address, (code, _) in checks.items()}
     refused = all("GRANGE_PUBLISH_ADDRESS" in checks[address][1] and "IPv4" in checks[address][1]
                   for address in ("::1", "localhost"))
     ok = (ports == [("tailscale", "127.0.0.1", 8080)] and opened == [("tailscale", "0.0.0.0", 8080)]
-          and one == [("tailscale", "192.0.2.7", 8080)] and socket_users == ["grange", "tailscale"] and not host_paths
+          and one == [("tailscale", "192.0.2.7", 8080)] and socket_users == ["grange", "tailscale"]
+          and tls_users == ["grange"] and not host_paths
           and codes == {"": 0, "0.0.0.0": 0, "192.0.2.7": 0, "::1": 78, "localhost": 78} and refused)
     record("only the grange reaches the sidecar", ok,
            f"published {ports}, and {opened} and {one} with GRANGE_PUBLISH_ADDRESS set; the check's exit codes "
-           f"{codes}; socket volume in {socket_users}; host paths mounted {host_paths}")
+           f"{codes}; socket volume in {socket_users}; TLS key's volume in {tls_users}; host paths mounted "
+           f"{host_paths}")
+
+
+# What a program in a container of the image finds at each grange's port (R5.50): the key the
+# grange shows, a client that offers only the classical exchange, and a call in plain HTTP.
+PORT_PROBE = """
+import json, socket, ssl, sys
+from grange import tls
+out = {}
+for name in json.loads(sys.argv[1]):
+    r = {}
+    try:
+        with socket.create_connection((name, 8080), timeout=5) as raw, tls.client_context().wrap_socket(raw) as c:
+            r.update(shown=tls.hash_of_certificate(c.getpeercert(True)), version=c.version(), group=c.group())
+    except Exception as e:
+        r["shown"] = repr(e)
+    classical = tls.client_context()
+    classical.set_groups("X25519")
+    try:
+        with socket.create_connection((name, 8080), timeout=5) as raw, classical.wrap_socket(raw):
+            r["classical"] = "connected"
+    except ssl.SSLError:
+        r["classical"] = "refused"
+    except Exception as e:
+        r["classical"] = repr(e)
+    try:
+        with socket.create_connection((name, 8080), timeout=5) as raw:
+            raw.sendall(b"GET /health HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n")
+            raw.settimeout(5)
+            try:
+                r["plain"] = raw.recv(100).decode("latin-1")
+            except ConnectionResetError:
+                r["plain"] = ""
+    except Exception as e:
+        r["plain"] = repr(e)
+    out[name] = r
+print(json.dumps(out))
+"""
+
+
+def encrypted_port_scenario() -> None:
+    """R5.50, R10.10: from a container of the image on the harness's network."""
+    res = SHOP.run("python3", "-c", PORT_PROBE, json.dumps(sorted(PORTS)), network=NETWORK, check=False)
+    try:
+        found = json.loads(res.stdout)
+    except ValueError:
+        said = f"the probe said: {(res.stderr or res.stdout).strip()[-400:]}"
+        record("a client that cannot make the exchange", False, said)
+        return record("a call in plain HTTP", False, said)
+    all_there = set(found) == set(PORTS)
+    wrong = {s: r for s, r in found.items()
+             if (r.get("shown"), r.get("version"), r.get("group"), r.get("classical"))
+             != (TLS_KEYS[s], "TLSv1.3", "X25519MLKEM768", "refused")}
+    record("a client that cannot make the exchange", all_there and not wrong,
+           f"{len(found) - len(wrong)} of {len(PORTS)} granges show the key their log gives with TLS 1.3 and "
+           f"X25519MLKEM768, and refuse a client that offers only X25519" + (f"; not so: {wrong}" if wrong else ""))
+    answered = {s: r.get("plain") for s, r in found.items() if r.get("plain") != ""}
+    record("a call in plain HTTP", all_there and not answered,
+           f"{len(found) - len(answered)} of {len(PORTS)} granges answer nothing and close the connection"
+           + (f"; not so: {answered}" if answered else ""))
 
 
 def key_scenario() -> None:
@@ -478,7 +575,7 @@ def tool_scenario() -> None:
     grange, work out the serials, and put. lead-b's statements are put to
     grange-b, which the kill scenario kills."""
     lead = LEADS["lead-b"]
-    url = ["--grange-url", "http://grange-b:8080"]
+    url = ["--grange-url", "https://grange-b:8080", "--tls-key-hash", TLS_KEYS["grange-b"]]
     entry = SHOP.run("python3", f"{TOOLS}/grange_key.py", "reload-key",
                      *SHOP.key_args(lead.id, "default", "default", "env"),
                      "--private-key", f"/keys/made/default/{lead.id}/{lead.id}-private.pem",
@@ -971,6 +1068,7 @@ def main() -> int:
         expiry_scenario()
         higher_serial_scenario()
         removal_scenario()
+        encrypted_port_scenario()
         unsigned_scenario()
         read_only_scenario()
         kill_scenario()

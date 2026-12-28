@@ -3,8 +3,12 @@
 # that carries real status never runs in plain mode.
 #
 # Driven by `make test-plain` (tools/scenario.py). Uses the image `make build`
-# made, so the git metadata is baked in, or the one GRANGE_IMAGE names. Each local API is published on its own
-# loopback port away from 7788, so a real grange on this machine is undisturbed.
+# made, so the git metadata is baked in, or the one GRANGE_IMAGE names. Each
+# grange's port is encrypted (R5.50), and a host's TLS library may not make its
+# key exchange, so the driver calls a relay in a container of the same image,
+# on loopback ports away from 7788, and the relay calls each grange over its
+# encrypted port, held to the key the grange's log gives (R10.10). Each grange
+# keeps its TLS key in a volume of its own (R5.51).
 # grange-e checks freshness against the mock GitHub for the stale scenario; the
 # others skip the check. All five carry the group `default`; grange-a and
 # grange-d carry `staging` as well (R5.39). No restart policy (R8.9).
@@ -36,7 +40,7 @@ services:
   grange-a:
     <<: *grange
     hostname: grange-a
-    ports: ["127.0.0.1:17881:8080"]
+    volumes: [grange-a-tls:/var/lib/grange-tls]
     environment:
       <<: *env
       GRANGE_ID: grange-a
@@ -46,7 +50,7 @@ services:
   grange-b:
     <<: *grange
     hostname: grange-b
-    ports: ["127.0.0.1:17882:8080"]
+    volumes: [grange-b-tls:/var/lib/grange-tls]
     environment:
       <<: *env
       GRANGE_ID: grange-b
@@ -55,7 +59,7 @@ services:
   grange-c:
     <<: *grange
     hostname: grange-c
-    ports: ["127.0.0.1:17883:8080"]
+    volumes: [grange-c-tls:/var/lib/grange-tls]
     environment:
       <<: *env
       GRANGE_ID: grange-c
@@ -64,7 +68,7 @@ services:
   grange-d:
     <<: *grange
     hostname: grange-d
-    ports: ["127.0.0.1:17884:8080"]
+    volumes: [grange-d-tls:/var/lib/grange-tls]
     environment:
       <<: *env
       GRANGE_ID: grange-d
@@ -74,7 +78,7 @@ services:
   grange-e:
     <<: *grange
     hostname: grange-e
-    ports: ["127.0.0.1:17885:8080"]
+    volumes: [grange-e-tls:/var/lib/grange-tls]
     depends_on:
       mock-github:
         condition: service_started
@@ -95,3 +99,22 @@ services:
     ports: ["127.0.0.1:17890:8000"]
     environment:
       MOCK_TAG_SHA: ${PLAIN_COMMIT:-0000000000000000000000000000000000000000}
+
+  relay:
+    image: ${GRANGE_IMAGE:-agent-grange:local}
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    entrypoint: ["python3", "/tools/tls_relay.py"]
+    volumes: ["./tools:/tools:ro"]
+    ports: ["127.0.0.1:17880:17880", "127.0.0.1:17881:17881", "127.0.0.1:17882:17882", "127.0.0.1:17883:17883",
+            "127.0.0.1:17884:17884", "127.0.0.1:17885:17885"]
+    environment:
+      RELAY_ROUTES: '{"17881": "grange-a:8080", "17882": "grange-b:8080", "17883": "grange-c:8080", "17884": "grange-d:8080", "17885": "grange-e:8080"}'
+
+volumes:
+  grange-a-tls:
+  grange-b-tls:
+  grange-c-tls:
+  grange-d-tls:
+  grange-e-tls:

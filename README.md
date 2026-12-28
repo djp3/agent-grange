@@ -33,13 +33,16 @@ say what changed and what it breaks.
 1. **Who is on the network.** The headscale server admits a device to the
    tailnet based on an invitation key, and a grange listens only to devices that carry the grange tag.
 2. **Who can read the traffic.** The tailnet encrypts everything between
-   granges.
+   granges. A grange's own port is encrypted too, for programs on its machine
+   as for any other: TLS 1.3 with the hybrid post-quantum key exchange
+   X25519MLKEM768, and a key of the grange's own, ML-DSA-44, that each program
+   confirms the first time it connects, as `ssh` does with a host's key.
 3. **Who said it.** Everything a board shows is signed. A group's super user signs a
    key entry for each lead agent (validating the lead agent keys), and the lead agent signs its own statements. A
    grange holds no private key, so a grange that is taken over cannot sign
    anything in a lead agent's name. Keys and signatures are ML-DSA-44
-   (FIPS 204), a post-quantum signature scheme; the tailnet's encryption is not
-   post-quantum.
+   (FIPS 204), a post-quantum signature scheme; the tailnet's encryption, between
+   granges, is not post-quantum.
 
 ## The words
 

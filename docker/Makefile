@@ -33,7 +33,7 @@ GIT_DIRTY_COUNT := $(shell git status --porcelain --untracked-files=all -- . 2>/
 DIRTY_TEXT      := $(if $(filter 1,$(GIT_DIRTY)),yes: $(GIT_DIRTY_COUNT) path(s) in this directory,no)
 
 .PHONY: up build down logs ps info git-status update test test-sim test-host test-plain test-headscale
-.PHONY: new-key reload-key remove-key
+.PHONY: new-key reload-key remove-key new-tls-key
 
 # Printed before every target.
 git-status:
@@ -49,10 +49,15 @@ git-status:
 	@echo "  token        $(if $(GITHUB_TOKEN),set,unset)"
 	@echo "----------------------------------------"
 
+# The hash of the grange's TLS key (R5.51): what a caller compares with the one it is shown on its first
+# connection, and what the grange's user sends to whoever calls it from another machine.
+TLS_KEY_LINE = docker compose exec -T grange python3 /app/tls_key.py
+
 # When the check or the grange refuses, compose reports only the exit code; the
 # reason is in that container's log, so show it.
-up: git-status      ## build if needed, start, wait for healthy
+up: git-status      ## build if needed, start, wait for healthy, print the TLS key's hash
 	docker compose up -d --build --wait || { docker compose logs --no-log-prefix --tail 15 check grange; exit 1; }
+	@echo "  TLS key      $$($(TLS_KEY_LINE) hash)"
 build: git-status   ## build the image only
 	docker compose build
 down: git-status
@@ -61,10 +66,21 @@ logs: git-status     ## follow the grange service
 	@docker compose logs -f --no-log-prefix grange
 ps: git-status
 	@docker compose ps -a
-info: git-status    ## just the summary
+info: git-status    ## just the summary, and the TLS key's hash when the grange is running
+	@hash=$$($(TLS_KEY_LINE) hash 2>/dev/null) && echo "  TLS key      $$hash" || echo "  TLS key      (the grange is not running)"
 update: git-status  ## what to run when a container reports it is out of date
 	git pull --ff-only
 	$(MAKE) up
+# In a container of its own, since a grange that refuses its TLS key at start is not running to be
+# asked, and this is what its refusal says to run. The check service has the image and no network.
+# `compose run` takes a volume by its full name, which begins with the project's.
+TLS_VOLUME = $(or $(COMPOSE_PROJECT_NAME),agent-grange)_grange-tls
+new-tls-key: git-status  ## a new TLS key for the grange, running or not; every caller must confirm it again (R5.51)
+	@docker volume inspect $(TLS_VOLUME) >/dev/null 2>&1 || { echo "there is no volume $(TLS_VOLUME), so no key to replace: make up makes one"; exit 1; }
+	@docker compose run --rm --no-deps -T -v $(TLS_VOLUME):/var/lib/grange-tls --entrypoint python3 check /app/tls_key.py new >/dev/null
+	docker compose stop grange
+	docker compose up -d --wait || { docker compose logs --no-log-prefix --tail 15 check grange; exit 1; }
+	@echo "  TLS key      $$($(TLS_KEY_LINE) hash)   (new: send it to whoever calls this grange)"
 
 # ------------------------------------------------- the super user's keys (R8.16)
 # For the super user's machine alone. openssl asks for every passphrase at the

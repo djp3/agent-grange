@@ -40,6 +40,7 @@ PER_MESSAGE = 200                           # R5.17: key entries in one message
 SOURCE = "100.64.0.9:7789"                  # the address a message came from
 ALICE_IP = "100.64.0.6"
 BUILD = {"repo": "o/r", "branch": "main", "commit": "a" * 40, "dirty": False}
+TLS_HASH = "sha256:" + "5be1" * 16      # the hash of a TLS key, as a running grange gives it (R5.51)
 REQUIREMENTS = Path(__file__).resolve().parent.parent.parent / "docs" / "requirements.md"   # not in the image
 LEAD, READ_ONLY = keys.LEAD_AGENT, keys.READ_ONLY_AGENT
 NAME = {LEAD: "lead_agent", READ_ONLY: "read_only_agent"}      # what the id is under, in an entry of each kind
@@ -299,7 +300,7 @@ class TheEntryTest(ReadOnlyCase):
         """R5.29, R5.43, R5.41: 400 from `PUT /v1/key` and from `DELETE /v1/key`, before anything is asked of
         the entry; and a gossip message that carries one is refused whole with 400, with nothing merged and
         nothing counted, the good entry beside it included."""
-        local = LocalApp(self.s, Stats(self.clock), BUILD)
+        local = LocalApp(self.s, Stats(self.clock), BUILD, tls_public_key_hash=TLS_HASH)
         stats = Stats(self.clock)
         gossip = GossipApp(self.s, None, stats, self.s.cfg, allow_source=lambda ip: True)
         both, neither = self.frolic.entry.to_json(), self.frolic.entry.to_json()
@@ -1106,7 +1107,7 @@ class CallsTest(ReadOnlyCase):
             self.assertEqual((refusal.status, refusal.reason, refusal.detail),
                              (403, "key_kind_not_allowed",
                               {"signer_kind": "read_only_agent", "signer_kinds_allowed": allowed}))
-        local = LocalApp(self.s, Stats(self.clock), BUILD)
+        local = LocalApp(self.s, Stats(self.clock), BUILD, tls_public_key_hash=TLS_HASH)
         before = (self.boards(), self.digests(), len(self.s.events))
         stmt = self.frolic.statement(self.soon(), [agent("acme-web-pr-98 fix tests", account="alice")])
         other = Reader(self.don, "alice-grange-viz")
@@ -1127,7 +1128,7 @@ class ViewsTest(ReadOnlyCase):
 
     def setUp(self):
         super().setUp()
-        self.local = LocalApp(self.s, Stats(self.clock), BUILD)
+        self.local = LocalApp(self.s, Stats(self.clock), BUILD, tls_public_key_hash=TLS_HASH)
         self.viz = Reader(self.don, "alice-grange-viz", key_serial=4)
 
     def test_the_mesh_lists_one_row_for_each_read_only_agent_in_order_of_id(self):

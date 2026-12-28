@@ -22,6 +22,9 @@ asked. Only then come 404 and 405, what the signer's key may ask (R5.47), and
 what the route itself asks. A call is answered for the group it is signed for,
 and for no other. The one call answered unsigned is `GET /health` on the
 container's loopback address, which the grange's own health check makes (R5.48).
+
+Every connection is encrypted (R5.50), by the listener of httpbase.TlsServer,
+and serves one call after another (R5.53).
 """
 from __future__ import annotations
 
@@ -32,8 +35,8 @@ from urllib.parse import parse_qs
 from . import calls, keys
 from .calls import ROUTES, Caller
 from .config import (MAX_CALL_BODY_BYTES, MAX_KEY_BODY_BYTES, MAX_PEER_PARAM, MAX_STATEMENT_BODY_BYTES, PROTO,
-                     REQUEST_SECONDS, WAIT_MAX_SECONDS, is_grange_id)
-from .httpbase import JsonHandler
+                     WAIT_MAX_SECONDS, is_grange_id)
+from .httpbase import KeptOpenHandler
 from .model import HASH_FIELD, ValidationError, decode_json, parse_key_entry, parse_statement
 from .state import BODY_TOO_LARGE, MALFORMED, Refusal
 from .tailnet import NoSidecar
@@ -49,7 +52,7 @@ class LocalApp:
     """What the handler needs; one per process."""
 
     def __init__(self, store, stats, build: dict, fresh_cfg=None, fresh_state=None,
-                 core=None, gossip_app=None, ticker=None, sidecar=None):
+                 core=None, gossip_app=None, ticker=None, sidecar=None, tls_public_key_hash=None):
         self.store = store
         self.stats = stats
         self.build = build
@@ -59,6 +62,7 @@ class LocalApp:
         self.gossip_app = gossip_app      # api_gossip.GossipApp: the refusal list
         self.ticker = ticker              # ticker.Ticker: resumes noticed
         self.sidecar = sidecar if sidecar is not None else NoSidecar()
+        self.tls_public_key_hash = tls_public_key_hash   # R5.51: the hash of this grange's TLS key
 
     def group_of(self, query: str, caller: Caller) -> str:
         """R5.5, R5.19: the group the board or a mesh route is asked about,
@@ -95,6 +99,7 @@ class LocalApp:
             "group": group, "groups": [group], HASH_FIELD: cfg.superuser_hash(group),
             "incarnation": store["incarnation"], "counter": store["counter"],
             "cursor": store["cursor"], "uptime_s": store["uptime_s"],
+            "tls_public_key_hash": self.tls_public_key_hash,
             "image": image, "freshness": fresh,
             "local_api": {"long_polls": store["long_polls"], "statements_put": store["statements_put"],
                           "last_put_age_s": store["last_put_age_s"],
@@ -249,10 +254,9 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
     `GET /health` is answered without a signature, for the grange's own
     health check (R5.48)."""
 
-    class LocalHandler(JsonHandler):
+    class LocalHandler(KeptOpenHandler):
         fresh_cfg = app.fresh_cfg
         fresh_state = app.fresh_state
-        request_seconds = REQUEST_SECONDS            # R5.49: a request is sent whole within this, or hung up on
 
         def __getattr__(self, name: str):
             # Whatever the method, the call comes here: its signature is checked before its method
@@ -267,6 +271,7 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
             can read, and is taken as no body; or (None, None) when its
             declared length is over 1 MiB, which is answered here and not read."""
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                self.close_connection = True             # its bytes are not read, so nothing can follow them
                 return b"", "chunked bodies are not supported; send Content-Length"
             raw = (self.headers.get("Content-Length") or "").strip()
             if re.fullmatch(r"[0-9]+", raw) is None:
@@ -296,8 +301,10 @@ def make_handler(app: LocalApp, health_unsigned: bool = False):
             body, no_length = self._whole_body()
             if body is None:
                 return
+            self.arrived()                               # read whole: a long poll may wait as long as it asks (R5.53)
             try:
                 caller = calls.check(app.store, self.headers, self.command, target, body)
+                self.signed_seen = True                  # the connection may now wait 300 s for the next (R5.53)
             except Refusal as refusal:
                 app.stats.signature_refused()
                 sends_one = self.command in ("PUT", "DELETE", "POST") or "Transfer-Encoding" in self.headers

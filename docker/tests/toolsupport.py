@@ -36,12 +36,12 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
-from grange import calls, keys
+from grange import calls, keys, tls
 from grange.api_local import NO_CORE, LocalApp, make_handler
 from grange.calls import Caller
 from grange.clock import SystemClock
 from grange.config import Config
-from grange.httpbase import Server
+from grange.httpbase import TlsServer
 from grange.state import Store
 from grange.stats import Stats
 
@@ -88,7 +88,7 @@ def run(main, argv, stdin: str = "") -> tuple:
     Python says so with a ResourceWarning, which a tool run as a command never
     shows, and which is kept out of what the tool printed."""
     said, errors = io.StringIO(), io.StringIO()
-    with mock.patch.object(sys, "stdin", io.StringIO(stdin)), contextlib.redirect_stdout(said), \
+    with mock.patch.object(sys, "stdin", stdin if isinstance(stdin, io.StringIO) else io.StringIO(stdin)), contextlib.redirect_stdout(said), \
             contextlib.redirect_stderr(errors), warnings.catch_warnings(record=True) as warned:
         warnings.simplefilter("always")
         code = main([str(arg) for arg in argv])
@@ -268,17 +268,26 @@ class ToolCase(unittest.TestCase):
     """A directory that is gone afterwards, two super users' key pairs made
     for the run, and for each test a `.env`, a place for keys, and an
     in-process grange. Every key file is under that directory, every run of a
-    tool is told that `.env`, that place, and that grange, and no other."""
+    tool is told that `.env`, that place, and that grange, and no other. The
+    grange's port is encrypted with a TLS key made for the run (R5.50), and
+    HOME is a directory of the run's whose known_granges holds that key for
+    the grange's address, as if somebody had confirmed it (R8.20)."""
 
     server = None
 
     @classmethod
     def setUpClass(cls):
-        before = {name: os.environ.get(name) for name in PASSPHRASES}
+        before = {name: os.environ.get(name) for name in (*PASSPHRASES, "HOME")}
         cls.addClassCleanup(cls.give_back, before)
         os.environ.update(PASSPHRASES)
         cls.tmp = Path(tempfile.mkdtemp(prefix="grange-tool-test-")).resolve()
         cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+        cls.home = cls.tmp / "home"
+        cls.home.mkdir(mode=0o700)
+        os.environ["HOME"] = str(cls.home)
+        (cls.tmp / "tls").mkdir(mode=0o700)
+        cls.held = tls.setup(cls.tmp / "tls", "djp3")
+        cls.tls_hash = cls.held.public_key_hash
         cls.superuser, cls.superuser_public = cls.made("superuser")       # the super user of `default`
         cls.another, cls.another_public = cls.made("another")             # of `staging`, or of nothing here
 
@@ -325,7 +334,9 @@ class ToolCase(unittest.TestCase):
         self.stats = Stats(self.store.clock)
         puts, removals, seen = self.puts, self.removals, self.calls = [], [], []
 
-        class Handler(make_handler(LocalApp(self.store, self.stats, BUILD, core=group_view))):
+        app = LocalApp(self.store, self.stats, BUILD, core=group_view, tls_public_key_hash=self.tls_hash)
+
+        class Handler(make_handler(app)):
             def _call(self):
                 path = urlsplit(self.path).path
                 seen.append((self.command, self.path, self.headers.get(calls.KIND_HEADER),
@@ -336,10 +347,22 @@ class ToolCase(unittest.TestCase):
                     removals.append(path)
                 super()._call()
 
-        self.server = Server(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.server = TlsServer(("127.0.0.1", 0), Handler, self.held.context)
+        self.address = f"127.0.0.1:{self.server.server_address[1]}"
+        self.url = f"https://{self.address}"
+        self.confirm(self.address, self.tls_hash)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         return self.store
+
+    @property
+    def known(self) -> Path:
+        return self.home / ".agent-grange" / "known_granges"
+
+    def confirm(self, address: str, hashed: str) -> None:
+        """known_granges says, and says only, that `hashed` was confirmed for `address`."""
+        self.known.parent.mkdir(mode=0o700, exist_ok=True)
+        self.known.write_text(f"{address} {hashed}\n")
+        self.known.chmod(0o600)
 
     def stop(self) -> None:
         """The grange is gone. `url` still names where it was, and nothing
@@ -394,7 +417,7 @@ class ToolCase(unittest.TestCase):
         if headers is None:
             headers = self.call_headers(caller or Caller("default", "superuser"), method, path, data or b"",
                                         private, passphrase)
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        conn = tls.HeldConnection("127.0.0.1", self.server.server_address[1], tls.held_to(self.tls_hash), timeout=10)
         try:
             conn.request(method, path, body=data, headers=headers)
             answer = conn.getresponse()
@@ -422,7 +445,7 @@ class ToolCase(unittest.TestCase):
 
     # -------------------------------------------------------------- the key tool
     def key_tool(self, command: str, lead: str, *more: str, superuser=None, passphrase: str = "env:GK_SUPERUSER",
-                 out=None, url=None) -> tuple:
+                 out=None, url=None, stdin="") -> tuple:
         """(exit code, everything it printed) of one run of the key tool."""
         argv = [command, f"--id={lead}", "--superuser-private-key", superuser or self.superuser,
                 "--superuser-passphrase-from", passphrase, "--env-file", self.env, "--grange-url", url or self.url,
@@ -431,7 +454,7 @@ class ToolCase(unittest.TestCase):
             argv += ["--new-passphrase-from", "env:GK_LEAD"]
         elif command == "reload-key" and "--passphrase-from" not in more:
             argv += ["--passphrase-from", "env:GK_LEAD"]
-        code, said, errors = run(grange_key.main, argv)
+        code, said, errors = run(grange_key.main, argv, stdin)
         return code, said + errors
 
     def lead_dir(self, lead: str, group: str = "default") -> Path:

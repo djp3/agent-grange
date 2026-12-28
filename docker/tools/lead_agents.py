@@ -43,7 +43,7 @@ IMAGE = os.environ.get("GRANGE_IMAGE") or "agent-grange:local"
 PASSPHRASES = {"HARNESS_SUPERUSER": "made up for the harness's super users",
                "HARNESS_LEAD": "made up for the harness's lead agents"}
 TOOLS = "/repo/docker/tools"
-NOWHERE = "http://127.0.0.1:9"                          # no grange answers there; the tools are told every serial
+NOWHERE = "https://127.0.0.1:9"                         # no grange answers there; the tools are told every serial
 REUSE_SECONDS = 30.0                                    # how long one signed call is sent again (R5.46 gives it 60)
 
 
