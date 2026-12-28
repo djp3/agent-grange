@@ -16,6 +16,7 @@ never falls silent for long.
   a request sent whole                  answered, at once and at the last moment
   a long poll held past the limit       answered: the time is for sending, not for the answer
 """
+import itertools
 import socket
 import threading
 import time
@@ -79,7 +80,7 @@ class RequestLimitTest(unittest.TestCase):
         started = time.monotonic()
         sock.sendall(first)
         sock.settimeout(0.01)
-        for byte in drip * 100000:
+        for byte in itertools.cycle(drip):
             if time.monotonic() - started > give_up:
                 return None
             try:
@@ -95,7 +96,6 @@ class RequestLimitTest(unittest.TestCase):
             except OSError:
                 return time.monotonic() - started
             time.sleep(STEP)
-        return None
 
     def state(self) -> tuple:
         return (self.store.picture(), self.store.mesh_view("default")["lead_agents"], self.stats.signature_refusals,
