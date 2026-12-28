@@ -15,9 +15,11 @@ the grange has for the lead agent and the put, are signed with the same key
                      300, at most 72 hours). A lead agent signs again before then to stay on the
                      boards (R4.20).
   --group            the group; not needed when the grange carries one.
-  --key-serial       the serial of the lead agent's key. A call names it (R5.44), so without it the
-                     program signs its first call under serial 1, and when the grange remembers
-                     another it says which, and the program signs again under that one.
+  --entry-file       the entry file that came with the key: it says the group and the key serial.
+  --key-serial       the serial of the lead agent's key, when no entry file is given. A call names it
+                     (R5.44), so with neither the program signs its first call under serial 1,
+                     and when the grange remembers another it says which, and the program signs
+                     again under that one.
   --statement-serial the statement's serial; by default one more than the one the grange has taken
                      for the lead agent, or the time in milliseconds when it has taken none, so that
                      a grange that has restarted does not lead to a serial being used again.
@@ -47,6 +49,7 @@ from grange import keys  # noqa: E402
 from grange.calls import Caller  # noqa: E402
 from grange.config import MAX_EXPIRES_AHEAD_MS, is_grange_id  # noqa: E402
 from grange.model import Statement, ValidationError, parse_agents, parse_statement  # noqa: E402
+from grange_call import caller_from_entry  # noqa: E402
 from grange_key import (DEFAULT_PORT, Grange, OpenSSL, Refused, Signing, Stop, find_openssl,  # noqa: E402
                         group_for, groups_of, read_env, refusal_words, say, sign_text)
 
@@ -107,6 +110,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--stands-for", type=float, default=300.0, metavar="SECONDS",
                    help="how far ahead the statement expires (default 300)")
     p.add_argument("--group", help="the group; not needed when the grange carries one")
+    p.add_argument("--entry-file", type=Path, help="the entry file that came with the key: the group and key serial")
     p.add_argument("--key-serial", type=int, help="the serial of the key; by default the one the grange remembers")
     p.add_argument("--statement-serial", type=int, help="the statement's serial, in place of the next one")
     p.add_argument("--passphrase-from", metavar="SOURCE",
@@ -132,7 +136,18 @@ def main(argv=None) -> int:
             raise Stop(f"--stands-for must be a number of seconds above 0 and at most {MAX_STANDS_FOR}: a grange "
                        "takes no statement that expires more than 72 hours ahead (R4.20)")
         env = read_env(args.env_file)
-        group = group_for(args.group, groups_of(env, args.env_file), args.env_file)
+        if args.entry_file is not None:
+            if args.key_serial is not None:
+                raise Stop("--entry-file says the key serial; give it, or --key-serial, not both")
+            caller = caller_from_entry(args.entry_file)
+            if (caller.kind, caller.agent_id) != (keys.LEAD_AGENT, lead):
+                raise Stop(f"{args.entry_file} is the entry of the {caller.kind.replace('_', ' ')} "
+                           f"{caller.agent_id}, not of the lead agent {lead}")
+            if args.group is not None and args.group != caller.group:
+                raise Stop(f"{args.entry_file} is for the group {caller.group!r}, and --group says {args.group!r}")
+            group, args.key_serial = caller.group, caller.key_serial
+        else:
+            group = group_for(args.group, groups_of(env, args.env_file), args.env_file)
         agents = read_agents(args.agents)
         openssl = OpenSSL(find_openssl())
         grange = Grange(args.grange_url or f"http://127.0.0.1:{env.get('GRANGE_PORT') or DEFAULT_PORT}")

@@ -286,7 +286,7 @@ private key and puts it, in calls signed with the same key (R8.17):
 
 ```bash
 python3 tools/grange_statement.py --lead-agent alice-web --private-key <its private key file> \
-    --agents agents.json --stands-for 300
+    --entry-file <the entry file that came with it> --agents agents.json --stands-for 300
 ```
 
 ## What the containers may do

@@ -3011,7 +3011,9 @@ private key comes from. Its entry file has the middle three (R8.16).
   and puts the statement to the local grange with `PUT /v1/statement`, saying
   what the grange answered. Its two calls, the one that reads the serial and the
   put, are signed with the lead agent's key, as the statement is (R5.44). A
-  call names its key's serial. Told none, the program signs its first call
+  call names its key's serial. The entry file that came with the key (R8.16)
+  says it, and the group, so the program takes that file in place of the two.
+  Told neither, the program signs its first call
   under 1, and a grange that remembers another says which in its refusal
   (R5.46), so the program signs again under that one. Told both serials, it
   has nothing to read, and the put is its one call. The
